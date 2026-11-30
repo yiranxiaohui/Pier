@@ -3,7 +3,15 @@ import type { WorkspaceInfo } from "@pier/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCanOpenTerminal } from "../lib/remote-terminals.ts";
 import { isRightPanelViewShown, useAppState } from "../lib/store.tsx";
-import { TERMINAL_SHORTCUTS, type TerminalTab, terminalLabel, terminals, useTerminals } from "../lib/terminals.ts";
+import {
+	activeTerminal,
+	TERMINAL_SHORTCUTS,
+	type TerminalTab,
+	terminalLabel,
+	terminals,
+	useTerminals,
+	workspaceTerminals,
+} from "../lib/terminals.ts";
 import { ContextMenu, type ContextMenuItem, type ContextMenuPosition, contextMenuPosition } from "./ContextMenu.tsx";
 import { IconCopy, IconPaste, IconPlus, IconSelectAll, IconTerminal, IconTrash, IconX } from "./Icons.tsx";
 
@@ -44,14 +52,23 @@ function terminalMenu(tab: TerminalTab, selection: boolean): ContextMenuItem[] {
 }
 
 /**
- * The integrated terminals: the right-hand panel's terminal tab (all of them), or with `node`
- * the shells of one computer on the remote hosts page. `workspace` is where new terminals
- * start (the workspace on screen).
+ * The integrated terminals: in the right-hand panel's terminal tab those of `workspace` (the
+ * workspace on screen, where new terminals start), or with `node` the shells of one computer
+ * on the remote hosts page. Other workspaces' terminals keep running meanwhile.
  */
 export function TerminalPanel({ workspace, node }: { workspace?: WorkspaceInfo; node?: string }) {
 	const state = useTerminals((s) => s);
-	const tabs = node ? state.tabs.filter((tab) => tab.node === node) : state.tabs;
-	const active = tabs.find((tab) => tab.key === state.active)?.key ?? tabs.at(-1)?.key;
+	const tabs = node ? state.tabs.filter((tab) => tab.node === node) : workspaceTerminals(state, workspace?.id);
+	const active = activeTerminal(state, tabs);
+	// Mentioned while this workspace has none, so that they do not look closed.
+	const elsewhere = node
+		? 0
+		: state.tabs.filter(
+				(tab) =>
+					tab.workspaceId &&
+					tab.workspaceId !== workspace?.id &&
+					(tab.status === "starting" || tab.status === "running"),
+			).length;
 	const body = useRef<HTMLDivElement>(null);
 	const canOpen = useCanOpenTerminal(workspace, node);
 	const [menu, setMenu] = useState<{ position: ContextMenuPosition; key: string; selection: boolean }>();
@@ -181,23 +198,26 @@ export function TerminalPanel({ workspace, node }: { workspace?: WorkspaceInfo; 
 								: "这个工作区所在的电脑暂时不能打开终端。"}
 						</p>
 					)}
+					{elsewhere > 0 && (
+						<p className="terminal-elsewhere">其他工作区还有 {elsewhere} 个终端在运行，切换到对应工作区即可查看。</p>
+					)}
 				</div>
 			)}
 		</section>
 	);
 }
 
-/** Header button that shows or hides the right-hand panel's terminal tab. */
+/** Header button that shows or hides the right-hand panel's terminal tab with the workspace's terminals. */
 export function TerminalToggle({ workspace }: { workspace?: WorkspaceInfo | undefined }) {
 	const open = useAppState((s) => isRightPanelViewShown(s, "terminal"));
-	const hasTabs = useTerminals((s) => s.tabs.length > 0);
+	const hasTabs = useTerminals((s) => workspaceTerminals(s, workspace?.id).length > 0);
 	const canOpen = useCanOpenTerminal(workspace);
 	if (!canOpen && !hasTabs) return null;
 	return (
 		<button
 			type="button"
 			className={`chip icon-chip${open ? " active" : ""}`}
-			title={open ? "隐藏终端（Ctrl+`），终端继续运行" : "打开终端（Ctrl+`）"}
+			title={open && hasTabs ? "隐藏终端（Ctrl+`），终端继续运行" : open ? "新建终端（Ctrl+`）" : "打开终端（Ctrl+`）"}
 			aria-pressed={open}
 			onClick={() => terminals.toggle(workspace ? { workspace } : {})}
 		>

@@ -3231,6 +3231,16 @@ export class PierStore {
 		return this.chats.get(sessionId)?.chat.session;
 	}
 
+	/**
+	 * The workspace on screen, whose tools the right-hand panel shows: the open session's, else
+	 * the new-chat target, else the selected one (as the main screen picks its page).
+	 */
+	screenWorkspaceId(): string | undefined {
+		const { selectedSessionId, newChat, selectedWorkspaceId } = this.state;
+		const session = this.findSession(selectedSessionId);
+		return session ? session.workspaceId : newChat ? newChat.workspaceId : selectedWorkspaceId;
+	}
+
 	/** Live controller for a session (created and subscribed on first use). */
 	chat(session: SessionSummary): ChatController | undefined {
 		let chat = this.chats.get(session.id);

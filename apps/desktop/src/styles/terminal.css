@@ -36,6 +36,14 @@
 	padding: 16px;
 }
 
+/* Other workspaces' terminals keep running while this one has none. */
+.terminal-elsewhere {
+	max-width: 280px;
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.5;
+}
+
 .terminal-header {
 	display: flex;
 	align-items: center;

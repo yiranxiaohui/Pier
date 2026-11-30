@@ -2,7 +2,7 @@ import type { WorkspaceInfo } from "@pier/protocol";
 import { type ComponentType, type KeyboardEvent, useEffect, useRef } from "react";
 import { useCanOpenTerminal } from "../lib/remote-terminals.ts";
 import { type RightPanelTab, useAppState, useStore } from "../lib/store.tsx";
-import { terminals, useTerminals } from "../lib/terminals.ts";
+import { terminals, useTerminals, workspaceTerminals } from "../lib/terminals.ts";
 import { IconBrowser, IconFolder, IconGitBranch, IconTerminal } from "./Icons.tsx";
 import { useGitChangeCount } from "./PanelChrome.tsx";
 
@@ -40,7 +40,7 @@ export function PanelLauncher({
 	const store = useStore();
 	const gitCount = useGitChangeCount(workspace.id);
 	const canOpenTerminal = useCanOpenTerminal(workspace);
-	const terminalCount = useTerminals((s) => s.tabs.length);
+	const terminalCount = useTerminals((s) => workspaceTerminals(s, workspace.id).length);
 	const openTabs = useAppState((s) => s.rightPanelTabs);
 	const root = useRef<HTMLDivElement>(null);
 
@@ -76,7 +76,7 @@ export function PanelLauncher({
 			shortcut: "T",
 			hint: canOpenTerminal ? "工作区所在电脑的终端（Ctrl+`）" : "这台电脑上无法打开终端",
 			Icon: IconTerminal,
-			// Running terminals, also while their tab is closed.
+			// The workspace's running terminals, also while their tab is closed.
 			badge: terminalCount,
 			disabled: !canOpenTerminal && !terminalCount,
 			// Shows the open terminals, or opens one when there is none.

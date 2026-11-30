@@ -9,6 +9,10 @@
  * A terminal runs on the computer of the workspace it was opened for: this one through the
  * desktop app's pseudo-terminals, a paired one through its Pier Host (`terminal.*`). The
  * store decides which (`setResolver`).
+ *
+ * Each workspace has its own terminals: the right-hand panel shows those of the workspace on
+ * screen (`workspaceTerminals`), and the others keep running until their workspace is back.
+ * The remote hosts page shows a computer's terminals, whatever their workspace.
  */
 
 import type { WorkspaceInfo } from "@pier/protocol";
@@ -40,12 +44,17 @@ export interface TerminalTab {
 
 export interface TerminalState {
 	tabs: TerminalTab[];
-	active?: string;
+	/**
+	 * Terminal keys from the least to the most recently shown. A view of some of the terminals
+	 * (a workspace's, a computer's) brings the latest of its own to the front (`activeTerminal`).
+	 */
+	recent: string[];
 }
 
 /**
- * Where the workspace terminals show: the right-hand panel's terminal tab. Terminals opened on
- * the remote hosts page (`node`) show there instead and leave the panel alone.
+ * Where the workspace terminals show: the right-hand panel's terminal tab, with those of the
+ * workspace on screen. Terminals opened on the remote hosts page (`node`) show there instead
+ * and leave the panel alone.
  */
 export interface TerminalPanelHost {
 	/** The terminal tab is on screen. */
@@ -54,8 +63,11 @@ export interface TerminalPanelHost {
 	show(): void;
 	/** Hide the right-hand panel; the terminals keep running. */
 	hide(): void;
-	/** The last terminal closed: close the terminal tab. */
-	closed(): void;
+	/**
+	 * The last terminal of a workspace (undefined: of none) closed: close the terminal tab if it
+	 * shows that workspace.
+	 */
+	closed(workspaceId: string | undefined): void;
 }
 
 export interface OpenTerminalOptions {
@@ -179,7 +191,7 @@ export class TerminalManager {
 		private readonly openExternal: Bridge["openExternal"],
 		private readonly readClipboard: Bridge["readClipboardText"],
 	) {
-		this.state = { tabs: [] };
+		this.state = { tabs: [], recent: [] };
 		onThemeChange(() => {
 			const theme = currentTheme();
 			for (const instance of this.instances.values()) instance.term.options.theme = theme;
@@ -221,23 +233,29 @@ export class TerminalManager {
 		this.set({ tabs: this.state.tabs.map((t) => (t.key === key ? { ...t, ...patch } : t)) });
 	}
 
-	/** Show or hide the terminal tab; showing it with no terminal opens one in `workspace`. */
-	toggle(options: OpenTerminalOptions = {}, open = !this.panel?.shown()): void {
-		if (!open) {
+	/**
+	 * Show or hide the terminal tab with the terminals of `workspace`. Showing it opens one when
+	 * the workspace has none, as does asking again while the tab shows none (the user switched
+	 * away from another workspace's terminals).
+	 */
+	toggle(options: OpenTerminalOptions = {}, open?: boolean): void {
+		const tabs = workspaceTerminals(this.state, options.workspace?.id);
+		if (!(open ?? (!this.panel?.shown() || !tabs.length))) {
 			if (this.panel?.shown()) this.panel.hide();
 			return;
 		}
-		if (!this.state.tabs.length) {
+		if (!tabs.length) {
 			this.create(options);
 			return;
 		}
 		this.panel?.show();
-		this.focusActive();
+		this.focusLater(activeTerminal(this.state, tabs));
 	}
 
 	select(key: string): void {
-		if (this.state.active !== key) this.set({ active: key });
-		this.focusActive();
+		const recent = this.state.recent;
+		if (recent.at(-1) !== key) this.set({ recent: [...recent.filter((k) => k !== key), key] });
+		this.focusLater(key);
 	}
 
 	/**
@@ -256,12 +274,16 @@ export class TerminalManager {
 			...(target?.hostName ? { hostName: target.hostName } : {}),
 		};
 		this.instances.set(key, this.createInstance(key, target?.backend));
-		this.set({ tabs: [...this.state.tabs, tab], active: key });
+		this.set({ tabs: [...this.state.tabs, tab], recent: [...this.state.recent, key] });
 		if (!node) this.panel?.show();
 		return key;
 	}
 
-	/** Close a terminal and hang up its shell. Closing the last one closes the terminal tab. */
+	/**
+	 * Close a terminal and hang up its shell. When it was its workspace's terminal on screen, its
+	 * neighbour takes over, as in a browser; closing a workspace's last one closes the terminal
+	 * tab when it shows that workspace.
+	 */
 	close(key: string): void {
 		const instance = this.instances.get(key);
 		if (instance) {
@@ -270,14 +292,18 @@ export class TerminalManager {
 			instance.term.dispose();
 			instance.element.remove();
 		}
-		const index = this.state.tabs.findIndex((t) => t.key === key);
-		if (index < 0) return;
-		const tabs = this.state.tabs.filter((t) => t.key !== key);
-		const active =
-			this.state.active === key ? (tabs[Math.min(index, tabs.length - 1)]?.key ?? undefined) : this.state.active;
-		this.set({ tabs, active });
-		if (tabs.length) this.focusActive();
-		else this.panel?.closed();
+		const closed = this.state.tabs.find((t) => t.key === key);
+		if (!closed) return;
+		const siblings = workspaceTerminals(this.state, closed.workspaceId);
+		const rest = siblings.filter((t) => t !== closed);
+		const neighbour = rest[Math.min(siblings.indexOf(closed), rest.length - 1)];
+		const recent =
+			neighbour && activeTerminal(this.state, siblings) === key
+				? this.state.recent.filter((k) => k !== neighbour.key).map((k) => (k === key ? neighbour.key : k))
+				: this.state.recent.filter((k) => k !== key);
+		this.set({ tabs: this.state.tabs.filter((t) => t !== closed), recent });
+		if (rest.length) this.focusLater(activeTerminal(this.state, rest));
+		else this.panel?.closed(closed.workspaceId);
 	}
 
 	/** Hang up every shell, e.g. before quitting. */
@@ -354,8 +380,7 @@ export class TerminalManager {
 		this.instances.get(key)?.term.focus();
 	}
 
-	private focusActive(): void {
-		const key = this.state.active;
+	private focusLater(key: string | undefined): void {
 		if (key) requestAnimationFrame(() => this.focus(key));
 	}
 
@@ -522,6 +547,17 @@ export const terminals = new TerminalManager(bridge.terminal, bridge.openExterna
 
 export function useTerminals<T>(selector: (state: TerminalState) => T): T {
 	return useSyncExternalStore(terminals.subscribe, () => selector(terminals.getState()));
+}
+
+/** The terminals of a workspace (undefined: those opened for none), in tab order. */
+export function workspaceTerminals(state: TerminalState, workspaceId: string | undefined): TerminalTab[] {
+	return state.tabs.filter((tab) => tab.workspaceId === workspaceId);
+}
+
+/** The terminal a view of `tabs` shows: the one of them shown last, else the last one. */
+export function activeTerminal(state: TerminalState, tabs: readonly TerminalTab[]): string | undefined {
+	const keys = new Set(tabs.map((tab) => tab.key));
+	return state.recent.findLast((key) => keys.has(key)) ?? tabs.at(-1)?.key;
 }
 
 /** Short tab label: `zsh · workspace`, with the computer for another one: `zsh · workspace（Ubuntu）`. */

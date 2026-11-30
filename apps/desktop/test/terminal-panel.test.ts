@@ -1,3 +1,4 @@
+import type { WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalPanelHost } from "../src/lib/terminals.ts";
 
@@ -37,17 +38,21 @@ function fakePanel() {
 			calls.push("hide");
 			shown = false;
 		},
-		closed: () => {
-			calls.push("closed");
+		closed: (workspaceId) => {
+			calls.push(`closed:${workspaceId ?? "none"}`);
 			shown = false;
 		},
 	};
 	return { panel, calls, setShown: (value: boolean) => (shown = value) };
 }
 
+function workspace(id: string): WorkspaceInfo {
+	return { id, name: id, path: `/home/me/${id}` } as WorkspaceInfo;
+}
+
 async function load() {
 	vi.resetModules();
-	const { TerminalManager } = await import("../src/lib/terminals.ts");
+	const { TerminalManager, activeTerminal, workspaceTerminals } = await import("../src/lib/terminals.ts");
 	const manager = new TerminalManager(
 		undefined,
 		async () => {},
@@ -55,7 +60,12 @@ async function load() {
 	);
 	const fake = fakePanel();
 	manager.setPanel(fake.panel);
-	return { manager, ...fake };
+	/** The terminals the panel shows for a workspace, and which of them is on screen. */
+	const view = (id?: string) => {
+		const tabs = workspaceTerminals(manager.getState(), id);
+		return { keys: tabs.map((tab) => tab.key), active: activeTerminal(manager.getState(), tabs) };
+	};
+	return { manager, view, ...fake };
 }
 
 beforeEach(() => {
@@ -110,14 +120,78 @@ describe("terminals in the right-hand panel", () => {
 	});
 
 	it("closes the terminal tab with the last terminal", async () => {
-		const { manager, calls } = await load();
+		const { manager, calls, view } = await load();
 		const first = manager.create();
 		const second = manager.create();
 		manager.close(first);
 		expect(calls).toEqual(["show", "show"]);
-		expect(manager.getState().active).toBe(second);
+		expect(view().active).toBe(second);
 		manager.close(second);
-		expect(calls).toEqual(["show", "show", "closed"]);
-		expect(manager.getState()).toEqual({ tabs: [], active: undefined });
+		expect(calls).toEqual(["show", "show", "closed:none"]);
+		expect(manager.getState()).toEqual({ tabs: [], recent: [] });
+	});
+});
+
+describe("terminals per workspace", () => {
+	it("keeps each workspace's terminals apart, and running while another workspace is on screen", async () => {
+		const { manager, view } = await load();
+		const a = manager.create({ workspace: workspace("a") });
+		const b = manager.create({ workspace: workspace("b") });
+		expect(view("a")).toEqual({ keys: [a], active: a });
+		expect(view("b")).toEqual({ keys: [b], active: b });
+		expect(manager.getState().tabs.find((tab) => tab.key === a)).toMatchObject({ workspaceId: "a", cwd: "/home/me/a" });
+	});
+
+	it("opens a terminal for a workspace without one, even while the tab shows another workspace's", async () => {
+		const { manager, calls, view } = await load();
+		const a = manager.create({ workspace: workspace("a") });
+		expect(calls).toEqual(["show"]);
+		// Switching to workspace b leaves a's terminal running, and the tab open but empty.
+		manager.toggle({ workspace: workspace("b") });
+		expect(calls).toEqual(["show", "show"]);
+		expect(view("b").keys).toHaveLength(1);
+		expect(view("a")).toEqual({ keys: [a], active: a });
+		// With b's terminal on screen, the shortcut hides the tab again.
+		manager.toggle({ workspace: workspace("b") });
+		expect(calls).toEqual(["show", "show", "hide"]);
+		expect(manager.getState().tabs).toHaveLength(2);
+	});
+
+	it("shows the terminal each workspace showed last", async () => {
+		const { manager, view } = await load();
+		const a1 = manager.create({ workspace: workspace("a") });
+		const a2 = manager.create({ workspace: workspace("a") });
+		manager.select(a1);
+		const b1 = manager.create({ workspace: workspace("b") });
+		manager.create({ workspace: workspace("b") });
+		manager.select(b1);
+		expect(view("a")).toEqual({ keys: [a1, a2], active: a1 });
+		expect(view("b").active).toBe(b1);
+	});
+
+	it("hands over to the closed terminal's neighbour within its workspace", async () => {
+		const { manager, view } = await load();
+		const a1 = manager.create({ workspace: workspace("a") });
+		const a2 = manager.create({ workspace: workspace("a") });
+		const a3 = manager.create({ workspace: workspace("a") });
+		manager.select(a2);
+		const b1 = manager.create({ workspace: workspace("b") });
+		manager.close(a2);
+		expect(view("a")).toEqual({ keys: [a1, a3], active: a3 });
+		// b's terminal, shown after a2, stays the latest one.
+		expect(manager.getState().recent.at(-1)).toBe(b1);
+		// Closing one that is not on screen keeps the one that is.
+		manager.close(a1);
+		expect(view("a")).toEqual({ keys: [a3], active: a3 });
+	});
+
+	it("reports which workspace lost its last terminal", async () => {
+		const { manager, calls } = await load();
+		const a = manager.create({ workspace: workspace("a") });
+		const b = manager.create({ workspace: workspace("b") });
+		manager.close(b);
+		expect(calls).toEqual(["show", "show", "closed:b"]);
+		manager.close(a);
+		expect(calls).toEqual(["show", "show", "closed:b", "closed:a"]);
 	});
 });

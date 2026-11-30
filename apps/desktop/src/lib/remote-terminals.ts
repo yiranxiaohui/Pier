@@ -1,7 +1,7 @@
 /**
  * Terminals on other computers: the store decides where a new terminal runs — this computer's
  * pseudo-terminals, or a paired computer's Pier Host when it can run terminals — and shows
- * them in the right-hand panel's terminal tab.
+ * them in the right-hand panel's terminal tab, with the workspace they were opened for.
  */
 
 import type { PierClient } from "@pier/client";
@@ -25,7 +25,10 @@ export function installTerminalResolver(store: PierStore): void {
 		shown: () => isRightPanelViewShown(store.getState(), "terminal"),
 		show: () => store.showRightPanel("terminal"),
 		hide: () => store.toggleFilesPanel(false),
-		closed: () => store.closeRightPanelTab("terminal"),
+		// Only the last terminal of the workspace on screen closes the tab.
+		closed: (workspaceId) => {
+			if (workspaceId === store.screenWorkspaceId()) store.closeRightPanelTab("terminal");
+		},
 	});
 	terminals.setResolver((workspace: WorkspaceInfo | undefined, hostNode?: string): TerminalTarget | undefined => {
 		const node = hostNode ?? (workspace ? store.nodeOf(workspace.id) : LOCAL_NODE);

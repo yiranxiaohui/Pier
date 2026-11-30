@@ -21,7 +21,7 @@ import { TitleBar } from "./components/TitleBar.tsx";
 import { UsagePage } from "./components/UsagePage.tsx";
 import { useCanOpenTerminal } from "./lib/remote-terminals.ts";
 import { isRightPanelViewShown, LOCAL_NODE, NEW_CHAT_DRAFT, useAppState, useStore } from "./lib/store.tsx";
-import { terminals, useTerminals } from "./lib/terminals.ts";
+import { terminals, useTerminals, workspaceTerminals } from "./lib/terminals.ts";
 
 function Toasts() {
 	const store = useStore();
@@ -79,18 +79,18 @@ function Main() {
 }
 
 /**
- * The workspace on screen: the open session's, else the new-chat target, else the selected
- * one (mirrors `Main`). `composerKey` is the draft key of the composer on screen, if any.
+ * The workspace on screen (`PierStore.screenWorkspaceId`, mirroring `Main`). `composerKey` is
+ * the draft key of the composer on screen, if any.
  */
 function useScreenWorkspace(): { workspace?: WorkspaceInfo; composerKey?: string } {
 	const store = useStore();
 	const selectedSessionId = useAppState((s) => s.selectedSessionId);
-	const selectedWorkspaceId = useAppState((s) => s.selectedWorkspaceId);
+	useAppState((s) => s.selectedWorkspaceId);
 	const newChat = useAppState((s) => s.newChat);
 	const workspaces = useAppState((s) => s.workspaces);
 	useAppState((s) => s.sessions);
 	const session = store.findSession(selectedSessionId);
-	const workspaceId = session ? session.workspaceId : newChat ? newChat.workspaceId : selectedWorkspaceId;
+	const workspaceId = store.screenWorkspaceId();
 	const composerKey = session ? session.id : newChat ? NEW_CHAT_DRAFT : undefined;
 	const workspace = workspaces.find((w) => w.id === workspaceId);
 	return { ...(workspace ? { workspace } : {}), ...(composerKey ? { composerKey } : {}) };
@@ -105,11 +105,11 @@ export function App() {
 	const studio = useAppState((s) => s.studioOpen);
 	const sidebar = useAppState((s) => s.sidebar);
 	const sidebarWidth = useAppState((s) => s.sidebarWidth);
-	// Terminals run on the computer of the workspace they were opened for; the right-hand
-	// panel's terminal tab shows them all.
-	const hasTerminals = useTerminals((s) => s.tabs.length > 0);
 	const screen = useScreenWorkspace();
 	const screenWorkspace = screen.workspace;
+	// Terminals run on the computer of the workspace they were opened for; the right-hand
+	// panel's terminal tab shows those of the workspace on screen.
+	const hasTerminals = useTerminals((s) => workspaceTerminals(s, screenWorkspace?.id).length > 0);
 	const canOpenTerminal = useCanOpenTerminal(screenWorkspace);
 	// A subagent's conversation belongs to its session: leave it when another one is shown.
 	const subagentSession = useAppState((s) => s.subagentView?.sessionId);
