@@ -123,6 +123,26 @@ describe("pointing Claude Code at a group", () => {
 			}),
 		).toEqual([]);
 	});
+
+	it("removes a site-only configuration when this group's was chosen", () => {
+		const settings = {
+			model: "sonnet",
+			env: { ANTHROPIC_BASE_URL: "https://api.example.com", ANTHROPIC_AUTH_TOKEN: "secret" },
+		};
+		expect(claudeRelayRemovalChanges(group, settings)).toEqual([]);
+		expect(claudeRelayRemovalChanges(group, settings, true)).toEqual([
+			{ path: ["env", "ANTHROPIC_BASE_URL"] },
+			{ path: ["env", "ANTHROPIC_AUTH_TOKEN"] },
+		]);
+		// Model ids of another group still keep it.
+		expect(
+			claudeRelayRemovalChanges(
+				group,
+				{ model: "custom-model", env: { ANTHROPIC_BASE_URL: "https://api.example.com" } },
+				true,
+			),
+		).toEqual([]);
+	});
 });
 
 describe("pointing Codex at a group", () => {

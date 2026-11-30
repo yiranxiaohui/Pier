@@ -737,29 +737,82 @@ function InUse({ label = "正在使用" }: { label?: string }) {
 	);
 }
 
+/** Remove one agent's configuration of a group; the first click asks for a second to confirm. */
+function RemoveConfigButton({
+	title,
+	busy,
+	disabled,
+	onConfirm,
+}: {
+	title: string;
+	/** The removal is running. */
+	busy: boolean;
+	disabled: boolean;
+	onConfirm: () => void;
+}) {
+	const [confirm, setConfirm] = useState(false);
+	return (
+		<button
+			type="button"
+			className={confirm ? "danger" : "ghost"}
+			disabled={disabled}
+			title={confirm ? "再次点击确认移除" : title}
+			onBlur={() => setConfirm(false)}
+			onClick={() => {
+				if (!confirm) {
+					setConfirm(true);
+					return;
+				}
+				setConfirm(false);
+				onConfirm();
+			}}
+		>
+			{busy ? <IconLoader size={13} className="spin" /> : null}
+			{confirm ? "确认移除" : "移除"}
+		</button>
+	);
+}
+
 /** Add the group as a provider of pi, with every model the token can use. */
 function PiRelayRow({
 	entry,
 	overview,
 	provider,
 	takeToken,
+	onRemoved,
 }: {
 	entry: GroupEntry;
 	overview: AccountOverview;
 	provider: ProviderInfo | undefined;
 	takeToken: TakeToken;
+	/** The configuration was removed (the group stays in the list). */
+	onRemoved: () => void;
 }) {
 	const store = useStore();
-	const { busy, error, run } = useAction();
+	const action = useAction();
+	const removal = useAction();
+	const busy = action.busy || removal.busy;
+	const error = action.error ?? removal.error;
 	const name = provider?.name ?? `${overview.site.name} · ${entry.name}`;
+	const custom = provider?.custom;
 
 	const write = () =>
-		void run(async () => {
+		void action.run(async () => {
+			removal.setError(undefined);
 			const used = await takeToken();
 			const target = { id: yunlianGroupId(entry.name), name, siteUrl: overview.site.url };
 			const next = relayProvider(target, used.models, provider?.custom, used.modelsError);
 			await store.saveCustomProvider(next, { apiKeyRef: used.keyRef }, !provider?.custom);
 			store.toast("info", `已把 pi 接入${entry.name}，可以在「Agent 配置 → pi → 模型与服务商」中查看和编辑`);
+		});
+
+	const remove = () =>
+		void removal.run(async () => {
+			action.setError(undefined);
+			if (!provider) return;
+			onRemoved();
+			await store.removeAccountGroupProvider(provider);
+			store.toast("info", `已删除 pi 的服务商「${provider.name}」`);
 		});
 
 	return (
@@ -778,9 +831,17 @@ function PiRelayRow({
 				</div>
 				<div className="row-actions">
 					<button type="button" className={provider ? "" : "primary"} disabled={busy} onClick={write}>
-						{busy ? <IconLoader size={13} className="spin" /> : null}
+						{action.busy ? <IconLoader size={13} className="spin" /> : null}
 						{provider ? "更新" : "接入"}
 					</button>
+					{custom ? (
+						<RemoveConfigButton
+							title={`删除 pi 的服务商「${name}」`}
+							busy={removal.busy}
+							disabled={busy}
+							onConfirm={remove}
+						/>
+					) : null}
 				</div>
 			</div>
 			{error ? (
@@ -798,19 +859,25 @@ function ClaudeRelayRow({
 	loaded,
 	config,
 	takeToken,
+	onRemoved,
 }: {
 	group: RelayGroup;
 	/** The group's models are known (otherwise they are read from the token when writing). */
 	loaded: boolean;
 	config: AgentConfigResult | undefined;
 	takeToken: TakeToken;
+	/** The configuration was removed (the group stays in the list). */
+	onRemoved: () => void;
 }) {
 	const store = useStore();
 	const models = claudeModels(group);
 	const state = claudeRelayState(userSettings(config), group);
 	const inUse = loaded && state.group;
 	const [model, setModel] = useState(inUse && state.model && models.includes(state.model) ? state.model : "");
-	const { busy, error, run } = useAction();
+	const action = useAction();
+	const removal = useAction();
+	const busy = action.busy || removal.busy;
+	const error = action.error ?? removal.error;
 	const aliases = CLAUDE_FAMILIES.flatMap((family) => {
 		const id = claudeFamilyModel(models, family);
 		return id ? [`${family} → ${id}`] : [];
@@ -819,7 +886,8 @@ function ClaudeRelayRow({
 	const unusable = loaded && !models.length;
 
 	const write = () =>
-		void run(async () => {
+		void action.run(async () => {
+			removal.setError(undefined);
 			const used = await takeToken();
 			const target = withTokenModels(group, used);
 			const usable = claudeModels(target);
@@ -827,6 +895,18 @@ function ClaudeRelayRow({
 			const chosen = model && usable.includes(model) ? model : undefined;
 			await store.updateAgentUserConfig("claude-code", claudeRelayChanges(target, used.keyRef, chosen));
 			store.toast("info", `已把 Claude Code 接入${group.name}，新建的会话生效`);
+		});
+
+	const remove = () =>
+		void removal.run(async () => {
+			action.setError(undefined);
+			const changes = claudeRelayRemovalChanges(group, userSettings(config), true);
+			if (!changes.length) {
+				throw new Error(`无法确认 Claude Code 的配置属于${group.name}，请在「Agent 配置 → Claude Code」中检查和修改。`);
+			}
+			onRemoved();
+			await store.updateAgentUserConfig("claude-code", changes);
+			store.toast("info", `已从 ${path} 移除${group.name}的 API 地址、令牌与模型，新建的会话生效`);
 		});
 
 	return (
@@ -854,9 +934,17 @@ function ClaudeRelayRow({
 						options={[{ value: "", label: "默认模型：按别名" }, ...models.map((id) => ({ value: id, label: id }))]}
 					/>
 					<button type="button" className={inUse ? "" : "primary"} disabled={busy || unusable} onClick={write}>
-						{busy ? <IconLoader size={13} className="spin" /> : null}
+						{action.busy ? <IconLoader size={13} className="spin" /> : null}
 						{inUse ? "更新" : "接入"}
 					</button>
+					{inUse ? (
+						<RemoveConfigButton
+							title={`从 ${path} 移除这个分组的 API 地址、令牌与模型`}
+							busy={removal.busy}
+							disabled={busy}
+							onConfirm={remove}
+						/>
+					) : null}
 				</div>
 			</div>
 			{error ? (
@@ -874,12 +962,15 @@ function CodexRelayRow({
 	loaded,
 	config,
 	takeToken,
+	onRemoved,
 }: {
 	group: RelayGroup;
 	/** The group's models are known (otherwise they are read from the token when writing). */
 	loaded: boolean;
 	config: AgentConfigResult | undefined;
 	takeToken: TakeToken;
+	/** The configuration was removed (the group stays in the list). */
+	onRemoved: () => void;
 }) {
 	const store = useStore();
 	const models = codexModels(group);
@@ -889,13 +980,17 @@ function CodexRelayRow({
 		models[0]?.id ??
 		"";
 	const [model, setModel] = useState(initial);
-	const { busy, error, run } = useAction();
+	const action = useAction();
+	const removal = useAction();
+	const busy = action.busy || removal.busy;
+	const error = action.error ?? removal.error;
 	const chosen = models.find((m) => m.id === model) ?? models[0];
 	const path = userPath(config, "~/.codex/config.toml");
 	const unusable = loaded && !models.length;
 
 	const write = () =>
-		void run(async () => {
+		void action.run(async () => {
+			removal.setError(undefined);
 			const used = await takeToken();
 			const target = withTokenModels(group, used);
 			const list = codexModels(target);
@@ -905,13 +1000,23 @@ function CodexRelayRow({
 			store.toast("info", `已把 Codex 接入${group.name}（${pick.id}），新建的会话生效`);
 		});
 
+	const remove = () =>
+		void removal.run(async () => {
+			action.setError(undefined);
+			const changes = codexRelayRemovalChanges(group, userSettings(config));
+			if (!changes.length) return;
+			onRemoved();
+			await store.updateAgentUserConfig("codex", changes);
+			store.toast("info", `已从 ${path} 移除服务商 ${group.id}，新建的会话生效`);
+		});
+
 	return (
 		<>
 			<div className="provider-row account-agent-row">
 				<div className="provider-main">
 					<div className="provider-name">
 						Codex
-						{state.current ? <InUse /> : null}
+						{state.current ? <InUse /> : state.defined ? <InUse label="已添加" /> : null}
 						<NotInstalled config={config} />
 					</div>
 					<div className="muted small">
@@ -934,9 +1039,21 @@ function CodexRelayRow({
 						}
 					/>
 					<button type="button" className={state.current ? "" : "primary"} disabled={busy || unusable} onClick={write}>
-						{busy ? <IconLoader size={13} className="spin" /> : null}
+						{action.busy ? <IconLoader size={13} className="spin" /> : null}
 						{state.current ? "更新" : "接入"}
 					</button>
+					{state.defined ? (
+						<RemoveConfigButton
+							title={
+								state.current
+									? `从 ${path} 移除服务商 ${group.id}，并清除当前的服务商与默认模型`
+									: `从 ${path} 移除服务商 ${group.id}`
+							}
+							busy={removal.busy}
+							disabled={busy}
+							onConfirm={remove}
+						/>
+					) : null}
 				</div>
 			</div>
 			{error ? (
@@ -995,6 +1112,7 @@ function GroupRow({
 	fresh,
 	onTokens,
 	onRemove,
+	onKeep,
 	removeDisabled,
 }: {
 	entry: GroupEntry;
@@ -1009,6 +1127,8 @@ function GroupRow({
 	onTokens: (tokens: NewApiToken[]) => void;
 	/** Remove the group and the agent configurations connected to it. */
 	onRemove?: ((group: RelayGroup) => Promise<void>) | undefined;
+	/** Keep the group listed when one agent's configuration is removed (it may be its last). */
+	onKeep: () => void;
 	removeDisabled?: boolean;
 }) {
 	const store = useStore();
@@ -1159,7 +1279,7 @@ function GroupRow({
 			) : null}
 			{open ? (
 				<div className="account-agents">
-					<PiRelayRow entry={entry} overview={overview} provider={provider} takeToken={takeToken} />
+					<PiRelayRow entry={entry} overview={overview} provider={provider} takeToken={takeToken} onRemoved={onKeep} />
 					{agents ? (
 						<>
 							<ClaudeRelayRow
@@ -1168,6 +1288,7 @@ function GroupRow({
 								loaded={targets.loaded}
 								config={agents.claude}
 								takeToken={takeToken}
+								onRemoved={onKeep}
 							/>
 							<CodexRelayRow
 								key={`codex-${targets.loaded}`}
@@ -1175,6 +1296,7 @@ function GroupRow({
 								loaded={targets.loaded}
 								config={agents.codex}
 								takeToken={takeToken}
+								onRemoved={onKeep}
 							/>
 						</>
 					) : null}
@@ -1456,6 +1578,7 @@ function Dashboard({
 								agents={agents}
 								fresh={fresh.includes(entry.name)}
 								onTokens={onTokens}
+								onKeep={() => setPicked((list) => [...list, entry.name])}
 								removeDisabled={providers === undefined || (agentsSupported && agents === undefined)}
 								onRemove={async (configuredRelay) => {
 									let relay = configuredRelay;

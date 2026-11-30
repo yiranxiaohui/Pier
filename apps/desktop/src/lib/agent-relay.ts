@@ -170,8 +170,17 @@ export function claudeRelayState(settings: SettingsObject | undefined, group: Re
 	};
 }
 
-/** Remove the Claude Code settings written for this group, preserving unrelated model choices. */
-export function claudeRelayRemovalChanges(group: RelayGroup, settings: SettingsObject | undefined): AgentConfigEdit[] {
+/**
+ * Remove the Claude Code settings written for this group, preserving unrelated model choices.
+ * With no model id set, the site's address and token could belong to any of its groups: they
+ * are removed only when `chosen` says the user picked this group's Claude Code configuration
+ * itself (not when a group is removed as a whole).
+ */
+export function claudeRelayRemovalChanges(
+	group: RelayGroup,
+	settings: SettingsObject | undefined,
+	chosen = false,
+): AgentConfigEdit[] {
 	const state = claudeRelayState(settings, group);
 	if (!state.group) return [];
 	const env = isObject(settings?.env) ? settings.env : {};
@@ -180,7 +189,8 @@ export function claudeRelayRemovalChanges(group: RelayGroup, settings: SettingsO
 		(id): id is string => id !== undefined && !isClaudeAlias(id),
 	);
 	// A site URL alone is shared by all groups; without a model id we cannot safely identify one.
-	if (!configuredModels.length || !configuredModels.every((id) => models.has(id))) return [];
+	if (!configuredModels.length && !chosen) return [];
+	if (!configuredModels.every((id) => models.has(id))) return [];
 	const changes: AgentConfigEdit[] = [
 		{ path: ["env", "ANTHROPIC_BASE_URL"] },
 		{ path: ["env", "ANTHROPIC_AUTH_TOKEN"] },
