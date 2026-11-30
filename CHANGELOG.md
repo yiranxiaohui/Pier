@@ -4,6 +4,12 @@ Pier 的所有重要变更都记录在这里。版本号规则：日常发版只
 
 ## Unreleased
 
+## v0.3.18 — 2026-11-30
+
+- **个人中心可以单独移除某个 Agent 的接入配置**：此前「设置 → 个人中心 → 分组与令牌」里只能点分组右侧的删除图标移除整个分组，它会同时清除这个分组在 pi、Claude Code 和 Codex 中的配置，没法只撤掉其中一个。现在展开「配置到 pi / Claude Code / Codex」后，已接入的每一行都有「移除」按钮，点一下变为「确认移除」，再点一次才执行（移开焦点即取消）：pi 删除这个分组对应的服务商；Claude Code 从 `~/.claude/settings.json` 中删除这个分组的 API 地址、令牌和属于这个分组的模型设置，其他设置保留；Codex 从 `~/.codex/config.toml` 中删除这个分组的服务商，它是当前服务商时同时清除 `model_provider` 和 `model`。Codex 中已添加但不是当前服务商的分组现在标为「已添加」，同样可以移除。移除最后一项配置后分组仍留在列表中，可以重新接入。只需更新桌面端。
+
+- **个人中心按令牌识别 Claude Code 接入的分组**：此前只能根据 Claude Code 配置里的模型 ID 判断它接入的是哪个分组。分组的模型中没有 opus / sonnet / haiku 时 Pier 不写模型别名，这时同一站点的所有分组都显示 Claude Code「正在使用」；两个分组提供相同的模型时也分不开，在误判的分组上点「移除」会删掉真正接入的那个分组的配置。现在 Pier 把 Claude Code 配置中的令牌（`ANTHROPIC_AUTH_TOKEN`）与账号的令牌列表比对（按 NewAPI 显示的密钥首尾字符），令牌属于哪个分组，就只有那个分组显示「正在使用」，移除时也不再依赖模型 ID；令牌不属于当前账号（手动填写、已删除或属于其他账号）时仍按模型 ID 判断。Codex 本来就按服务商 ID 识别分组，不受影响。只需更新桌面端。
+
 ## v0.3.17 — 2026-11-30
 
 - **远程电脑上用 nvm、fnm 装的 Node.js 也能找到**：此前在服务器上以 systemd 服务运行的 Pier（`pier install` 安装，包括从桌面端经 SSH 添加的远程主机）只用安装那一刻的 `PATH`；经 SSH 安装时那是非交互 Shell 的 `PATH`，不含 `~/.bashrc` 里 nvm、fnm 等加入的目录，于是终端里 `node -v` 明明能用，「设置 → Agent 配置 → pi → 安装」却提示「在这台电脑的 PATH 中找不到 Node.js」，按提示重启 Pier Host 也没用；pi 的 bash 工具同样找不到这些 node / npm。现在不在终端中启动的 Host（systemd 服务，和以前一样也包括桌面端）启动时都会读取一次登录 Shell 的 `PATH`，每次安装 pi 前再读一次，所以装好 Node.js 后直接再点「安装」即可，无需重启。fnm 为每个 Shell 建立的临时目录会换成它指向的 Node.js 目录，长期运行的服务不会因为临时目录被清理而再次找不到 Node.js。在终端里运行 `pier run`，或由 `pier` CLI 为当前终端启动的临时 Host，仍沿用终端的 `PATH`；`pier run --no-login-shell-path` 可以关闭这一行为。只需更新 Agent 所在电脑上的 Pier（`pier update`）。
