@@ -31,15 +31,16 @@ async function listen(): Promise<number> {
 }
 
 /**
- * Stands in for the single-file `pier`: `run` writes the runtime file with its own pid, logs to
- * stderr, and leaves on SIGTERM. FAKE_HOST picks a misbehaviour.
+ * Stands in for the single-file `pier`: `run --no-login-shell-path` (the Host keeps the terminal's
+ * PATH) writes the runtime file with its own pid, logs to stderr, and leaves on SIGTERM. `mode`
+ * picks a misbehaviour.
  */
 function fakePier(dir: string, mode: "ok" | "fail" | "crash" | "stubborn" | "silent" = "ok"): string {
 	const path = join(dir, "fake-pier");
 	writeFileSync(
 		path,
 		`#!/bin/sh
-[ "$1" = run ] && [ $# -eq 1 ] || exit 2
+[ "$1" = run ] && [ "$2" = --no-login-shell-path ] && [ $# -eq 2 ] || exit 2
 echo "starting in $PIER_DIR" >&2
 if [ "${mode}" = fail ]; then echo "boom: no resources" >&2; exit 4; fi
 if [ "${mode}" = stubborn ]; then trap '' TERM; else trap 'echo stopping >&2; rm -f "$PIER_DIR/run/host.json"; exit 0' TERM; fi

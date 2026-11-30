@@ -1,8 +1,15 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mergePath, parseShellPath, RESOLVING_ENV_VAR, readLoginShellPath } from "../src/login-shell-path.ts";
+import {
+	applyLoginShellPath,
+	mergePath,
+	parseShellPath,
+	RESOLVING_ENV_VAR,
+	readLoginShellPath,
+	withoutShellSessionLinks,
+} from "../src/login-shell-path.ts";
 
 const posix = process.platform !== "win32";
 
@@ -63,5 +70,28 @@ describe.runIf(posix)("reading the login shell's PATH", () => {
 		const shell = fakeShell("sleep 10");
 		expect(await readLoginShellPath({ shell, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 200 })).toBeUndefined();
 		expect(await readLoginShellPath({ shell: join(root, "missing"), env: {} })).toBeUndefined();
+	});
+
+	it("keeps the Node.js behind fnm's per-shell link after the link is gone", async () => {
+		const node = join(root, "fnm", "node-versions", "v22.22.2", "installation");
+		mkdirSync(join(node, "bin"), { recursive: true });
+		const links = join(root, "state", "fnm_multishells");
+		mkdirSync(links, { recursive: true });
+		const link = join(links, "4242_1764460800000");
+		symlinkSync(node, link);
+		const nodeBin = join(realpathSync(node), "bin");
+		// A link that is already gone, and every other entry, stay as they are.
+		const gone = join(links, "1_1", "bin");
+		expect(withoutShellSessionLinks(`${link}/bin:${gone}:/usr/bin`, ":")).toBe(`${nodeBin}:${gone}:/usr/bin`);
+
+		const shell = fakeShell(`PATH="${link}/bin:$PATH"; export PATH`);
+		const before = process.env.PATH;
+		process.env.PATH = "/usr/bin:/bin";
+		try {
+			expect(await applyLoginShellPath({ shell, env: { PATH: "/usr/bin:/bin" } })).toEqual([nodeBin]);
+			expect(process.env.PATH).toBe(`${nodeBin}:/usr/bin:/bin`);
+		} finally {
+			process.env.PATH = before;
+		}
 	});
 });

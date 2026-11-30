@@ -46,16 +46,17 @@ Options:
   --no-p2p            Keep relayed connections on the relay (no peer-to-peer paths)
   --watch-stdin       Exit when stdin closes (sidecar mode: exit with the parent). The
                       desktop app also talks to the host over stdin / stdout then (its
-                      updater, see src/shell.ts). On macOS / Linux the host then also
-                      adds the login shell's PATH (npm, pnpm, bun, git from nvm,
-                      Homebrew, ...), which apps started outside a terminal lack
+                      updater, see src/shell.ts)
   --shell-terminals   With --watch-stdin: the desktop app runs terminals for the host's
                       clients (terminal.*), declared up front so clients that connect
                       before its first stdin message already see them
   --no-login-shell-path
-                      Do not ask the login shell for its PATH in sidecar mode (at start, and
-                      again before installing pi). On Windows the host reads the user's PATH
-                      from the registry before installing pi, whatever this option
+                      Keep the inherited PATH. Otherwise, on macOS / Linux, a host whose
+                      stdin is not a terminal (the desktop app, the systemd service) puts
+                      the login shell's PATH in front of it (node, npm, pnpm, bun, git from
+                      nvm, fnm, Homebrew, ...), at start and again before installing pi.
+                      On Windows the host reads the user's PATH from the registry before
+                      installing pi, whatever this option
   --check-pi          Load the installed pi, resize a sample image through it (Photon),
                       print the result, and exit
   --check-p2p         Open a local WebRTC data channel (peer-to-peer support), print the
@@ -143,9 +144,11 @@ async function main(): Promise<void> {
 	// and macOS).
 	const terminals = shell ? undefined : createPtyTerminals(PIER_HOST_VERSION);
 	if (terminals) log("terminals: the host runs them in its own pseudo-terminals");
-	// An app started from the Dock / a launcher lacks the terminal's PATH; ask the login shell
-	// while the host starts, so pi finds npm / pnpm / bun / git as it would in a terminal.
-	const loginShellPath = values["watch-stdin"] && !values["no-login-shell-path"] && process.platform !== "win32";
+	// A Host started outside a terminal lacks the terminal's PATH: the desktop app from the Dock /
+	// a launcher, and the systemd service, which keeps the PATH `pier install` ran with (often a
+	// non-interactive SSH shell's, without nvm / fnm). Ask the login shell while the host starts,
+	// so pi finds node / npm / pnpm / bun / git as it would in a terminal.
+	const loginShellPath = !values["no-login-shell-path"] && process.platform !== "win32" && !process.stdin.isTTY;
 	const loginPath = loginShellPath ? applyLoginShellPath().catch(() => undefined) : undefined;
 	// Before installing pi, read the user's PATH again: a Node.js installed while the host runs is
 	// then found without a restart (new terminals read the registry on Windows).

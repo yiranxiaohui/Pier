@@ -1,16 +1,18 @@
 /**
- * The user's login-shell `PATH`, for a host started by the desktop app.
+ * The user's login-shell `PATH`, for a host started outside a terminal.
  *
  * Apps launched from the Dock, Finder, a desktop launcher or an AppImage do not inherit the
  * `PATH` set up by `~/.zprofile`, `~/.bashrc`, nvm, fnm, mise, Volta, Homebrew, bun or pnpm, so
- * `npm` / `pnpm` / `bun` / `git` that work in a terminal are "not found" for pi. On Unix the
- * sidecar asks the user's shell (interactive login, like a new terminal) for its `PATH` once at
- * startup and puts those entries in front of the inherited ones. Windows GUI apps already get
- * the user's `PATH`.
+ * `npm` / `pnpm` / `bun` / `git` that work in a terminal are "not found" for pi. Neither does the
+ * systemd service, whose `PATH` is the one `pier install` ran with (often a non-interactive SSH
+ * shell's). On Unix the host asks the user's shell (interactive login, like a new terminal) for
+ * its `PATH` once at startup and puts those entries in front of the inherited ones. Windows GUI
+ * apps already get the user's `PATH`.
  */
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, delimiter } from "node:path";
+import { basename, delimiter, sep } from "node:path";
 
 const BEGIN = "__PIER_ENV_BEGIN__";
 const END = "__PIER_ENV_END__";
@@ -149,12 +151,31 @@ export function readLoginShellPath(options: LoginShellPathOptions = {}): Promise
 }
 
 /**
+ * Replace the per-shell entries fnm puts on `PATH` (`<state>/fnm_multishells/<pid>_<time>/bin`,
+ * a symlink to the active Node.js) with the directories they point to: the probe's shell exits
+ * at once, and its link is cleaned up later while the host keeps running.
+ */
+export function withoutShellSessionLinks(path: string, separator = delimiter): string {
+	return splitPath(path, separator)
+		.map((entry) => {
+			if (!entry.split(sep).includes("fnm_multishells")) return entry;
+			try {
+				return realpathSync(entry);
+			} catch {
+				return entry;
+			}
+		})
+		.join(separator);
+}
+
+/**
  * Put the login shell's `PATH` in front of this process's `PATH` (keeping the inherited entries
  * after it). Returns the entries that were added, or undefined when the shell gave no `PATH`.
  */
 export async function applyLoginShellPath(options: LoginShellPathOptions = {}): Promise<string[] | undefined> {
-	const shellPath = await readLoginShellPath(options);
-	if (!shellPath) return undefined;
+	const read = await readLoginShellPath(options);
+	if (!read) return undefined;
+	const shellPath = withoutShellSessionLinks(read);
 	const before = new Set(splitPath(process.env.PATH));
 	process.env.PATH = mergePath(shellPath, process.env.PATH);
 	return splitPath(shellPath).filter((entry) => !before.has(entry));

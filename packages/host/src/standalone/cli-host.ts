@@ -95,7 +95,8 @@ export async function startCliHost(
 	const fd = openSync(log, "w", 0o600);
 	let child: ChildProcess;
 	try {
-		child = spawn(executable, ["run"], {
+		// It already has the terminal's PATH (an activated venv, a `PATH=...` prefix): keep it as is.
+		child = spawn(executable, ["run", "--no-login-shell-path"], {
 			detached: true,
 			stdio: ["ignore", "ignore", fd],
 			env: { ...process.env, PIER_DIR: stateDir },

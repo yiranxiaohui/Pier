@@ -38,7 +38,7 @@ describe("pier completion", () => {
 		const host = readFileSync(join(import.meta.dirname, "../src/main.ts"), "utf8");
 		const help = host.slice(host.indexOf("Options:"), host.indexOf("Environment:"));
 		const documented = [...help.matchAll(/^ {2}(--[a-z0-9-]+)/gm)].map((match) => match[1]);
-		const sidecarOnly = ["--watch-stdin", "--shell-terminals", "--no-login-shell-path"];
+		const sidecarOnly = ["--watch-stdin", "--shell-terminals"];
 		expect(documented.length).toBeGreaterThan(10);
 		expect(documented.filter((option) => !sidecarOnly.includes(option as string)).sort()).toEqual(
 			PIER_OPTIONS.run?.filter((option) => option !== "--help").sort(),
@@ -62,6 +62,7 @@ describe("pier completion", () => {
 			"--no-remote",
 			"--no-mdns",
 			"--no-p2p",
+			"--no-login-shell-path",
 		]);
 		expect(complete("pier", "cli", "--t")).toEqual(["--token"]);
 		expect(complete("pier", "completion", "")).toEqual(["bash"]);

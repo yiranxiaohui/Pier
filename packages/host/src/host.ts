@@ -225,8 +225,8 @@ export interface PierHostOptions {
 	piInstaller?: Pick<PiInstallerOptions, "fetch" | "run" | "platform" | "findNode">;
 	/**
 	 * Reads the user's PATH again and adds its new entries to this process (main.ts: the registry on
-	 * Windows, the login shell in sidecar mode on macOS / Linux). Run before installing pi, so a
-	 * Node.js installed while the Host runs is found without a restart.
+	 * Windows, the login shell on macOS / Linux unless the Host started in a terminal). Run before
+	 * installing pi, so a Node.js installed while the Host runs is found without a restart.
 	 */
 	refreshPath?: () => Promise<string[] | undefined>;
 	browser?: BrowserOptions;
