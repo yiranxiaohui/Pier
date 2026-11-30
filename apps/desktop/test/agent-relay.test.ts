@@ -5,10 +5,12 @@ import {
 	claudeRelayChanges,
 	claudeRelayRemovalChanges,
 	claudeRelayState,
+	claudeRelayToken,
 	codexModels,
 	codexRelayChanges,
 	codexRelayRemovalChanges,
 	codexRelayState,
+	maskedKeyMatches,
 	type RelayGroup,
 	relayModels,
 	tokenRelayModels,
@@ -130,7 +132,7 @@ describe("pointing Claude Code at a group", () => {
 			env: { ANTHROPIC_BASE_URL: "https://api.example.com", ANTHROPIC_AUTH_TOKEN: "secret" },
 		};
 		expect(claudeRelayRemovalChanges(group, settings)).toEqual([]);
-		expect(claudeRelayRemovalChanges(group, settings, true)).toEqual([
+		expect(claudeRelayRemovalChanges(group, settings, { chosen: true })).toEqual([
 			{ path: ["env", "ANTHROPIC_BASE_URL"] },
 			{ path: ["env", "ANTHROPIC_AUTH_TOKEN"] },
 		]);
@@ -139,9 +141,91 @@ describe("pointing Claude Code at a group", () => {
 			claudeRelayRemovalChanges(
 				group,
 				{ model: "custom-model", env: { ANTHROPIC_BASE_URL: "https://api.example.com" } },
-				true,
+				{ chosen: true },
 			),
 		).toEqual([]);
+	});
+
+	it("matches a configured key against NewAPI's masked keys", () => {
+		const key = "sk-nMI9abcdefghijklmnopqrstuvwxyz0123452FcL";
+		expect(maskedKeyMatches("sk-nMI9**********2FcL", key)).toBe(true);
+		expect(maskedKeyMatches("nMI9**********2FcL", key.slice(3))).toBe(true);
+		expect(maskedKeyMatches("sk-nMI9**********2FcX", key)).toBe(false);
+		expect(maskedKeyMatches("sk-xMI9**********2FcL", key)).toBe(false);
+		// Short keys are listed whole; fully hidden ones match nothing.
+		expect(maskedKeyMatches("sk-abc123", "sk-abc123")).toBe(true);
+		expect(maskedKeyMatches("sk-abc123", "sk-abc1234")).toBe(false);
+		expect(maskedKeyMatches("********", "sk-abcdefgh")).toBe(false);
+		// A masked value in the settings is not a key.
+		expect(maskedKeyMatches("sk-nMI9**********2FcL", "sk-nMI9**********2FcL")).toBe(false);
+		expect(maskedKeyMatches("sk-nMI9**********2FcL", "")).toBe(false);
+	});
+
+	it("finds the account's token Claude Code sends", () => {
+		const tokens = [
+			{ id: 1, maskedKey: "sk-AAAA**********1111" },
+			{ id: 2, maskedKey: "sk-BBBB**********2222" },
+		];
+		const settings = (key: string) => ({
+			env: { ANTHROPIC_BASE_URL: "https://api.example.com", ANTHROPIC_AUTH_TOKEN: key },
+		});
+		expect(claudeRelayToken(settings("sk-BBBBxxxxxxxxxxxxxxxx2222"), tokens)?.id).toBe(2);
+		expect(claudeRelayToken(settings("sk-CCCCxxxxxxxxxxxxxxxx3333"), tokens)).toBeUndefined();
+		expect(claudeRelayToken({ env: {} }, tokens)).toBeUndefined();
+		// Two candidates: unknown rather than a guess.
+		expect(
+			claudeRelayToken(settings("sk-AAAAxxxxxxxxxxxxxxxx1111"), [
+				...tokens,
+				{ id: 3, maskedKey: "sk-AAAA**********1111" },
+			]),
+		).toBeUndefined();
+	});
+
+	it("tells the group by its token", () => {
+		// No model id: any group of the site would match without the token.
+		const siteOnly = {
+			env: { ANTHROPIC_BASE_URL: "https://api.example.com", ANTHROPIC_AUTH_TOKEN: "sk-key" },
+		};
+		expect(claudeRelayState(siteOnly, group, "group").group).toBe(true);
+		expect(claudeRelayState(siteOnly, group, "other").group).toBe(false);
+		// Another group offering the same models.
+		const sameModels = { ...siteOnly, model: "claude-sonnet-4-20250514" };
+		expect(claudeRelayState(sameModels, group).group).toBe(true);
+		expect(claudeRelayState(sameModels, group, "other").group).toBe(false);
+		// The token decides even when the model ids are not the group's.
+		expect(claudeRelayState({ ...siteOnly, model: "custom-model" }, group, "group").group).toBe(true);
+		// Another site is never the group.
+		expect(claudeRelayState({ env: { ANTHROPIC_BASE_URL: "https://other.example.com" } }, group, "group").group).toBe(
+			false,
+		);
+	});
+
+	it("removes the settings of the group whose token Claude Code sends", () => {
+		const settings = {
+			model: "custom-model",
+			env: {
+				ANTHROPIC_BASE_URL: "https://api.example.com",
+				ANTHROPIC_AUTH_TOKEN: "sk-key",
+				ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-4-1-20250805",
+			},
+		};
+		// Without the token, a model id of another group keeps it.
+		expect(claudeRelayRemovalChanges(group, settings)).toEqual([]);
+		// With it, the group's settings go and the unrelated model choice stays.
+		expect(claudeRelayRemovalChanges(group, settings, { owner: "group" })).toEqual([
+			{ path: ["env", "ANTHROPIC_BASE_URL"] },
+			{ path: ["env", "ANTHROPIC_AUTH_TOKEN"] },
+			{ path: ["env", "ANTHROPIC_DEFAULT_OPUS_MODEL"] },
+		]);
+		expect(claudeRelayRemovalChanges(group, settings, { owner: "other", chosen: true })).toEqual([]);
+		// A site-only configuration of this group's token needs no explicit choice.
+		expect(
+			claudeRelayRemovalChanges(
+				group,
+				{ env: { ANTHROPIC_BASE_URL: "https://api.example.com", ANTHROPIC_AUTH_TOKEN: "sk-key" } },
+				{ owner: "group" },
+			),
+		).toEqual([{ path: ["env", "ANTHROPIC_BASE_URL"] }, { path: ["env", "ANTHROPIC_AUTH_TOKEN"] }]);
 	});
 });
 

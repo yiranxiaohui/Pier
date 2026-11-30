@@ -142,19 +142,63 @@ function isClaudeAlias(value: string): boolean {
 	return /^(default|best|opus|sonnet|haiku|opusplan)(\[1m\])?$/i.test(value);
 }
 
+/**
+ * Whether `key` is the token NewAPI lists masked as `masked`: `sk-abcd**********wxyz` (the
+ * first and last characters) or, for a short key, the whole key. A fully hidden key matches none.
+ */
+export function maskedKeyMatches(masked: string, key: string): boolean {
+	const bare = (value: string) => value.trim().replace(/^sk-/, "");
+	const shown = bare(masked);
+	const full = bare(key);
+	if (!shown || !full || full.includes("*")) return false;
+	const stars = /\*+/.exec(shown);
+	if (!stars) return shown === full;
+	const prefix = shown.slice(0, stars.index);
+	const suffix = shown.slice(stars.index + stars[0].length);
+	if (!prefix && !suffix) return false;
+	return full.length > prefix.length + suffix.length && full.startsWith(prefix) && full.endsWith(suffix);
+}
+
+/**
+ * The account's token Claude Code sends (`env.ANTHROPIC_AUTH_TOKEN`, as Pier writes it), found by
+ * its masked key; none when it is not one of them or more than one could be it.
+ */
+export function claudeRelayToken<T extends { maskedKey: string }>(
+	settings: SettingsObject | undefined,
+	tokens: ReadonlyArray<T>,
+): T | undefined {
+	const env = isObject(settings?.env) ? settings.env : {};
+	const key = text(env.ANTHROPIC_AUTH_TOKEN);
+	if (!key) return undefined;
+	const found = tokens.filter((token) => maskedKeyMatches(token.maskedKey, key));
+	return found.length === 1 ? found[0] : undefined;
+}
+
+/**
+ * Whose token Claude Code sends, when it is one of the account's: this group's (`"group"`) or
+ * another group's (`"other"`). A token belongs to exactly one group, so it tells the group apart
+ * where model ids cannot (none set, or groups offering the same models).
+ */
+export type RelayKeyOwner = "group" | "other";
+
 export interface ClaudeRelayState {
 	/** `ANTHROPIC_BASE_URL` is the site's (on any of its lines). */
 	site: boolean;
 	/**
-	 * Also every model id Claude Code is set to use (main model and aliases) is among the group's
-	 * (with none set, any group of the site matches).
+	 * Also Claude Code sends this group's token, or, when the token's group is not known, every
+	 * model id it is set to use (main model and aliases) is among the group's (with none set, any
+	 * group of the site matches).
 	 */
 	group: boolean;
 	model?: string;
 }
 
 /** How Claude Code's user settings relate to a group of the site. */
-export function claudeRelayState(settings: SettingsObject | undefined, group: RelayGroup): ClaudeRelayState {
+export function claudeRelayState(
+	settings: SettingsObject | undefined,
+	group: RelayGroup,
+	owner?: RelayKeyOwner,
+): ClaudeRelayState {
 	const env = isObject(settings?.env) ? settings.env : {};
 	const baseUrl = text(env.ANTHROPIC_BASE_URL);
 	const site = siteAddresses(group.siteUrl).some((url) => sameUrl(baseUrl, newApiBaseUrl(url, "anthropic-messages")));
@@ -165,32 +209,34 @@ export function claudeRelayState(settings: SettingsObject | undefined, group: Re
 	const known = new Set(claudeModels(group));
 	return {
 		site,
-		group: site && ids.every((id) => known.has(id)),
+		group: site && (owner ? owner === "group" : ids.every((id) => known.has(id))),
 		...(model ? { model } : {}),
 	};
 }
 
 /**
  * Remove the Claude Code settings written for this group, preserving unrelated model choices.
- * With no model id set, the site's address and token could belong to any of its groups: they
- * are removed only when `chosen` says the user picked this group's Claude Code configuration
- * itself (not when a group is removed as a whole).
+ * When the token's group is not known and no model id is set, the site's address and token could
+ * belong to any of its groups: they are removed only when `chosen` says the user picked this
+ * group's Claude Code configuration itself (not when a group is removed as a whole).
  */
 export function claudeRelayRemovalChanges(
 	group: RelayGroup,
 	settings: SettingsObject | undefined,
-	chosen = false,
+	{ owner, chosen = false }: { owner?: RelayKeyOwner | undefined; chosen?: boolean } = {},
 ): AgentConfigEdit[] {
-	const state = claudeRelayState(settings, group);
+	const state = claudeRelayState(settings, group, owner);
 	if (!state.group) return [];
 	const env = isObject(settings?.env) ? settings.env : {};
 	const models = new Set(claudeModels(group));
-	const configuredModels = [state.model, ...CLAUDE_FAMILIES.map((family) => text(env[familyEnv(family)]))].filter(
-		(id): id is string => id !== undefined && !isClaudeAlias(id),
-	);
-	// A site URL alone is shared by all groups; without a model id we cannot safely identify one.
-	if (!configuredModels.length && !chosen) return [];
-	if (!configuredModels.every((id) => models.has(id))) return [];
+	if (!owner) {
+		const configuredModels = [state.model, ...CLAUDE_FAMILIES.map((family) => text(env[familyEnv(family)]))].filter(
+			(id): id is string => id !== undefined && !isClaudeAlias(id),
+		);
+		// A site URL alone is shared by all groups; without a model id we cannot safely identify one.
+		if (!configuredModels.length && !chosen) return [];
+		if (!configuredModels.every((id) => models.has(id))) return [];
+	}
 	const changes: AgentConfigEdit[] = [
 		{ path: ["env", "ANTHROPIC_BASE_URL"] },
 		{ path: ["env", "ANTHROPIC_AUTH_TOKEN"] },

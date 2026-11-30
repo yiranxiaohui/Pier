@@ -25,11 +25,13 @@ import {
 	claudeRelayChanges,
 	claudeRelayRemovalChanges,
 	claudeRelayState,
+	claudeRelayToken,
 	codexModels,
 	codexRelayChanges,
 	codexRelayRemovalChanges,
 	codexRelayState,
 	type RelayGroup,
+	type RelayKeyOwner,
 	relayModels,
 	tokenRelayModels,
 } from "../lib/agent-relay.ts";
@@ -857,6 +859,7 @@ function PiRelayRow({
 function ClaudeRelayRow({
 	group,
 	loaded,
+	owner,
 	config,
 	takeToken,
 	onRemoved,
@@ -864,6 +867,8 @@ function ClaudeRelayRow({
 	group: RelayGroup;
 	/** The group's models are known (otherwise they are read from the token when writing). */
 	loaded: boolean;
+	/** Whose token Claude Code sends, when it is one of the account's. */
+	owner: RelayKeyOwner | undefined;
 	config: AgentConfigResult | undefined;
 	takeToken: TakeToken;
 	/** The configuration was removed (the group stays in the list). */
@@ -871,8 +876,8 @@ function ClaudeRelayRow({
 }) {
 	const store = useStore();
 	const models = claudeModels(group);
-	const state = claudeRelayState(userSettings(config), group);
-	const inUse = loaded && state.group;
+	const state = claudeRelayState(userSettings(config), group, owner);
+	const inUse = claudeUsesGroup(config, group, loaded, owner);
 	const [model, setModel] = useState(inUse && state.model && models.includes(state.model) ? state.model : "");
 	const action = useAction();
 	const removal = useAction();
@@ -900,7 +905,7 @@ function ClaudeRelayRow({
 	const remove = () =>
 		void removal.run(async () => {
 			action.setError(undefined);
-			const changes = claudeRelayRemovalChanges(group, userSettings(config), true);
+			const changes = claudeRelayRemovalChanges(group, userSettings(config), { owner, chosen: true });
 			if (!changes.length) {
 				throw new Error(`无法确认 Claude Code 的配置属于${group.name}，请在「Agent 配置 → Claude Code」中检查和修改。`);
 			}
@@ -1072,9 +1077,35 @@ interface GroupTargets {
 	/** The relay's models are known: from pi's provider or read from a token. */
 	loaded: boolean;
 	claude: boolean;
+	/** Whose token Claude Code sends, when it is one of the account's. */
+	claudeOwner?: RelayKeyOwner | undefined;
 	codex: boolean;
 	/** Codex has a provider entry for the group (even when it is not the current one). */
 	codexDefined: boolean;
+}
+
+/** Whose token Claude Code sends: this group's or another group's, when it is one of the account's. */
+function claudeKeyOwner(
+	entry: GroupEntry,
+	overview: AccountOverview,
+	agents: AgentConfigs | undefined,
+): RelayKeyOwner | undefined {
+	const token = agents?.claude ? claudeRelayToken(userSettings(agents.claude), overview.tokens) : undefined;
+	if (!token) return undefined;
+	return entry.tokens.some((t) => t.id === token.id) ? "group" : "other";
+}
+
+/**
+ * Claude Code uses the group: its token is the group's, or, when the token's group is not known,
+ * its model ids are among the group's (which need the group's models).
+ */
+function claudeUsesGroup(
+	config: AgentConfigResult | undefined,
+	relay: RelayGroup,
+	loaded: boolean,
+	owner: RelayKeyOwner | undefined,
+): boolean {
+	return (owner !== undefined || loaded) && claudeRelayState(userSettings(config), relay, owner).group;
 }
 
 function groupTargets(
@@ -1093,11 +1124,13 @@ function groupTargets(
 	};
 	const loaded = models !== undefined;
 	const codex = agents ? codexRelayState(userSettings(agents.codex), relay) : undefined;
+	const claudeOwner = claudeKeyOwner(entry, overview, agents);
 	return {
 		provider,
 		relay,
 		loaded,
-		claude: loaded && agents ? claudeRelayState(userSettings(agents.claude), relay).group : false,
+		claude: agents ? claudeUsesGroup(agents.claude, relay, loaded, claudeOwner) : false,
+		claudeOwner,
 		codex: codex?.current ?? false,
 		codexDefined: codex?.defined ?? false,
 	};
@@ -1286,6 +1319,7 @@ function GroupRow({
 								key={`claude-${targets.loaded}`}
 								group={targets.relay}
 								loaded={targets.loaded}
+								owner={targets.claudeOwner}
 								config={agents.claude}
 								takeToken={takeToken}
 								onRemoved={onKeep}
@@ -1583,16 +1617,19 @@ function Dashboard({
 								onRemove={async (configuredRelay) => {
 									let relay = configuredRelay;
 									const claudeSettings = agents?.claude ? userSettings(agents.claude) : undefined;
-									const claudeSite = agents?.claude ? claudeRelayState(claudeSettings, relay).site : false;
-									if (!relay.models.length && claudeSite) {
+									const owner = claudeKeyOwner(entry, overview, agents);
+									const claudeSite = agents?.claude ? claudeRelayState(claudeSettings, relay, owner).site : false;
+									if (!relay.models.length && claudeSite && owner !== "other") {
 										const token = entry.tokens.find((item) => item.status === 1);
 										if (token) {
 											const used = await store.account("account.useToken", { tokenId: token.id });
 											relay = { ...relay, models: tokenRelayModels(used.models) };
 										}
 									}
-									const claudeChanges = agents?.claude ? claudeRelayRemovalChanges(relay, claudeSettings) : [];
-									if (claudeSite && claudeRelayState(claudeSettings, relay).group && !claudeChanges.length) {
+									const claudeChanges = agents?.claude
+										? claudeRelayRemovalChanges(relay, claudeSettings, { owner })
+										: [];
+									if (claudeSite && claudeRelayState(claudeSettings, relay, owner).group && !claudeChanges.length) {
 										throw new Error("无法确认 Claude Code 配置属于这个分组，请先在 Agent 配置中检查模型列表");
 									}
 									const codexChanges = agents?.codex ? codexRelayRemovalChanges(relay, userSettings(agents.codex)) : [];
