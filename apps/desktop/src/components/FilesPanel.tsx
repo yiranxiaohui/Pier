@@ -9,7 +9,13 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { WORKSPACE_FILE_DRAG_TYPE, workspaceDragEntries, workspaceDropEntries } from "../lib/file-drag.ts";
+import {
+	FILE_REF_DRAG_TYPE,
+	type FileRef,
+	WORKSPACE_FILE_DRAG_TYPE,
+	workspaceDragEntries,
+	workspaceDropEntries,
+} from "../lib/file-drag.ts";
 import { workspaceNameError } from "../lib/file-names.ts";
 import { type SelectionUpdate, selectByKeyboard, selectByPointer } from "../lib/file-selection.ts";
 import {
@@ -1368,7 +1374,7 @@ function FilesView({
 	const onEntryDragStart = (event: ReactDragEvent<HTMLButtonElement>, entry: WorkspaceFileEntry) => {
 		clearTimeout(clickTimer.current);
 		const entries = workspaceDragEntries(visibleEntries, selectedPaths, entry);
-		if (!canMove || !entries.length) {
+		if (!(canMove || composerKey) || !entries.length) {
 			event.preventDefault();
 			return;
 		}
@@ -1377,10 +1383,20 @@ function FilesView({
 			applySelection(selectByPointer(visiblePaths, selectedPaths, selectionAnchor, entry.path));
 		}
 		setMenu(undefined);
-		dragged.current = entries;
-		setDragPaths(new Set(entries.map((item) => item.path)));
-		event.dataTransfer.effectAllowed = "move";
-		event.dataTransfer.setData(WORKSPACE_FILE_DRAG_TYPE, workspace.id);
+		// Onto a folder the rows move; onto the composer they become file chips, as double-click inserts them.
+		if (canMove) {
+			dragged.current = entries;
+			setDragPaths(new Set(entries.map((item) => item.path)));
+			event.dataTransfer.setData(WORKSPACE_FILE_DRAG_TYPE, workspace.id);
+		}
+		if (composerKey) {
+			const refs: FileRef[] = entries.map((item) => ({
+				path: outside ? absolute(item.path) : item.path,
+				directory: item.kind === "directory",
+			}));
+			event.dataTransfer.setData(FILE_REF_DRAG_TYPE, JSON.stringify(refs));
+		}
+		event.dataTransfer.effectAllowed = canMove ? (composerKey ? "copyMove" : "move") : "copy";
 	};
 	const onDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
 		if ([...event.dataTransfer.types].includes(WORKSPACE_FILE_DRAG_TYPE)) {
@@ -1688,7 +1704,7 @@ function FilesView({
 									}}
 									data-entry-path={entry.path}
 									aria-selected={isSelected}
-									draggable={canMove && entry.kind !== "other"}
+									draggable={(canMove || !!composerKey) && entry.kind !== "other"}
 									onDragStart={(event) => onEntryDragStart(event, entry)}
 									onDragEnd={endDrag}
 									title={entryTitle(entry, outside ? absolute(entry.path) : entry.path)}
@@ -1981,9 +1997,9 @@ function FilesView({
 					title={`拖动项目到文件夹移动，拖到空白处移到当前文件夹；Shift+单击范围选择，${isMac ? "⌘" : "Ctrl"}+单击增减选择；方向键导航，Shift+↑/↓ 扩展选择，←/→ 折叠/展开；Alt+↑ 或 Backspace 返回上一级；Ctrl/⌘+A 全选，Ctrl/⌘+C 复制，Ctrl/⌘+X 剪切，Ctrl/⌘+V 粘贴到当前文件夹，F2 重命名，Ctrl/⌘+Shift+C 复制绝对路径，Delete / ⌘⌫ 删除，Esc 清除选择与文件剪贴板`}
 				>
 					{canMove
-						? `拖到文件夹移动 · ${composerKey ? "双击插入路径" : "单击查看"} · 右键更多操作`
+						? `拖到文件夹移动 · ${composerKey ? "双击或拖到输入框插入路径" : "单击查看"} · 右键更多操作`
 						: composerKey
-							? "单击查看，双击插入路径 · Shift 范围选择，Ctrl/⌘ 多选"
+							? "单击查看，双击或拖到输入框插入路径 · Shift 范围选择，Ctrl/⌘ 多选"
 							: "单击查看 · Shift 范围选择，Ctrl/⌘ 多选 · 右键更多操作"}
 				</div>
 			)}

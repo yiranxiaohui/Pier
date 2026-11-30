@@ -1,6 +1,12 @@
 import type { WorkspaceFileEntry } from "@pier/protocol";
 import { describe, expect, it } from "vitest";
-import { workspaceDragEntries, workspaceDropEntries } from "../src/lib/file-drag.ts";
+import {
+	FILE_REF_DRAG_TYPE,
+	hasFileRefs,
+	readFileRefs,
+	workspaceDragEntries,
+	workspaceDropEntries,
+} from "../src/lib/file-drag.ts";
 
 const file = (path: string): WorkspaceFileEntry => ({ path, name: path.split("/").at(-1) as string, kind: "file" });
 const folder = (path: string): WorkspaceFileEntry => ({ ...file(path), kind: "directory" });
@@ -56,5 +62,29 @@ describe("workspace file drop destinations", () => {
 		expect(workspaceDropEntries(files, "")).toEqual([file("src/a.ts")]);
 		expect(workspaceDropEntries([files[0]], "src")).toEqual([]);
 		expect(workspaceDropEntries(dragged, "")).toEqual([]);
+	});
+});
+
+const transfer = (data: Record<string, string>) =>
+	({ types: Object.keys(data), getData: (type: string) => data[type] ?? "" }) as unknown as DataTransfer;
+
+describe("file references dragged onto the composer", () => {
+	it("recognizes the drag by its type", () => {
+		expect(hasFileRefs(transfer({ [FILE_REF_DRAG_TYPE]: "[]" }))).toBe(true);
+		expect(hasFileRefs(transfer({ Files: "" }))).toBe(false);
+		expect(hasFileRefs(null)).toBe(false);
+	});
+
+	it("reads the paths and kinds, dropping malformed entries", () => {
+		const refs = [{ path: "src/a.ts", directory: false }, { path: "src", directory: true }, { path: "" }, null];
+		expect(readFileRefs(transfer({ [FILE_REF_DRAG_TYPE]: JSON.stringify(refs) }))).toEqual([
+			{ path: "src/a.ts", directory: false },
+			{ path: "src", directory: true },
+		]);
+	});
+
+	it("reads nothing from a payload that is not a JSON array", () => {
+		expect(readFileRefs(transfer({ [FILE_REF_DRAG_TYPE]: "src/a.ts" }))).toEqual([]);
+		expect(readFileRefs(transfer({ [FILE_REF_DRAG_TYPE]: '{"path":"a"}' }))).toEqual([]);
 	});
 });
