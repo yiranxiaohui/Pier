@@ -780,17 +780,21 @@ function PiRelayRow({
 	entry,
 	overview,
 	provider,
+	unavailable,
 	takeToken,
 	onRemoved,
 }: {
 	entry: GroupEntry;
 	overview: AccountOverview;
 	provider: ProviderInfo | undefined;
+	/** Why pi's providers could not be read (e.g. pi is not installed), when they could not. */
+	unavailable?: string | undefined;
 	takeToken: TakeToken;
 	/** The configuration was removed (the group stays in the list). */
 	onRemoved: () => void;
 }) {
 	const store = useStore();
+	const target = useSettingsTarget();
 	const action = useAction();
 	const removal = useAction();
 	const busy = action.busy || removal.busy;
@@ -816,6 +820,28 @@ function PiRelayRow({
 			await store.removeAccountGroupProvider(provider);
 			store.toast("info", `已删除 pi 的服务商「${provider.name}」`);
 		});
+
+	if (unavailable) {
+		return (
+			<div className="provider-row account-agent-row">
+				<div className="provider-main">
+					<div className="provider-name">pi</div>
+					<div className="muted small">无法读取 pi 的配置：{unavailable}</div>
+				</div>
+				<div className="row-actions">
+					{/\bpi\b/.test(unavailable) ? (
+						<button type="button" className="primary" onClick={() => store.openSettings("pi", target.node)}>
+							安装或更新 pi
+						</button>
+					) : null}
+					<button type="button" className="ghost" onClick={() => void store.loadProviders()}>
+						<IconRefresh size={13} />
+						重新读取
+					</button>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<>
@@ -1141,6 +1167,7 @@ function GroupRow({
 	selectionKey,
 	overview,
 	provider,
+	piUnavailable,
 	agents,
 	fresh,
 	onTokens,
@@ -1153,6 +1180,8 @@ function GroupRow({
 	overview: AccountOverview;
 	/** The pi provider configured for this group, if any. */
 	provider?: ProviderInfo | undefined;
+	/** Why pi's providers could not be read (e.g. pi is not installed); the group works without pi. */
+	piUnavailable?: string | undefined;
 	/** Claude Code's and Codex's configuration, when the host can point them at the group. */
 	agents?: AgentConfigs | undefined;
 	/** Just added: open the choice of where to configure it. */
@@ -1279,7 +1308,9 @@ function GroupRow({
 									: confirmRemove
 										? "再次点击确认移除"
 										: configured
-											? "移除此分组，并清除它在 pi、Claude Code 和 Codex 中的接入配置"
+											? piUnavailable
+												? "移除此分组，并清除它在 Claude Code 和 Codex 中的接入配置（无法读取 pi 的配置，不会改动 pi）"
+												: "移除此分组，并清除它在 pi、Claude Code 和 Codex 中的接入配置"
 											: "从列表移除此分组"
 							}
 							onBlur={() => setConfirmRemove(false)}
@@ -1312,7 +1343,14 @@ function GroupRow({
 			) : null}
 			{open ? (
 				<div className="account-agents">
-					<PiRelayRow entry={entry} overview={overview} provider={provider} takeToken={takeToken} onRemoved={onKeep} />
+					<PiRelayRow
+						entry={entry}
+						overview={overview}
+						provider={provider}
+						unavailable={piUnavailable}
+						takeToken={takeToken}
+						onRemoved={onKeep}
+					/>
 					{agents ? (
 						<>
 							<ClaudeRelayRow
@@ -1414,6 +1452,9 @@ function Dashboard({
 }) {
 	const store = useStore();
 	const providers = useAppState((s) => s.providers);
+	// pi's providers could not be read (e.g. pi is not installed): the groups work without pi.
+	const providersError = useAppState((s) => s.providersError);
+	const piUnavailable = providers === undefined ? providersError : undefined;
 	const target = useSettingsTarget();
 	const [confirm, setConfirm] = useState(false);
 	const agentsSupported = !target.hostInfo || hostSpeaksMinor(target.hostInfo, AGENT_RELAY_MINOR);
@@ -1609,11 +1650,14 @@ function Dashboard({
 								selectionKey={selectionKey}
 								overview={overview}
 								provider={providerOf(entry)}
+								piUnavailable={piUnavailable}
 								agents={agents}
 								fresh={fresh.includes(entry.name)}
 								onTokens={onTokens}
 								onKeep={() => setPicked((list) => [...list, entry.name])}
-								removeDisabled={providers === undefined || (agentsSupported && agents === undefined)}
+								removeDisabled={
+									(providers === undefined && piUnavailable === undefined) || (agentsSupported && agents === undefined)
+								}
 								onRemove={async (configuredRelay) => {
 									let relay = configuredRelay;
 									const claudeSettings = agents?.claude ? userSettings(agents.claude) : undefined;
