@@ -15,6 +15,8 @@ export interface Transport {
 	close(code?: number, reason?: string): void;
 	/** Bytes queued but not yet flushed, when the transport can report it. */
 	readonly bufferedAmount?: number;
+	/** Close the connection once more than this many bytes are queued (default {@link MAX_BUFFERED_BYTES}). */
+	readonly maxBufferedBytes?: number;
 }
 
 export type ConnectionKind = "local" | "remote";
@@ -32,7 +34,10 @@ export interface RequestHandler {
 	disconnected(connection: Connection): void;
 }
 
-/** Close the connection when this many bytes are queued; the client resumes with `sinceSeq`. */
+/**
+ * Close the connection when this many bytes are queued, unless its transport sets its own
+ * limit; the client resumes with `sinceSeq`.
+ */
 export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 
 export class Connection implements SessionSubscriber {
@@ -76,7 +81,7 @@ export class Connection implements SessionSubscriber {
 
 	private write(frame: HostFrame): void {
 		if (this.closed) return;
-		if ((this.transport.bufferedAmount ?? 0) > MAX_BUFFERED_BYTES) {
+		if ((this.transport.bufferedAmount ?? 0) > (this.transport.maxBufferedBytes ?? MAX_BUFFERED_BYTES)) {
 			this.close(1013, "Client is not keeping up; reconnect and resume");
 			return;
 		}

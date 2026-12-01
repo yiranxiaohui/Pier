@@ -60,6 +60,20 @@ export interface PierClientOptions {
 /** Close code the host uses when a device is unknown or has been revoked. */
 export const CLOSE_DEVICE_REVOKED = 4403;
 
+/**
+ * A request that got no answer because the connection was not open or dropped while it was
+ * pending. The client reconnects on its own (unless it was closed), so callers that reload
+ * their data once the connection is open again need not report it.
+ */
+export class ConnectionLostError extends Error {
+	override readonly name = "ConnectionLostError";
+}
+
+/** Whether `error` is a {@link ConnectionLostError}. */
+export function isConnectionLost(error: unknown): error is ConnectionLostError {
+	return error instanceof ConnectionLostError;
+}
+
 export type SessionEventHandler = (frame: EventFrame) => void;
 
 interface Pending {
@@ -279,7 +293,7 @@ export class PierClient {
 				if (this.socket !== socket) return;
 				this.socket = undefined;
 				this.stopHeartbeat();
-				this.failPending(new Error(`Connection closed${event.reason ? `: ${event.reason}` : ""}`));
+				this.failPending(new ConnectionLostError(`Connection closed${event.reason ? `: ${event.reason}` : ""}`));
 				const terminal =
 					event.code !== undefined && (this.options.terminalCloseCodes ?? [CLOSE_DEVICE_REVOKED]).includes(event.code);
 				if (!opened || terminal) {
@@ -340,7 +354,7 @@ export class PierClient {
 		const reconnect = this.options.reconnect ?? {};
 		if (reconnect.enabled === false || this.hello === undefined) {
 			this.setState("closed");
-			for (const waiter of this.openWaiters.splice(0)) waiter.reject(new Error("Disconnected"));
+			for (const waiter of this.openWaiters.splice(0)) waiter.reject(new ConnectionLostError("Disconnected"));
 			return;
 		}
 		this.setState("reconnecting");
@@ -415,7 +429,7 @@ export class PierClient {
 
 	private sendRequest<M extends MethodName>(method: M, params: unknown, timeoutMs: number): Promise<MethodResult<M>> {
 		const socket = this.socket;
-		if (!socket || socket.readyState !== OPEN) return Promise.reject(new Error("Not connected"));
+		if (!socket || socket.readyState !== OPEN) return Promise.reject(new ConnectionLostError("Not connected"));
 		const id = `r${this.nextId++}`;
 		return new Promise<MethodResult<M>>((resolve, reject) => {
 			const timer = setTimeout(() => {
@@ -435,7 +449,8 @@ export class PierClient {
 
 	private waitForOpen(timeoutMs: number): Promise<void> {
 		if (this.stateValue === "open") return Promise.resolve();
-		if (this.stateValue === "closed" || this.stateValue === "idle") return Promise.reject(new Error("Not connected"));
+		if (this.stateValue === "closed" || this.stateValue === "idle")
+			return Promise.reject(new ConnectionLostError("Not connected"));
 		return new Promise((resolve, reject) => {
 			const waiter = {
 				resolve: () => {
@@ -580,10 +595,10 @@ export class PierClient {
 		this.setState("closed");
 		this.stopHeartbeat();
 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-		for (const waiter of this.openWaiters.splice(0)) waiter.reject(new Error("Client closed"));
+		for (const waiter of this.openWaiters.splice(0)) waiter.reject(new ConnectionLostError("Client closed"));
 		const socket = this.socket;
 		this.socket = undefined;
-		this.failPending(new Error("Client closed"));
+		this.failPending(new ConnectionLostError("Client closed"));
 		try {
 			socket?.close(1000, "Client closed");
 		} catch {

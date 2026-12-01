@@ -185,6 +185,7 @@ async function main(): Promise<void> {
 	runningHost = host;
 	const gateway = await startLocalGateway(host, {
 		port,
+		log,
 		...(values.origin?.length ? { allowedOrigins: [...DEFAULT_ALLOWED_ORIGINS, ...values.origin] } : {}),
 	});
 	if (loginPath) {

@@ -7,7 +7,13 @@ import {
 	stripImageHints,
 	usageSince,
 } from "@pier/chat-state";
-import { CLOSE_DEVICE_REVOKED, type ClientState, PierClient, resourceRequestTimeoutMs } from "@pier/client";
+import {
+	CLOSE_DEVICE_REVOKED,
+	type ClientState,
+	isConnectionLost,
+	PierClient,
+	resourceRequestTimeoutMs,
+} from "@pier/client";
 import type {
 	AgentConfigChangeResult,
 	AgentConfigResult,
@@ -1549,6 +1555,9 @@ export class PierStore {
 			}
 		} catch (error) {
 			if (this.clients.get(node) !== client) return;
+			// The connection dropped: everything loads again once it is back (`wasOpen`), and the
+			// banner already says it is reconnecting.
+			if (isConnectionLost(error)) return;
 			const where = node === LOCAL_NODE ? "" : `${this.nodeName(node)} 的`;
 			this.toast("error", `加载${where}工作区失败：${errorText(error)}`);
 		}
@@ -2134,6 +2143,8 @@ export class PierStore {
 			this.checkChats(workspaceId);
 		} catch (error) {
 			if (!current()) return;
+			// One per workspace each time the connection drops; the lists reload once it is back.
+			if (isConnectionLost(error)) return;
 			if (error instanceof PierProtocolError && error.code === "NOT_FOUND") {
 				// Session-close events can beat workspace.changed to the UI. Confirm removal
 				// against the host before reporting an error, without recursively reloading sessions.
