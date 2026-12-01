@@ -9,31 +9,34 @@ import { type GatewayScenarioResults, runGatewayScenarios } from "./fixtures/loc
 const MiB = 1024 * 1024;
 
 function expectScenarios(results: GatewayScenarioResults): void {
-	expect(results.bigFrame).toBe(20 * MiB);
-	expect(results.oversized.received).toBe(false);
-	expect(results.oversized.closeCode).not.toBe(1000);
-	expect(results.origins.allowed).toContain(" 101 ");
-	expect(results.origins.missing).toContain(" 101 ");
-	expect(results.origins.other).toContain(" 403 ");
-	expect(results.peer).toBe("a b");
-	expect(results.binary).toEqual({ code: 1003, reason: "Binary frames are not supported" });
-	expect(results.backpressure.queued).toBeGreaterThan(0);
-	expect(results.backpressure).toMatchObject({
+	// Soft: a platform that differs shows every difference at once.
+	const check = expect.soft;
+	check(results.bigFrame).toBe(20 * MiB);
+	check(results.oversized.received).toBe(false);
+	check(results.oversized.closeCode).not.toBe(1000);
+	check(results.origins.allowed).toContain(" 101 ");
+	check(results.origins.missing).toContain(" 101 ");
+	check(results.origins.other).toContain(" 403 ");
+	check(results.peer).toBe("a b");
+	check(results.binary).toEqual({ code: 1003, reason: "Binary frames are not supported" });
+	// Bun on Windows reports nothing queued here (`getBufferedAmount()` stays 0).
+	if (results.runtime === "node" || process.platform !== "win32") check(results.backpressure.queued).toBeGreaterThan(0);
+	check(results.backpressure).toMatchObject({
 		frames: 40,
 		closeCode: 1013,
 		closeReason: "Client is not keeping up; reconnect and resume",
 	});
-	expect(results.logs).toEqual(
+	check(results.logs).toEqual(
 		expect.arrayContaining([
 			expect.stringMatching(/^local connection lost \(1006\) after \d+s$/),
 			"closed a local connection (1003 Binary frames are not supported) after 0s",
 			expect.stringMatching(
-				/^closed a local connection \(1013 Client is not keeping up; reconnect and resume; \d+\.\d MB queued\) after \d+s$/,
+				/^closed a local connection \(1013 Client is not keeping up; reconnect and resume(; \d+\.\d MB queued)?\) after \d+s$/,
 			),
 		]),
 	);
 	// Clients that close normally are not logged.
-	expect(results.logs.some((line) => line.includes("(1000"))).toBe(false);
+	check(results.logs.some((line) => line.includes("(1000"))).toBe(false);
 }
 
 describe("local gateway", () => {
