@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PierProtocolError } from "@pier/protocol";
 import { compareVersions } from "../peers/ssh/remote.ts";
@@ -156,6 +156,45 @@ function packagesNamedIn(launcher: string): PiInstallation | undefined {
 	return undefined;
 }
 
+/** Bun's `.bunx` flag for a target path that is absolute rather than relative to the shim. */
+const BUNX_ABSOLUTE_TARGET = 0b1000;
+
+/**
+ * The file a bun shim on Windows runs. There `bun add -g` links no command: bun's `bin` directory
+ * gets `pi.exe` (a copy of bun's launcher) and `pi.bunx`, which names the target in UTF-16LE as
+ * `<path>"\0`, followed by the shebang and a u16 of flags (bun's
+ * `src/install/windows-shim/BinLinkingShim`). The path is relative to the parent of the shim's
+ * directory unless the flags mark it absolute.
+ */
+export function bunShimTarget(command: string): string | undefined {
+	if (!/\.exe$/i.test(command)) return undefined;
+	let data: Buffer;
+	try {
+		const metadata = `${command.slice(0, -".exe".length)}.bunx`;
+		if (statSync(metadata).size > 64 * 1024) return undefined;
+		data = readFileSync(metadata);
+	} catch {
+		return undefined;
+	}
+	if (data.length < 6 || data.length % 2) return undefined;
+	const text = data.toString("utf16le");
+	const end = text.indexOf('"\0');
+	if (end <= 0) return undefined;
+	const target = text.slice(0, end);
+	if (data.readUInt16LE(data.length - 2) & BUNX_ABSOLUTE_TARGET || win32.isAbsolute(target)) return target;
+	return join(dirname(dirname(command)), ...target.split(/[\\/]+/).filter(Boolean));
+}
+
+/**
+ * Whether `packageDir` is in bun's global installation (`<bun>/install/global/node_modules`),
+ * told apart the way pi itself does when it picks how to update.
+ */
+export function isBunGlobalInstall(packageDir: string): boolean {
+	const path = `${packageDir.toLowerCase().replaceAll("\\", "/")}/`;
+	if (/\/\.?(pnpm|yarn)\//.test(path)) return false;
+	return path.includes("/install/global/node_modules/");
+}
+
 /** The pi package a `pi` command runs. */
 export function piPackageForCommand(command: string): PiInstallation | undefined {
 	const real = realpath(command);
@@ -170,7 +209,23 @@ export function piPackageForCommand(command: string): PiInstallation | undefined
 		const shim = piPackageAt(join(dir, "node_modules", ...PI_PACKAGE.split("/")));
 		if (shim) return shim;
 	}
+	// bun's Windows shims name their target in a `.bunx` file.
+	const bunTarget = bunShimTarget(command);
+	if (bunTarget) {
+		const found = enclosingPiPackage(dirname(realpath(bunTarget)));
+		if (found) return found;
+	}
 	return packagesNamedIn(real);
+}
+
+/** Why Pier cannot use the `pi` command at `command`. */
+function unusableCommandReason(command: string): string {
+	const bunTarget = bunShimTarget(command);
+	if (bunTarget && !existsSync(bunTarget)) {
+		const metadata = basename(`${command.slice(0, -".exe".length)}.bunx`);
+		return `找到了 ${command}，但它是 bun 留下的启动器，指向的 ${bunTarget} 已不存在（pi 可能已用 bun remove -g 卸载）。请删除它和同一目录中的 ${metadata}，或在「设置 → Agent 配置 → pi」中点击「安装」改用 pi 的官方安装程序`;
+	}
+	return `找到了 ${command}，但它不是 pi 的 npm 安装（Pier 需要从 npm 包加载 pi）。请在「设置 → Agent 配置 → pi」中点击「安装」改用 pi 的官方安装程序，或用 npm 重新安装 pi，或设置 ${PI_PATH_OVERRIDE} 指向 pi 的包目录`;
 }
 
 function withCommand(installation: PiInstallation, command: string | undefined): PiInstallation {
@@ -209,16 +264,11 @@ export function locatePi(options: LocatePiOptions = {}): PiLocation {
 		const found = piPackageForCommand(command);
 		if (found) return { state: "found", installation: withCommand(found, command) };
 	}
-	// GUI apps may not see the directory the installer put on PATH.
+	// GUI apps may not see the directory the installer put on PATH. A `pi` command found above runs
+	// no pi Pier knows, so pi's managed install is updated through its own launcher instead.
 	const managed = managedPiPackage(agentDir);
-	if (managed) return { state: "found", installation: withCommand(managed, command ?? managedLauncher(agentDir)) };
-	if (command) {
-		return {
-			state: "invalid",
-			command,
-			reason: `找到了 ${command}，但它不是 pi 的 npm 安装（Pier 需要从 npm 包加载 pi）。请用官方安装程序或 npm 重新安装 pi，或设置 ${PI_PATH_OVERRIDE} 指向 pi 的包目录`,
-		};
-	}
+	if (managed) return { state: "found", installation: withCommand(managed, managedLauncher(agentDir)) };
+	if (command) return { state: "invalid", command, reason: unusableCommandReason(command) };
 	return { state: "missing" };
 }
 

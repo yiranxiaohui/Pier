@@ -18,7 +18,7 @@ import {
 	isNewerStableRelease,
 } from "../runtimes/installation.ts";
 import { findNodeToolchain, type NodeToolchain, nodeRequirement, nodeRequirementMessage } from "./node-requirement.ts";
-import type { PiLocation } from "./sdk.ts";
+import { isBunGlobalInstall, PI_PACKAGE, PI_PATH_OVERRIDE, type PiLocation, piAgentDir } from "./sdk.ts";
 
 /** pi's official installers (https://pi.dev, see pi's README). */
 export const PI_INSTALLER_URLS = {
@@ -33,6 +33,8 @@ const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const KEPT_LINES = 40;
 /** Variables of the Host that the installer and `pi update` must not see. */
 const HOST_ONLY_ENV = ["PI_PACKAGE_DIR", "PIER_LOCAL_TOKEN", "PIER_RELAY_TOKEN"];
+/** pi updates itself on Windows only when npm, pnpm or its own installer installed it. */
+const BUN_ON_WINDOWS_HINT = `这个 pi 是用 bun 全局安装的，pi 在 Windows 上不能自己更新这种安装。请在终端运行 bun add -g ${PI_PACKAGE}@latest（提示文件被占用时先退出 Pier），然后重启 Pier Host；或者运行 bun remove -g ${PI_PACKAGE}，删除 bun 的 bin 目录中残留的 pi.exe 和 pi.bunx，再点击「安装」改用 pi 的官方安装程序`;
 
 export interface CommandRun {
 	command: string;
@@ -165,13 +167,15 @@ function runCommand({ command, args, env, signal, onLine }: CommandRun): Promise
 }
 
 /**
- * Installs or updates the user's pi the way pi documents it: `pi update --self` for an existing
- * installation (pi knows whether it came from its installer, npm, bun or pnpm), otherwise pi's
+ * Installs or updates the user's pi the way pi documents it: `pi update --self` for an installation
+ * Pier can load (pi knows whether it came from its installer, npm, bun or pnpm), otherwise pi's
  * official installer from pi.dev, once Node.js and npm are on PATH (it cannot ask to install them
- * without a terminal). Each job first reads the user's PATH again, so what the user installed while
- * the Host runs counts. Clients only choose the npm registry route; they cannot pass URLs, paths or
- * commands. Jobs survive client disconnects, like the Claude Code / Codex installer. While
- * background updates are on, the Host checks pi.dev a minute after it starts and every six hours.
+ * without a terminal); a `pi` Pier cannot load (a broken shim, a compiled binary) is not asked to
+ * update itself, the installer puts a managed pi next to it. Each job first reads the user's PATH
+ * again, so what the user installed while the Host runs counts. Clients only choose the npm
+ * registry route; they cannot pass URLs, paths or commands. Jobs survive client disconnects, like
+ * the Claude Code / Codex installer. While background updates are on, the Host checks pi.dev a
+ * minute after it starts and every six hours.
  */
 export class PiInstaller {
 	private current: AgentInstallationStatus = { runtime: "pi", state: "idle" };
@@ -270,10 +274,18 @@ export class PiInstaller {
 		const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
 		for (const key of HOST_ONLY_ENV) delete env[key];
 		const windows = (this.options.platform ?? process.platform) === "win32";
-		// pi's installer links `pi` into a user directory it finds on PATH: offer the one Pier
-		// shares with Claude Code and Codex.
-		if (installing && !windows) {
-			env.PATH = mergePath(env.PATH, posix.join(this.options.home ?? homedir(), ".local", "bin"), ":");
+		if (installing) {
+			if (windows) {
+				// pi's Windows installer puts `pi.cmd` into `<agent dir>\bin` and, when its `pi` is not the
+				// first on PATH, asks with Read-Host whether to add it, which fails without a terminal.
+				// Put it first; Pier adds it to the user's PATH itself once pi is installed.
+				const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+				env[key] = mergePath(join(piAgentDir(env, this.options.home ?? homedir()), "bin"), env[key], ";");
+			} else {
+				// pi's installer links `pi` into a user directory it finds on PATH: offer the one Pier
+				// shares with Claude Code and Codex.
+				env.PATH = mergePath(env.PATH, posix.join(this.options.home ?? homedir(), ".local", "bin"), ":");
+			}
 		}
 		if (source === "npmmirror") {
 			env.npm_config_registry = NPMMIRROR_REGISTRY;
@@ -331,19 +343,33 @@ export class PiInstaller {
 		try {
 			await this.refreshPath(signal);
 			const before = this.options.locate();
-			const existing =
-				before.state === "found"
-					? before.installation.command
-					: before.state === "invalid"
-						? before.command
-						: undefined;
-			// Background checks only update a pi the Host can load, never install one.
-			if (
-				job.auto &&
-				(before.state !== "found" || !existing || !(await this.newerRelease(before.installation.version, signal)))
-			) {
-				this.update({ state: "idle" });
-				return;
+			const windows = (this.options.platform ?? process.platform) === "win32";
+			// Only a pi Pier can load is asked to update itself.
+			const existing = before.state === "found" ? before.installation.command : undefined;
+			const bunOnWindows =
+				windows && !!existing && before.state === "found" && isBunGlobalInstall(before.installation.packageDir);
+			// Background checks only update a pi the Host can load and pi can update, never install one.
+			if (job.auto) {
+				if (bunOnWindows)
+					this.options.log?.("pi: no background update: pi cannot update a bun installation on Windows");
+				if (
+					before.state !== "found" ||
+					!existing ||
+					bunOnWindows ||
+					!(await this.newerRelease(before.installation.version, signal))
+				) {
+					this.update({ state: "idle" });
+					return;
+				}
+			}
+			if (before.state === "invalid") {
+				// pi's installer cannot change what PIER_PI_PATH picks.
+				if (process.env[PI_PATH_OVERRIDE]?.trim()) {
+					throw new Error(
+						`${before.reason}。Pier 不会替 ${PI_PATH_OVERRIDE} 指定的 pi 安装或更新，请修改或删除 ${PI_PATH_OVERRIDE} 后重启 Pier Host`,
+					);
+				}
+				this.options.log?.(`pi: ${before.command ?? "pi"} cannot be used; running pi's official installer`);
 			}
 			const env = this.environment(job.source, !existing);
 			let step: { command: string; args: string[] };
@@ -373,7 +399,7 @@ export class PiInstaller {
 			if (code !== 0) {
 				const tail = lines.slice(-6).join("\n");
 				throw new Error(
-					`${existing ? "pi update" : "pi 安装程序"}失败（退出码 ${code ?? "未知"}）${tail ? `：\n${tail}` : ""}`,
+					`${existing ? "pi update" : "pi 安装程序"}失败（退出码 ${code ?? "未知"}）${tail ? `：\n${tail}` : ""}${bunOnWindows ? `\n${BUN_ON_WINDOWS_HINT}` : ""}`,
 				);
 			}
 			const after = this.options.locate();
@@ -386,7 +412,7 @@ export class PiInstaller {
 			}
 			this.options.log?.(`pi: ${after.installation.version} at ${after.installation.packageDir}`);
 			if (!existing && after.installation.command && this.options.configurePath) {
-				const path = (this.options.platform ?? process.platform) === "win32" ? win32 : posix;
+				const path = windows ? win32 : posix;
 				await this.options.configurePath(path.dirname(after.installation.command));
 			}
 			this.update({ state: "ready", version: after.installation.version });

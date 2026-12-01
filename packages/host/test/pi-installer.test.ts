@@ -200,12 +200,19 @@ describe("pi installation", () => {
 		expect(configurePath).toHaveBeenCalledWith("/home/u/.local/bin");
 	});
 
-	it("uses the PowerShell installer on Windows", async () => {
+	it("uses the PowerShell installer on Windows, with pi's command directory first on PATH", async () => {
+		// Windows spells the variable `Path`; the installer must not get a second one.
+		vi.stubEnv("PATH", undefined);
+		vi.stubEnv("Path", "C:\\Windows;C:\\Users\\u\\scoop\\persist\\bun\\bin");
+		vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
 		let location: PiLocation = { state: "missing" };
 		const runs: CommandRun[] = [];
+		const configurePath = vi.fn(async () => {});
 		const installer = create({
 			locate: () => location,
 			platform: "win32",
+			home: "/home/u",
+			configurePath,
 			findNode: readyNode,
 			fetch: async () => new Response("Write-Host 'pi'"),
 			run: async (run) => {
@@ -219,6 +226,104 @@ describe("pi installation", () => {
 		expect(runs[0]?.command).toBe("powershell.exe");
 		expect(runs[0]?.args).toEqual(expect.arrayContaining(["-NonInteractive", "-File"]));
 		expect(String(runs[0]?.args.at(-1))).toMatch(/install\.ps1$/);
+		// pi's installer asks with Read-Host to add its directory when its pi is not first on PATH.
+		expect(runs[0]?.env.Path?.split(";")).toEqual([
+			join("/home/u", ".pi", "agent", "bin"),
+			"C:\\Windows",
+			"C:\\Users\\u\\scoop\\persist\\bun\\bin",
+		]);
+		expect(runs[0]?.env.PATH).toBeUndefined();
+		expect(configurePath).toHaveBeenCalledWith("C:\\Users\\u\\.pi\\agent\\bin");
+	});
+
+	it("replaces a pi it cannot load with pi's installer instead of asking it to update itself", async () => {
+		let location: PiLocation = {
+			state: "invalid",
+			command: "C:\\scoop\\persist\\bun\\bin\\pi.exe",
+			reason: "找到了 C:\\scoop\\persist\\bun\\bin\\pi.exe，但它指向的 pi 已不存在",
+		};
+		const runs: CommandRun[] = [];
+		const configurePath = vi.fn(async () => {});
+		const installer = create({
+			locate: () => location,
+			platform: "win32",
+			configurePath,
+			findNode: readyNode,
+			fetch: async () => new Response("Write-Host 'pi'"),
+			run: async (run) => {
+				runs.push(run);
+				location = found("1.7.0", "C:\\Users\\u\\.pi\\agent\\bin\\pi.cmd");
+				return 0;
+			},
+		});
+		installer.start();
+		expect(await finished(installer)).toMatchObject({ state: "ready", version: "1.7.0" });
+		expect(runs.map((run) => run.command)).toEqual(["powershell.exe"]);
+		expect(configurePath).toHaveBeenCalledWith("C:\\Users\\u\\.pi\\agent\\bin");
+
+		// pi's installer cannot change what PIER_PI_PATH picks.
+		vi.stubEnv("PIER_PI_PATH", "/opt/broken-pi");
+		const run = vi.fn(async () => 0);
+		const fetch = vi.fn<typeof globalThis.fetch>();
+		const pinned = create({
+			locate: () => ({
+				state: "invalid",
+				command: "/opt/broken-pi",
+				reason: "PIER_PI_PATH（/opt/broken-pi）不是 pi 的 npm 安装",
+			}),
+			platform: "linux",
+			findNode: readyNode,
+			fetch,
+			run,
+		});
+		pinned.start();
+		const failed = await finished(pinned);
+		expect(failed.state).toBe("error");
+		expect(failed.error).toContain("修改或删除 PIER_PI_PATH");
+		expect(run).not.toHaveBeenCalled();
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("explains how to update a bun installation on Windows, which pi cannot update itself", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const bun: PiLocation = {
+			state: "found",
+			installation: {
+				packageDir: "C:\\Users\\u\\.bun\\install\\global\\node_modules\\@earendil-works\\pi-coding-agent",
+				version: "1.6.0",
+				command: "C:\\Users\\u\\.bun\\bin\\pi.exe",
+			},
+		};
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ version: "1.7.0" }));
+		const run = vi.fn(async ({ onLine }: CommandRun) => {
+			onLine("pi self-update on Windows is only supported for npm and pnpm installs.");
+			onLine("Detected install method: bun. Update pi manually.");
+			return 1;
+		});
+		const log = vi.fn();
+		const installer = create({
+			locate: () => bun,
+			platform: "win32",
+			fetch,
+			run,
+			log,
+			autoUpdateSource: () => "official",
+		});
+		// In the background Pier leaves it alone instead of failing every six hours.
+		installer.startAutoUpdates();
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(() => expect(installer.status().state).toBe("idle"));
+		expect(run).not.toHaveBeenCalled();
+		expect(fetch).not.toHaveBeenCalled();
+		expect(log).toHaveBeenCalledWith(expect.stringContaining("cannot update a bun installation on Windows"));
+
+		// Asked to, Pier still lets pi try (a `selfUpdateCommand` in pi's settings works), then explains.
+		await vi.waitFor(() => expect(installer.start()).toMatchObject({ state: "checking" }));
+		const failed = await finished(installer);
+		expect(run).toHaveBeenCalledOnce();
+		expect(failed.error).toContain("Detected install method: bun");
+		expect(failed.error).toContain("bun add -g @earendil-works/pi-coding-agent@latest");
+		expect(failed.error).toContain("pi.bunx");
 	});
 
 	it("reports the installer's last lines when it fails, and a pi it still cannot find", async () => {

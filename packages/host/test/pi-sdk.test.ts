@@ -5,8 +5,10 @@ import * as piAgent from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compareVersions } from "../src/peers/ssh/remote.ts";
 import {
+	bunShimTarget,
 	dropForeignPiPackageDir,
 	exportedFile,
+	isBunGlobalInstall,
 	loadPiSdk,
 	locatePi,
 	MIN_PI_VERSION,
@@ -43,6 +45,17 @@ function fakePi(dir: string, version = "9.1.0"): string {
 
 const packagePath = (prefix: string) => join(prefix, "node_modules", ...PI_PACKAGE.split("/"));
 const found = (location: PiLocation) => (location.state === "found" ? location.installation : undefined);
+
+/** A `.bunx` file as bun writes it for a script with a `#!/usr/bin/env node` shebang. */
+function bunx(target: string, absolute = false): Buffer {
+	const lengths = Buffer.alloc(8);
+	lengths.writeUInt32LE(target.length * 2, 0);
+	lengths.writeUInt32LE("node ".length * 2, 4);
+	const flags = Buffer.alloc(2);
+	// is_node_or_bun, is_node, has_shebang, is_absolute_target, then bun's version tag.
+	flags.writeUInt16LE(0b111 | (absolute ? 0b1000 : 0) | (2739 << 4));
+	return Buffer.concat([Buffer.from(`${target}"\0node `, "utf16le"), lengths, flags]);
+}
 
 describe("finding the user's pi", () => {
 	it.runIf(posix)("follows npm's and bun's command symlink into the package", () => {
@@ -99,12 +112,85 @@ describe("finding the user's pi", () => {
 		expect(piPackageForCommand(join(root, "wrapper", "pi"))).toEqual({ packageDir: pkg, version: "9.1.0" });
 	});
 
+	it("follows bun's Windows shim (`pi.exe` with `pi.bunx`) into bun's global install", () => {
+		const bun = join(root, "scoop", "persist", "bun");
+		const pkg = fakePi(packagePath(join(bun, "install", "global")));
+		mkdirSync(join(bun, "bin"));
+		const command = join(bun, "bin", "pi.exe");
+		writeFileSync(command, "MZ bun launcher");
+		// Relative to the parent of the shim's directory, with Windows separators.
+		writeFileSync(
+			join(bun, "bin", "pi.bunx"),
+			bunx("install\\global\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js"),
+		);
+		expect(bunShimTarget(command)).toBe(join(pkg, "dist", "bundle", "cli.js"));
+		expect(piPackageForCommand(command)).toEqual({ packageDir: pkg, version: "9.1.0" });
+		const location = locatePi({ env: {}, home: root, findCommand: () => command });
+		expect(found(location)).toEqual({ packageDir: pkg, version: "9.1.0", command });
+		expect(isBunGlobalInstall(pkg)).toBe(true);
+
+		// An absolute target is used as it is.
+		writeFileSync(join(bun, "bin", "pi.bunx"), bunx(join(pkg, "dist", "bundle", "cli.js"), true));
+		expect(bunShimTarget(command)).toBe(join(pkg, "dist", "bundle", "cli.js"));
+		// Not a bun shim: no `.bunx`, or one that is not bun's format.
+		writeFileSync(join(bun, "bin", "pi.bunx"), "garbage");
+		expect(bunShimTarget(command)).toBeUndefined();
+		expect(bunShimTarget(join(bun, "bin", "other.exe"))).toBeUndefined();
+	});
+
+	it("explains a bun shim left behind after `bun remove -g`", () => {
+		const bin = join(root, ".bun", "bin");
+		mkdirSync(bin, { recursive: true });
+		const command = join(bin, "pi.exe");
+		writeFileSync(command, "MZ bun launcher");
+		writeFileSync(
+			join(bin, "pi.bunx"),
+			bunx("install\\global\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js"),
+		);
+		const location = locatePi({ env: {}, home: root, findCommand: () => command });
+		expect(location).toMatchObject({ state: "invalid", command });
+		const reason = location.state === "invalid" ? location.reason : "";
+		expect(reason).toContain("bun remove -g");
+		expect(reason).toContain("pi.bunx");
+		expect(reason).toContain("「安装」");
+	});
+
+	it("tells bun's global install apart the way pi does", () => {
+		expect(
+			isBunGlobalInstall("C:\\Users\\u\\.bun\\install\\global\\node_modules\\@earendil-works\\pi-coding-agent"),
+		).toBe(true);
+		expect(
+			isBunGlobalInstall("C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent"),
+		).toBe(false);
+		expect(
+			isBunGlobalInstall(
+				"C:\\Users\\u\\AppData\\Local\\pnpm\\global\\5\\node_modules\\@earendil-works\\pi-coding-agent",
+			),
+		).toBe(false);
+		expect(
+			isBunGlobalInstall("/home/u/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent"),
+		).toBe(false);
+	});
+
 	it("reports a pi command that is not an npm installation, and no pi at all", () => {
 		const command = join(root, "pi");
 		writeFileSync(command, "\u007fELF compiled binary");
 		const location = locatePi({ env: {}, home: root, findCommand: () => command });
 		expect(location).toMatchObject({ state: "invalid", command });
 		expect(locatePi({ env: {}, home: root, findCommand: () => undefined })).toEqual({ state: "missing" });
+	});
+
+	it("runs pi's managed install through its own launcher, not an unusable pi on PATH", () => {
+		const agentDir = join(root, "agent");
+		const release = fakePi(packagePath(join(agentDir, "install", "releases", "9.3.0")), "9.3.0");
+		writeFileSync(join(agentDir, "install", "current-version"), "9.3.0");
+		mkdirSync(join(agentDir, "bin"));
+		const launcher = join(agentDir, "bin", process.platform === "win32" ? "pi.cmd" : "pi");
+		writeFileSync(launcher, "launcher");
+		const stale = join(root, "pi");
+		writeFileSync(stale, "\u007fELF compiled binary");
+		const location = locatePi({ env: { PI_CODING_AGENT_DIR: agentDir }, home: root, findCommand: () => stale });
+		expect(found(location)).toEqual({ packageDir: release, version: "9.3.0", command: launcher });
 	});
 
 	it("uses PIER_PI_PATH: pi's package directory or a pi command, and nothing else", () => {
