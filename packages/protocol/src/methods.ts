@@ -26,6 +26,8 @@ import {
 	type AppUpdateStatus,
 	AuthMethodSchema,
 	type ClientInfo,
+	type CodexSpeed,
+	CodexSpeedSchema,
 	type CustomModel,
 	CustomProviderApiSchema,
 	CustomProviderSchema,
@@ -649,6 +651,7 @@ export const MethodParamsSchemas = {
 	"thinking.set": z.object({ ...SessionRef, level: ThinkingLevelSchema, persist: z.boolean().optional() }),
 	/** Codex Fast mode (1.43). Omit `enabled` to toggle the current thread setting. */
 	"fast.set": z.object({ ...SessionRef, enabled: z.boolean().optional() }),
+	"speed.set": z.object({ ...SessionRef, speed: CodexSpeedSchema }),
 	/**
 	 * The session's context limit (1.64): `null` follows the model's window. `asDefault` also makes
 	 * it the limit new sessions of the session's runtime start with (`null` clears that default).
@@ -1221,6 +1224,7 @@ export interface MethodResults {
 	"model.set": { model: ModelInfo };
 	"thinking.set": { level: string };
 	"fast.set": { enabled: boolean };
+	"speed.set": { speed: CodexSpeed };
 	/** The session's context state after the change, and the runtime's default for new sessions. */
 	"contextLimit.set": { contextInfo: SessionContextInfo; defaultLimit?: number };
 	"model.setDefault": { defaultModel: DefaultModelRef };

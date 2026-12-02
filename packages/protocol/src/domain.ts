@@ -7,6 +7,9 @@ export type ApprovalPolicy = z.infer<typeof ApprovalPolicySchema>;
 export const ThinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 export type ThinkingLevel = z.infer<typeof ThinkingLevelSchema>;
 
+export const CodexSpeedSchema = z.enum(["standard", "fast", "ultrafast"]);
+export type CodexSpeed = z.infer<typeof CodexSpeedSchema>;
+
 export const StreamingBehaviorSchema = z.enum(["steer", "followUp"]);
 export type StreamingBehavior = z.infer<typeof StreamingBehaviorSchema>;
 
@@ -540,6 +543,8 @@ export interface ModelInfo {
 	contextWindow?: number;
 	/** Thinking levels the model supports, lowest first (1.19). `["off"]` for non-reasoning models. */
 	thinkingLevels?: ThinkingLevel[];
+	/** The active Codex catalog offers the ultrafast service tier for this model (1.77). */
+	supportsUltrafast?: boolean;
 }
 
 /** Context and automatic compaction limits for the active agent runtime. */
@@ -707,6 +712,8 @@ export interface SessionSnapshot {
 	thinkingLevel: ThinkingLevel;
 	/** Whether Codex Fast mode is enabled (1.43). Absent for other runtimes/older hosts. */
 	fastMode?: boolean;
+	/** Codex thread speed (1.77). Older hosts send only fastMode. */
+	speed?: CodexSpeed;
 	/** The predicted next prompt (1.76, see `session.suggestion`). Absent when there is none. */
 	suggestion?: string;
 	statuses: Record<string, string>;

@@ -420,7 +420,13 @@ export class CodexRuntime implements AgentRuntime {
 	}
 
 	private async loadModels(cwd: string | undefined): Promise<ModelsEntry> {
-		const [catalog, config] = await Promise.all([this.catalogModels(), this.modelConfig(cwd)]);
+		const config = await this.modelConfig(cwd);
+		const catalog = await this.catalogModels(config.providerId).catch(async (error) => {
+			if (!config.providerId) throw error;
+			// Older servers or project-only providers can lack a provider-specific catalog.
+			// Keep the default descriptions, without advertising another provider’s Ultrafast tier.
+			return (await this.catalogModels()).map(({ supportsUltrafast: _, ...model }) => model);
+		});
 		let providerModels: string[] | undefined;
 		let ttl = MODELS_TTL_MS;
 		if (config.provider) {
@@ -439,12 +445,13 @@ export class CodexRuntime implements AgentRuntime {
 	}
 
 	/** Codex's own catalog (`model/list`), its default first. */
-	private async catalogModels(): Promise<ModelInfo[]> {
+	private async catalogModels(modelProvider?: string): Promise<ModelInfo[]> {
 		const list: ModelInfo[] = [];
 		let cursor: string | null | undefined;
 		let defaultId: string | undefined;
 		do {
 			const page = await this.server().request<{ data?: Json[]; nextCursor?: string | null }>("model/list", {
+				...(modelProvider ? { modelProvider } : {}),
 				...(cursor ? { cursor } : {}),
 			});
 			for (const model of page.data ?? []) {
@@ -461,10 +468,13 @@ export class CodexRuntime implements AgentRuntime {
 	}
 
 	/** The model settings Codex applies in `cwd` (none when this Codex cannot report them). */
-	private async modelConfig(cwd: string | undefined): Promise<CodexModelConfig> {
+	private async modelConfig(cwd: string | undefined): Promise<CodexModelConfig & { providerId?: string }> {
 		try {
 			const response = await this.server().request<{ config?: Json }>("config/read", { ...(cwd ? { cwd } : {}) });
-			return codexModelConfig(response.config, this.options.env ?? process.env);
+			return {
+				...codexModelConfig(response.config, this.options.env ?? process.env),
+				providerId: typeof response.config?.model_provider === "string" ? response.config.model_provider : undefined,
+			};
 		} catch (error) {
 			this.log(`Codex config/read failed: ${errorText(error)}`);
 			return {};

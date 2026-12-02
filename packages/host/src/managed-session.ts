@@ -1,6 +1,7 @@
 import {
 	type AgentRuntimeCapabilities,
 	type AgentRuntimeId,
+	type CodexSpeed,
 	type EventFrame,
 	type ImageInput,
 	type KnownMessages,
@@ -94,7 +95,7 @@ export interface SessionContent {
 	model?: ModelInfo;
 	contextInfo?: SessionContextInfo;
 	thinkingLevel: ThinkingLevel;
-	fastMode?: boolean;
+	speed?: CodexSpeed;
 	errorMessage?: string;
 }
 
@@ -382,7 +383,7 @@ export abstract class ManagedSession {
 			...(c.model ? { model: c.model } : {}),
 			...(c.contextInfo ? { contextInfo: c.contextInfo } : {}),
 			thinkingLevel: c.thinkingLevel,
-			...(c.fastMode !== undefined ? { fastMode: c.fastMode } : {}),
+			...(c.speed ? { speed: c.speed, fastMode: c.speed !== "standard" } : {}),
 			...(this.suggestion !== undefined ? { suggestion: this.suggestion } : {}),
 			statuses: Object.fromEntries(this.bridge.statuses),
 			widgets: Object.fromEntries(this.bridge.widgets),
@@ -484,7 +485,7 @@ export abstract class ManagedSession {
 
 	abstract setThinking(level: ThinkingLevel, persist: boolean): string | Promise<string>;
 
-	setFast(_enabled?: boolean): Promise<boolean> {
+	setSpeed(_speed?: CodexSpeed): Promise<CodexSpeed> {
 		return Promise.reject(this.unsupported("Fast mode"));
 	}
 

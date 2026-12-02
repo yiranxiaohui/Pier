@@ -1,11 +1,19 @@
 import {
 	type ChatController,
 	type ChatState,
+	CODEX_SPEED_LABELS,
 	clampThinking,
 	supportedThinkingLevels,
 	thinkingLabel,
 } from "@pier/chat-state";
-import type { AgentRuntimeInfo, ModelInfo, ProviderListResult, ThinkingLevel, WorkspaceInfo } from "@pier/protocol";
+import type {
+	AgentRuntimeInfo,
+	CodexSpeed,
+	ModelInfo,
+	ProviderListResult,
+	ThinkingLevel,
+	WorkspaceInfo,
+} from "@pier/protocol";
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AppState, LOCAL_NODE, useAppState, useStore } from "../lib/store.tsx";
 import {
@@ -20,7 +28,6 @@ import {
 	IconZap,
 } from "./Icons.tsx";
 import { useOutsideClick } from "./SessionControls.tsx";
-import { Switch } from "./SettingsUi.tsx";
 
 /**
  * The thinking-level panel: a stepped slider, like a progress bar with one stop per level.
@@ -208,7 +215,7 @@ function chipName(model: ModelInfo): string {
  * about the model it runs; its description does ("Use the default model (currently Opus 5.5) · …").
  */
 function chipTitle(model: ModelInfo | undefined, fast: boolean): string {
-	const action = fast ? "切换模型、思考程度与 Fast 模式" : "切换模型与思考程度";
+	const action = fast ? "切换模型、思考程度与速度" : "切换模型与思考程度";
 	if (!model) return action;
 	const name = model.name || model.id;
 	return `${model.description ? `${name}：${model.description}` : name}\n${action}`;
@@ -243,8 +250,8 @@ interface ModelMenuProps {
 	node: string;
 	model?: ModelInfo;
 	thinkingLevel?: string;
-	fastMode?: boolean;
-	fastHint?: string;
+	speed?: CodexSpeed;
+	speedHint?: string;
 	/** Still resolving which model will be used (the chip shows a placeholder). */
 	loading?: boolean;
 	disabled?: boolean;
@@ -254,7 +261,7 @@ interface ModelMenuProps {
 	onModel: (model: ModelInfo) => void;
 	onThinking: (level: ThinkingLevel) => unknown;
 	/** Present only when the selected runtime supports Fast mode. */
-	onFast?: (enabled: boolean) => Promise<unknown>;
+	onSpeed?: (speed: CodexSpeed) => Promise<unknown>;
 }
 
 /**
@@ -265,15 +272,15 @@ function ModelMenu({
 	node,
 	model,
 	thinkingLevel,
-	fastMode,
-	fastHint = "从下一轮请求生效",
+	speed,
+	speedHint = "从下一轮请求生效",
 	loading,
 	disabled,
 	loadModels,
 	manageable = true,
 	onModel,
 	onThinking,
-	onFast,
+	onSpeed,
 }: ModelMenuProps) {
 	const store = useStore();
 	// pi's providers of this computer, when loaded: names for hosts that send only provider ids.
@@ -294,19 +301,19 @@ function ModelMenu({
 	const [models, setModels] = useState<ModelInfo[] | undefined>();
 	const [error, setError] = useState<string | undefined>();
 	const [filter, setFilter] = useState("");
-	const [fastPending, setFastPending] = useState(false);
+	const [speedPending, setSpeedPending] = useState(false);
 	const close = () => setOpen(false);
 	const ref = useOutsideClick(open, close);
 	const levels = supportedThinkingLevels(model);
 	const canThink = levels.length > 1;
 	const level = clampThinking(thinkingLevel ?? "medium", levels);
-	const setFast = async (enabled: boolean) => {
-		if (!onFast || fastPending || disabled) return;
-		setFastPending(true);
+	const setSpeed = async (next: CodexSpeed) => {
+		if (!onSpeed || speedPending || disabled || next === speed) return;
+		setSpeedPending(true);
 		try {
-			await onFast(enabled);
+			await onSpeed(next);
 		} finally {
-			setFastPending(false);
+			setSpeedPending(false);
 		}
 	};
 
@@ -392,7 +399,7 @@ function ModelMenu({
 				data-level={level}
 				disabled={disabled}
 				onClick={toggle}
-				title={chipTitle(model, !!onFast)}
+				title={chipTitle(model, !!onSpeed)}
 			>
 				<span className="composer-model-name">{model ? chipName(model) : loading ? "加载模型…" : "选择模型"}</span>
 				{model && canThink ? (
@@ -400,10 +407,10 @@ function ModelMenu({
 						{thinkingLabel(level)}
 					</span>
 				) : null}
-				{fastMode ? (
-					<span className="composer-model-fast" title="Fast 模式已开启">
+				{speed && speed !== "standard" ? (
+					<span className="composer-model-fast" title={CODEX_SPEED_LABELS[speed]}>
 						<IconZap size={12} />
-						Fast
+						{CODEX_SPEED_LABELS[speed]}
 					</span>
 				) : null}
 				<IconChevronUp size={13} className="chip-caret" />
@@ -420,26 +427,6 @@ function ModelMenu({
 										) : (
 											<div className="thinking-panel-none muted">这个模型不支持调节思考程度</div>
 										)}
-										{onFast ? (
-											<>
-												<div className="dropdown-separator" />
-												<div className="model-menu-fast" aria-busy={fastPending}>
-													<div className="model-menu-current-text">
-														<span className="menu-label">
-															<IconZap size={14} />
-															Fast 模式
-														</span>
-														<span className="model-menu-fast-hint">{fastPending ? "正在切换…" : fastHint}</span>
-													</div>
-													<Switch
-														checked={fastMode === true}
-														onChange={(enabled) => void setFast(enabled)}
-														disabled={disabled || fastPending}
-														label="Fast 模式"
-													/>
-												</div>
-											</>
-										) : null}
 										<div className="dropdown-separator" />
 										<button type="button" className="dropdown-item model-menu-current" onClick={() => go("models")}>
 											<span className="menu-label">
@@ -542,6 +529,28 @@ function ModelMenu({
 							</div>
 						</div>
 					</div>
+					{onSpeed ? (
+						<div className="model-menu-fast" aria-busy={speedPending}>
+							<fieldset className="segmented" aria-label="Codex 速度" disabled={disabled || speedPending}>
+								{(["standard", "fast", "ultrafast"] as const)
+									.filter((option) => option !== "ultrafast" || model?.supportsUltrafast)
+									.map((option) => (
+										<button
+											type="button"
+											key={option}
+											className={option === speed ? "active" : undefined}
+											aria-pressed={option === speed}
+											disabled={disabled || speedPending}
+											title={speedHint}
+											onClick={() => void setSpeed(option)}
+										>
+											{option !== "standard" ? <IconZap size={12} /> : null}
+											{CODEX_SPEED_LABELS[option]}
+										</button>
+									))}
+							</fieldset>
+						</div>
+					) : null}
 				</div>
 			) : null}
 		</div>
@@ -556,20 +565,20 @@ export function SessionModelPicker({ chat, controller }: { chat: ChatState; cont
 			node={store.nodeOf(controller.workspaceId)}
 			model={chat.model}
 			thinkingLevel={chat.thinkingLevel}
-			fastMode={chat.fastMode}
+			speed={chat.speed}
 			loading={!chat.loaded}
 			disabled={!!chat.closed || chat.capabilities?.setModel === false}
 			manageable={(chat.session?.runtime ?? "pi") === "pi"}
 			loadModels={() => controller.listModels().then((r) => r.models)}
 			onModel={(m) => void controller.setModel(m.provider, m.id)}
 			onThinking={(level) => controller.setThinking(level)}
-			onFast={chat.capabilities?.fastMode ? (enabled) => controller.setFast(enabled) : undefined}
+			onSpeed={chat.capabilities?.fastMode ? (speed) => controller.setSpeed(speed) : undefined}
 		/>
 	);
 }
 
 /**
- * Model, thinking level and Fast mode for the chat the new-chat screen will create: starts from what the
+ * Model, thinking level and Codex speed for the chat the new-chat screen will create: starts from what the
  * workspace's computer would use, and is applied to the session before its first message.
  */
 export function NewChatModelPicker({
@@ -619,12 +628,18 @@ export function NewChatModelPicker({
 
 	// A picked model that is no longer available falls back to the default.
 	const stale = !!choice?.model && !!defaults && !defaults.models.some((m) => sameModel(m, choice.model));
-	useEffect(() => {
-		if (stale) store.setNewChatModel(workspace.id, { model: undefined, thinkingLevel: undefined });
-	}, [stale, store, workspace.id]);
 	const picked =
 		choice?.model && !stale ? (defaults?.models.find((m) => sameModel(m, choice.model)) ?? choice.model) : undefined;
 	const model = picked ?? defaults?.model;
+	const staleSpeed = !!defaults && !!model && choice?.speed === "ultrafast" && !model.supportsUltrafast;
+	useEffect(() => {
+		if (stale || staleSpeed) {
+			store.setNewChatModel(workspace.id, {
+				...(stale ? { model: undefined, thinkingLevel: undefined } : {}),
+				...(staleSpeed ? { speed: "standard" } : {}),
+			});
+		}
+	}, [stale, staleSpeed, store, workspace.id]);
 	const level =
 		choice?.thinkingLevel ??
 		(defaults?.model && sameModel(model, defaults.model) ? defaults.thinkingLevel : undefined) ??
@@ -635,8 +650,8 @@ export function NewChatModelPicker({
 			node={node}
 			{...(model ? { model } : {})}
 			thinkingLevel={level}
-			fastMode={canFast ? choice?.fastMode : undefined}
-			fastHint="从首条消息生效"
+			speed={canFast ? choice?.speed : undefined}
+			speedHint="从首条消息生效"
 			loading={!defaults}
 			{...(disabled ? { disabled } : {})}
 			manageable={runtime === "pi"}
@@ -651,6 +666,7 @@ export function NewChatModelPicker({
 				// says is what the session gets; otherwise the new model starts from pi's default.
 				store.setNewChatModel(workspace.id, {
 					model: m,
+					...(choice?.speed === "ultrafast" && !m.supportsUltrafast ? { speed: "standard" } : {}),
 					thinkingLevel:
 						supportedThinkingLevels(model).length > 1
 							? clampThinking(level, supportedThinkingLevels(model))
@@ -658,7 +674,7 @@ export function NewChatModelPicker({
 				})
 			}
 			onThinking={(l) => store.setNewChatModel(workspace.id, { ...(model ? { model } : {}), thinkingLevel: l })}
-			onFast={canFast ? async (enabled) => store.setNewChatModel(workspace.id, { fastMode: enabled }) : undefined}
+			onSpeed={canFast ? async (speed) => store.setNewChatModel(workspace.id, { speed }) : undefined}
 		/>
 	);
 }

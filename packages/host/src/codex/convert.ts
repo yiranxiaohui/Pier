@@ -78,11 +78,15 @@ export function toModelInfo(model: Json): ModelInfo {
 	const input = Array.isArray(model.inputModalities) ? (model.inputModalities as string[]) : ["text"];
 	const contextWindow = Number(model.contextWindow ?? model.context_window);
 	const description = str(model.description)?.trim();
+	const supportsUltrafast = Array.isArray(model.serviceTiers)
+		? model.serviceTiers.some((tier) => tier?.id === "ultrafast")
+		: Array.isArray(model.additionalSpeedTiers) && model.additionalSpeedTiers.includes("ultrafast");
 	return {
 		provider: CODEX_PROVIDER,
 		id: str(model.model) ?? str(model.id) ?? "",
 		name: str(model.displayName) ?? str(model.model) ?? "",
 		...(description ? { description } : {}),
+		...(supportsUltrafast ? { supportsUltrafast: true } : {}),
 		reasoning: levels.length > 0,
 		input: input.filter((i) => i === "text" || i === "image"),
 		...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),

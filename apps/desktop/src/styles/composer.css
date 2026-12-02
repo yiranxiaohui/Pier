@@ -1126,17 +1126,16 @@
 }
 
 .model-menu-fast {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding: 8px 10px;
-	font-size: 12.5px;
+	margin-top: 6px;
+	padding-top: 8px;
+	border-top: 1px solid var(--border);
 }
 
-.model-menu-fast-hint {
-	font-size: 11px;
-	color: var(--text-faint);
+.model-menu-fast .segmented button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 9px;
 }
 
 .model-menu-header {

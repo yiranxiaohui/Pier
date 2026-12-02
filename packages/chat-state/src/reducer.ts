@@ -1,5 +1,6 @@
 import type {
 	AgentRuntimeCapabilities,
+	CodexSpeed,
 	EventFrame,
 	ModelInfo,
 	QueueState,
@@ -57,7 +58,7 @@ export interface ChatState {
 	model?: ModelInfo;
 	contextInfo?: SessionContextInfo;
 	thinkingLevel: string;
-	fastMode?: boolean;
+	speed?: CodexSpeed;
 	/** The predicted next prompt (1.76), shown in an empty composer until a run starts. */
 	suggestion?: string;
 	statuses: Record<string, string>;
@@ -150,7 +151,8 @@ export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): Chat
 	if (snapshot.title) next.title = snapshot.title;
 	if (snapshot.errorMessage) next.errorMessage = snapshot.errorMessage;
 	if (snapshot.capabilities) next.capabilities = snapshot.capabilities;
-	if (snapshot.fastMode !== undefined) next.fastMode = snapshot.fastMode;
+	if (snapshot.speed) next.speed = snapshot.speed;
+	else if (snapshot.fastMode !== undefined) next.speed = snapshot.fastMode ? "fast" : "standard";
 	if (snapshot.suggestion) next.suggestion = snapshot.suggestion;
 	return next;
 }
@@ -448,7 +450,7 @@ export function reduceChat(state: ChatState, frame: EventFrame): ChatState {
 		case "thinking_level_changed":
 			return typeof event.level === "string" ? { ...state, thinkingLevel: event.level } : state;
 		case "session.fast":
-			return { ...state, fastMode: event.enabled as boolean };
+			return { ...state, speed: (event.speed as CodexSpeed | undefined) ?? (event.enabled ? "fast" : "standard") };
 		case "session.suggestion": {
 			const text = typeof event.text === "string" && event.text ? event.text : undefined;
 			if (text === state.suggestion) return state;

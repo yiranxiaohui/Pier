@@ -1,6 +1,7 @@
 import {
 	appendDictation,
 	type ChatController,
+	CODEX_SPEED_LABELS,
 	resolveSlash,
 	runBuiltin,
 	type SlashActions,
@@ -244,7 +245,9 @@ export function Composer({
 								</Text>
 							) : null}
 							<Icon name="chevron-down" size={13} color={p.faint} />
-							{chat.chat.fastMode ? <Text style={{ color: p.accentText }}>· Fast</Text> : null}
+							{chat.chat.speed && chat.chat.speed !== "standard" ? (
+								<Text style={{ color: p.accentText }}>· {CODEX_SPEED_LABELS[chat.chat.speed]}</Text>
+							) : null}
 						</Pressable>
 					) : (
 						<View style={styles.flex} />

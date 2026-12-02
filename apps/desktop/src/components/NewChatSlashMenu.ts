@@ -65,16 +65,18 @@ export function useNewChatSlashMenu(
 	const loadOptions = useCallback(
 		async (command: string) => {
 			if (!workspaceId) return [];
-			const result = command === "fast" ? undefined : await store.listModels(workspaceId, runtime);
+			const result = await store.listModels(workspaceId, runtime);
 			return loadArgumentOptions(
 				{
 					chat: {
-						model: choice?.model ?? result?.current,
-						thinkingLevel: choice?.thinkingLevel ?? result?.thinkingLevel ?? "medium",
-						fastMode: choice?.fastMode,
+						model:
+							result.models.find((m) => m.provider === choice?.model?.provider && m.id === choice.model.id) ??
+							result.current,
+						thinkingLevel: choice?.thinkingLevel ?? result.thinkingLevel ?? "medium",
+						speed: choice?.speed,
 						runState: "idle",
 					},
-					listModels: async () => result ?? { models: [] },
+					listModels: async () => result,
 					forkPoints: async () => ({ points: [] }),
 				},
 				command,

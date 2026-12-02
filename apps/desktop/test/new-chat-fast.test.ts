@@ -47,7 +47,7 @@ describe("new-chat Fast mode", () => {
 		async (owner) => {
 			for (const enabled of [true, false]) {
 				const { store, request, otherRequest } = setup(owner);
-				store.setNewChatModel("workspace", { fastMode: enabled });
+				store.setNewChatModel("workspace", { speed: enabled ? "fast" : "standard" });
 				expect(await store.sendNewChat(draft)).toBe(true);
 				expect(request.mock.calls).toEqual([
 					["session.create", { workspaceId: "workspace", runtime: "codex" }],
@@ -61,21 +61,22 @@ describe("new-chat Fast mode", () => {
 		},
 	);
 
-	it("waits for Fast to apply before allowing the first message to send", async () => {
+	it("waits for Ultrafast to apply before allowing the first message to send", async () => {
 		const { store, request } = setup();
 		const started = Promise.withResolvers<void>();
-		const applied = Promise.withResolvers<{ enabled: boolean }>();
+		const applied = Promise.withResolvers<{ speed: string }>();
 		request.mockImplementation(async (method) => {
-			if (method !== "fast.set") return { session };
+			if (method !== "speed.set") return { session };
 			started.resolve();
 			return applied.promise;
 		});
-		store.setNewChatModel("workspace", { fastMode: true });
+		store.setNewChatModel("workspace", { speed: "ultrafast" });
 		const sending = store.sendNewChat(draft);
 		await started.promise;
 		expect(store.takeAutoSend(session.id)).toBe(false);
 		expect(store.getState().selectedSessionId).toBeUndefined();
-		applied.resolve({ enabled: true });
+		expect(request).toHaveBeenCalledWith("speed.set", { sessionId: session.id, speed: "ultrafast" });
+		applied.resolve({ speed: "ultrafast" });
 		await sending;
 		expect(store.takeAutoSend(session.id)).toBe(true);
 	});
@@ -86,7 +87,7 @@ describe("new-chat Fast mode", () => {
 			if (method === "fast.set") throw new Error("Fast mode unavailable");
 			return { session };
 		});
-		store.setNewChatModel("workspace", { fastMode: true });
+		store.setNewChatModel("workspace", { speed: "fast" });
 		expect(await store.sendNewChat(draft)).toBe(true);
 		expect(store.getState().selectedSessionId).toBe(session.id);
 		expect(store.draft(session.id)).toEqual(draft);
@@ -107,7 +108,7 @@ describe("new-chat Fast mode", () => {
 
 	it.each(["pi", "claude-code"] as const)("does not apply Codex Fast to %s", async (runtime) => {
 		const { store, request } = setup(LOCAL_NODE, runtime);
-		store.setNewChatModel("workspace", { fastMode: true });
+		store.setNewChatModel("workspace", { speed: "fast" });
 		await store.sendNewChat(draft);
 		expect(request.mock.calls.map(([method]) => method)).toEqual(["session.create"]);
 	});
@@ -116,7 +117,7 @@ describe("new-chat Fast mode", () => {
 		const { store, request } = setup();
 		const created = Promise.withResolvers<{ session: SessionSummary }>();
 		request.mockImplementationOnce(() => created.promise);
-		store.setNewChatModel("workspace", { fastMode: true, thinkingLevel: "xhigh" });
+		store.setNewChatModel("workspace", { speed: "fast", thinkingLevel: "xhigh" });
 		const sending = store.sendNewChat(draft);
 		store.setNewChatRuntime("workspace", "pi");
 		expect(store.getState().newChatModel[LOCAL_NODE]).toBeUndefined();

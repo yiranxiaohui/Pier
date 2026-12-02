@@ -1,6 +1,7 @@
 import type {
 	AgentRuntimeCapabilities,
 	AgentRuntimeId,
+	CodexSpeed,
 	ForkPoint,
 	ModelInfo,
 	SessionCommandInfo,
@@ -27,6 +28,12 @@ export interface SlashCommand {
 	/** Picking it in the menu runs it right away instead of completing `/name `. */
 	immediate: boolean;
 }
+
+export const CODEX_SPEED_LABELS: Record<CodexSpeed, string> = {
+	standard: "Standard",
+	fast: "Fast",
+	ultrafast: "Ultrafast",
+};
 
 export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
 	off: "off",
@@ -109,7 +116,7 @@ export function builtinCommands(capabilities?: AgentRuntimeCapabilities, runtime
 			commands.push({
 				name: "fast",
 				description: "切换 Fast 模式",
-				argumentHint: "[on|off|status]",
+				argumentHint: "[速度|status]",
 				source: "builtin",
 				immediate: true,
 			});
@@ -233,11 +240,11 @@ export interface SlashOption {
 
 /** The parts of `ChatController` the built-in commands use. */
 export interface SlashTarget {
-	readonly chat: { model?: ModelInfo; thinkingLevel: string; runState: string; fastMode?: boolean };
+	readonly chat: { model?: ModelInfo; thinkingLevel: string; runState: string; speed?: CodexSpeed };
 	listModels(): Promise<{ models: ModelInfo[] }>;
 	setModel(provider: string, modelId: string): Promise<unknown>;
 	setThinking(level: ThinkingLevel): Promise<unknown>;
-	setFast(enabled?: boolean): Promise<{ enabled: boolean } | undefined>;
+	setSpeed(speed?: CodexSpeed): Promise<CodexSpeed | undefined>;
 	compact(instructions?: string): Promise<unknown>;
 	forkPoints(): Promise<{ points: ForkPoint[] }>;
 	rename(name: string): Promise<unknown>;
@@ -252,9 +259,19 @@ export async function loadArgumentOptions(
 	switch (command) {
 		case "fast":
 			return [
-				{ value: "on", label: "on", detail: "开启 Fast 模式", selected: target.chat.fastMode === true },
-				{ value: "off", label: "off", detail: "关闭 Fast 模式", selected: target.chat.fastMode === false },
-				{ value: "status", label: "status", detail: "查看 Fast 模式状态" },
+				{ value: "on", label: "on", detail: "开启 Fast 模式", selected: target.chat.speed === "fast" },
+				{ value: "off", label: "off", detail: "关闭 Fast 模式", selected: target.chat.speed === "standard" },
+				...(target.chat.model?.supportsUltrafast
+					? [
+							{
+								value: "ultrafast",
+								label: "Ultrafast",
+								detail: "切换到 Ultrafast",
+								selected: target.chat.speed === "ultrafast",
+							},
+						]
+					: []),
+				{ value: "status", label: "status", detail: "查看当前速度" },
 			];
 		case "model": {
 			const current = target.chat.model;
@@ -353,6 +370,12 @@ export type SlashResult = { kind: "done" } | { kind: "failed" } | { kind: "compl
 const DONE: SlashResult = { kind: "done" };
 const FAILED: SlashResult = { kind: "failed" };
 
+const FAST_ARGUMENTS: Readonly<Record<string, CodexSpeed | undefined>> = {
+	on: "fast",
+	off: "standard",
+	ultrafast: "ultrafast",
+};
+
 function isIdle(target: SlashTarget): boolean {
 	return target.chat.runState === "idle" || target.chat.runState === "inactive";
 }
@@ -367,17 +390,26 @@ export async function runBuiltin(
 	switch (name) {
 		case "fast": {
 			const arg = args.toLowerCase();
-			if (arg && arg !== "on" && arg !== "off" && arg !== "status") {
-				actions.notify("warning", "用法：/fast [on|off|status]，不带参数切换 Fast 模式");
-				return FAILED;
-			}
 			if (arg === "status") {
-				actions.notify("info", `Fast 模式${target.chat.fastMode ? "已开启" : "已关闭"}`);
+				actions.notify("info", `当前速度：${CODEX_SPEED_LABELS[target.chat.speed ?? "standard"]}`);
 				return DONE;
 			}
-			const result = await target.setFast(arg ? arg === "on" : undefined);
+			if (arg && !Object.hasOwn(FAST_ARGUMENTS, arg)) {
+				actions.notify(
+					"warning",
+					target.chat.model?.supportsUltrafast
+						? "用法：/fast [on|off|ultrafast|status]"
+						: "用法：/fast [on|off|status]",
+				);
+				return FAILED;
+			}
+			if (arg === "ultrafast" && !target.chat.model?.supportsUltrafast) {
+				actions.notify("warning", "当前 Codex 模型未提供 Ultrafast");
+				return FAILED;
+			}
+			const result = await target.setSpeed(FAST_ARGUMENTS[arg]);
 			if (result === undefined) return FAILED;
-			const text = `Fast 模式${result.enabled ? "已开启" : "已关闭"}`;
+			const text = `当前速度：${CODEX_SPEED_LABELS[result]}`;
 			const suffix = isIdle(target) ? "" : "，从下一轮生效";
 			actions.notify("info", text + suffix);
 			return DONE;

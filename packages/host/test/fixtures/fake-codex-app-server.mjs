@@ -81,6 +81,7 @@ const MODELS = [
 		id: "gpt-test",
 		model: "gpt-test",
 		displayName: "GPT Test",
+		serviceTiers: [{ id: "priority" }, { id: "ultrafast" }],
 		hidden: false,
 		supportedReasoningEfforts: [
 			{ reasoningEffort: "low" },

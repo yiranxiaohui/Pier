@@ -173,7 +173,7 @@ CLI 不在 `PATH` 中时，可以用 `PIER_CLAUDE_PATH` / `PIER_CODEX_PATH` 指�
 
 **思考程度**：滑块和斜杠命令选项跟随模型实际支持的档位。Codex 报告支持 `ultra` 的模型会显示该档位并原样传给 Codex（需要协议 1.34 的 Host）；不支持的模型和未报告能力的旧版 Host 不会显示它。桌面和手机滑块在所有档位统一显示蓝紫渐变，输入栏和滑块中的档位文字使用紫色。桌面渐变会流动，焦点高亮使用紫色，`max` / `ultra` 还有漂浮星点；开启系统的“减少动态效果”后保留静态外观。
 
-**Codex Fast 模式**：`/fast` 切换开启状态，`/fast on` / `/fast off` 明确开启或关闭，`/fast status` 查看状态；输入 `/fast ` 可选择参数。桌面端也可以在输入栏的模型菜单中切换 Fast；新建会话时可提前选择，从首条消息生效，设置失败会保留草稿并暂停发送。开启后桌面端与手机端的输入栏显示 Fast。设置保存在当前 Codex 会话中，重新打开与分叉时读取原有状态，不修改全局配置或思考等级；运行中切换从下一轮生效。需要协议 1.43 的 Host 及支持线程设置更新的 Codex CLI。
+**Codex 速度**。在桌面端输入栏的模型菜单底部选择 Standard、Fast 或 Ultrafast。只有当前账号和模型的 Codex 目录提供 Ultrafast 时，才显示第三档。新会话可以提前选择，从首条消息生效。已有会话在下一轮使用新速度，重新打开或分叉会话时沿用线程设置。切到不支持 Ultrafast 的模型时回到 Standard。桌面和手机都可以用 `/fast ultrafast`、`/fast on`、`/fast off` 选择档位，用 `/fast status` 查看当前速度。单独输入 `/fast` 会在 Standard 与 Fast 之间切换，当前为 Ultrafast 时回到 Standard。Ultrafast 需要支持协议 1.77 的 Pier Host。
 
 **可视化配置**：「设置 → Agent 配置」中的「Claude Code」「Codex」与「OpenCode」标签页直接编辑它们自己的配置文件（与终端中的 CLI 共用），可以选择全局设置或某个工作区的设置，表单中标出每一项的当前值、继承或默认值，也可以切换到 JSON / TOML 直接编辑整个文件：
 

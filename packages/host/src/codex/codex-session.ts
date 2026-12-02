@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
 	type AgentRuntimeCapabilities,
+	type CodexSpeed,
 	type ImageInput,
 	type ModelInfo,
 	PierProtocolError,
@@ -189,7 +190,7 @@ export class CodexSession extends ManagedSession {
 	private thinkingLevel: ThinkingLevel;
 	private serviceTier: string | null | undefined;
 	/** Changes of thread settings (Fast mode, reloading for a context limit), one after another. */
-	private fastChange: Promise<unknown> = Promise.resolve();
+	private settingsChange: Promise<unknown> = Promise.resolve();
 	/** The context limit changed while the thread was busy: reload it once it is idle. */
 	private reloadForLimit = false;
 	private turnId: string | undefined;
@@ -1060,7 +1061,7 @@ export class CodexSession extends ManagedSession {
 						}
 					: {}),
 			thinkingLevel: this.thinkingLevel,
-			fastMode: this.fastMode,
+			speed: this.speed,
 			...(t.errorMessage ? { errorMessage: t.errorMessage } : {}),
 		};
 	}
@@ -1086,7 +1087,7 @@ export class CodexSession extends ManagedSession {
 		const user = this.transcript.addUser(content);
 		try {
 			// Also waits for the thread to be reloaded with a new context limit.
-			await this.fastChange;
+			await this.settingsChange;
 			const response = await this.host.server().request<{ turn?: Json }>("turn/start", {
 				threadId: this.threadId,
 				clientUserMessageId: clientId,
@@ -1199,7 +1200,7 @@ export class CodexSession extends ManagedSession {
 
 	override async compact(_instructions?: string): Promise<{ summary: string; tokensBefore: number }> {
 		if (this.running) throw new PierProtocolError("CONFLICT", "Wait for the agent to finish before compacting");
-		await this.fastChange;
+		await this.settingsChange;
 		const done = new Promise<void>((resolve) => this.compactWaiters.push(resolve));
 		this.compacting = true;
 		this.compactionReason = "manual";
@@ -1229,18 +1230,21 @@ export class CodexSession extends ManagedSession {
 			throw new PierProtocolError("BAD_REQUEST", "Codex sessions can only use Codex models");
 		const info = this.host.model(modelId);
 		if (!info) throw new PierProtocolError("NOT_FOUND", `Unknown model ${provider}/${modelId}`);
-		this.modelId = modelId;
-		const levels = info.thinkingLevels ?? ["off"];
-		if (!levels.includes(this.thinkingLevel)) {
-			this.thinkingLevel = levels.includes("medium") ? "medium" : (levels.at(-1) ?? "off");
-		}
-		this.emit({
-			type: "session.model",
-			model: info,
-			contextInfo: this.contextInfo(info),
-			thinkingLevel: this.thinkingLevel,
+		return this.changeSettings(async () => {
+			if (this.speed === "ultrafast" && !info.supportsUltrafast) await this.writeSpeed("standard");
+			this.modelId = modelId;
+			const levels = info.thinkingLevels ?? ["off"];
+			if (!levels.includes(this.thinkingLevel)) {
+				this.thinkingLevel = levels.includes("medium") ? "medium" : (levels.at(-1) ?? "off");
+			}
+			this.emit({
+				type: "session.model",
+				model: info,
+				contextInfo: this.contextInfo(info),
+				thinkingLevel: this.thinkingLevel,
+			});
+			return info;
 		});
-		return info;
 	}
 
 	setThinking(level: ThinkingLevel, _persist: boolean): string {
@@ -1258,28 +1262,37 @@ export class CodexSession extends ManagedSession {
 		return next;
 	}
 
-	private get fastMode(): boolean {
-		return this.serviceTier === "priority" || this.serviceTier === "fast";
+	private get speed(): CodexSpeed {
+		if (this.serviceTier === "ultrafast") return "ultrafast";
+		return this.serviceTier === "priority" || this.serviceTier === "fast" ? "fast" : "standard";
 	}
 
 	private updateServiceTier(tier: string | null): void {
 		if (this.serviceTier === tier) return;
 		this.serviceTier = tier;
-		this.emit({ type: "session.fast", enabled: this.fastMode });
+		this.emit({ type: "session.fast", speed: this.speed, enabled: this.speed !== "standard" });
 	}
 
-	override setFast(enabled?: boolean): Promise<boolean> {
-		// Serialize toggles from multiple clients, deriving the next value after the previous
-		// change settles. A failed change must not prevent later requests.
-		const change = this.fastChange.then(async () => {
-			const serviceTier = (enabled ?? !this.fastMode) ? "priority" : null;
-			// Persist without submitting a model turn. During a run, this affects subsequent turns.
-			await this.host.server().request("thread/settings/update", { threadId: this.threadId, serviceTier });
-			this.updateServiceTier(serviceTier);
-			return this.fastMode;
-		});
-		this.fastChange = change.catch(() => {});
+	private changeSettings<T>(apply: () => Promise<T>): Promise<T> {
+		const change = this.settingsChange.then(apply);
+		this.settingsChange = change.catch(() => {});
 		return change;
+	}
+
+	private async writeSpeed(speed: CodexSpeed): Promise<CodexSpeed> {
+		const serviceTier = speed === "standard" ? null : speed === "fast" ? "priority" : "ultrafast";
+		await this.host.server().request("thread/settings/update", { threadId: this.threadId, serviceTier });
+		this.updateServiceTier(serviceTier);
+		return this.speed;
+	}
+
+	override setSpeed(speed?: CodexSpeed): Promise<CodexSpeed> {
+		return this.changeSettings(() => {
+			if (speed === "ultrafast" && !this.currentModel()?.supportsUltrafast) {
+				throw new PierProtocolError("UNSUPPORTED", "当前 Codex 模型未提供 Ultrafast");
+			}
+			return this.writeSpeed(speed ?? (this.speed === "standard" ? "fast" : "standard"));
+		});
 	}
 
 	/**
@@ -1305,9 +1318,7 @@ export class CodexSession extends ManagedSession {
 	/** Unload the thread and resume it with the current context limit (after other settings changes). */
 	private reloadThread(): Promise<void> {
 		this.reloadForLimit = false;
-		const change = this.fastChange.then(() => this.resumeWithLimit());
-		this.fastChange = change.catch(() => {});
-		return change;
+		return this.changeSettings(() => this.resumeWithLimit());
 	}
 
 	private async resumeWithLimit(): Promise<void> {

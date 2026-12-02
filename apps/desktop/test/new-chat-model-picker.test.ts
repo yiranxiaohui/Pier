@@ -1,4 +1,4 @@
-import type { AgentRuntimeInfo, ModelInfo, WorkspaceInfo } from "@pier/protocol";
+import type { AgentRuntimeInfo, CodexSpeed, ModelInfo, WorkspaceInfo } from "@pier/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ const { state, store } = vi.hoisted(() => ({
 		workspaceNodes: { workspace: "peer" },
 		nodes: { peer: { connection: "open" } },
 		newChatRuntime: { local: "pi", peer: "codex" },
-		newChatModel: { peer: { fastMode: false } as { fastMode: boolean; model?: ModelInfo } },
+		newChatModel: { peer: { speed: "standard" } as { speed: CodexSpeed; model?: ModelInfo } },
 	},
 	store: { listModels: vi.fn(), setNewChatModel: vi.fn() },
 }));
@@ -45,7 +45,7 @@ const render = (runtimes: AgentRuntimeInfo[]) =>
 
 beforeEach(() => {
 	state.newChatRuntime.peer = "codex";
-	state.newChatModel.peer.fastMode = false;
+	state.newChatModel.peer.speed = "standard";
 	delete state.newChatModel.peer.model;
 });
 
@@ -60,14 +60,14 @@ const claudeDefault: ModelInfo = {
 
 describe("new-chat model picker", () => {
 	it("exposes Fast controls before a session exists when the workspace's computer supports them", () => {
-		expect(render([codex])).toContain('title="切换模型、思考程度与 Fast 模式"');
-		expect(render([codex])).not.toContain('title="Fast 模式已开启"');
-		state.newChatModel.peer.fastMode = true;
-		expect(render([codex])).toContain('title="Fast 模式已开启"');
+		expect(render([codex])).toContain('title="切换模型、思考程度与速度"');
+		expect(render([codex])).not.toContain('title="Fast"');
+		state.newChatModel.peer.speed = "fast";
+		expect(render([codex])).toContain('title="Fast"');
 	});
 
 	it("hides Fast while capabilities are unknown, unavailable or unsupported", () => {
-		state.newChatModel.peer.fastMode = true;
+		state.newChatModel.peer.speed = "fast";
 		for (const runtimes of [
 			[],
 			[{ ...codex, available: false }],
@@ -94,7 +94,7 @@ describe("new-chat model picker", () => {
 
 	it.each(["pi", "claude-code"])("does not reuse Codex controls when %s is selected", (runtime) => {
 		state.newChatRuntime.peer = runtime;
-		state.newChatModel.peer.fastMode = true;
+		state.newChatModel.peer.speed = "fast";
 		expect(render([codex])).not.toContain("Fast");
 	});
 });

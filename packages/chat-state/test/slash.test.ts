@@ -1,4 +1,4 @@
-import type { ModelInfo, ThinkingLevel } from "@pier/protocol";
+import type { CodexSpeed, ModelInfo, ThinkingLevel } from "@pier/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
 	agentRuntimeLabel,
@@ -36,7 +36,7 @@ function target(overrides: Partial<SlashTarget> = {}): SlashTarget {
 		listModels: async () => ({ models }),
 		setModel: vi.fn(async () => ({})),
 		setThinking: vi.fn(async (level: ThinkingLevel) => ({ level })),
-		setFast: vi.fn(async (enabled?: boolean) => ({ enabled: enabled ?? true })),
+		setSpeed: vi.fn(async (speed?: CodexSpeed) => speed ?? "fast"),
 		compact: vi.fn(async () => ({})),
 		forkPoints: async () => ({
 			points: [
@@ -137,23 +137,50 @@ describe("slash command menu", () => {
 
 describe("built-in commands", () => {
 	it("toggles Fast mode, accepts explicit settings, and reports status without a request", async () => {
-		const t = target({ chat: { thinkingLevel: "high", runState: "streaming", fastMode: true } });
+		const t = target({ chat: { thinkingLevel: "high", runState: "streaming", speed: "fast" } });
 		const a = actions();
 		for (const [arg, enabled] of [
 			["", undefined],
-			["ON", true],
-			["off", false],
+			["ON", "fast"],
+			["off", "standard"],
 		] as const) {
 			expect(await runBuiltin(t, "fast", arg, a)).toEqual({ kind: "done" });
-			expect(t.setFast).toHaveBeenLastCalledWith(enabled);
+			expect(t.setSpeed).toHaveBeenLastCalledWith(enabled);
 		}
 		expect(a.notes[0]).toContain("从下一轮生效");
 		expect(await runBuiltin(t, "fast", "status", a)).toEqual({ kind: "done" });
-		expect(a.notes.at(-1)).toBe("info: Fast 模式已开启");
+		expect(a.notes.at(-1)).toBe("info: 当前速度：Fast");
 		expect(await runBuiltin(t, "fast", "turbo", a)).toEqual({ kind: "failed" });
-		expect(t.setFast).toHaveBeenCalledTimes(3);
-		expect(await runBuiltin(target({ setFast: async () => undefined }), "fast", "on", a)).toEqual({ kind: "failed" });
+		expect(t.setSpeed).toHaveBeenCalledTimes(3);
+		expect(await runBuiltin(target({ setSpeed: async () => undefined }), "fast", "on", a)).toEqual({ kind: "failed" });
 		expect(t.setThinking).not.toHaveBeenCalled();
+	});
+
+	it("offers /fast ultrafast only when the model advertises it and reports the active tier", async () => {
+		const t = target({
+			chat: {
+				model: {
+					provider: "codex",
+					id: "test",
+					name: "Test",
+					reasoning: true,
+					input: ["text"],
+					supportsUltrafast: true,
+				},
+				speed: "ultrafast",
+				thinkingLevel: "low",
+				runState: "idle",
+			},
+		});
+		const a = actions();
+		expect((await loadArgumentOptions(t, "fast")).filter((o) => o.selected).map((o) => o.value)).toEqual(["ultrafast"]);
+		expect(await runBuiltin(t, "fast", "ultrafast", a)).toEqual({ kind: "done" });
+		expect(t.setSpeed).toHaveBeenCalledWith("ultrafast");
+		await runBuiltin(t, "fast", "status", a);
+		expect(a.notes.at(-1)).toContain("Ultrafast");
+		const unsupported = target();
+		expect(await runBuiltin(unsupported, "fast", "ultrafast", a)).toEqual({ kind: "failed" });
+		expect(unsupported.setSpeed).not.toHaveBeenCalled();
 	});
 
 	it("matches models by provider/id, unique id, or name", () => {
@@ -242,7 +269,7 @@ describe("runtime capabilities", () => {
 		expect(slashMenu("/fa", list)).toMatchObject({ kind: "commands", items: [{ name: "fast" }] });
 		expect(slashMenu("/fast ", list)).toEqual({ kind: "arguments", command: "fast", query: "" });
 		const options = await loadArgumentOptions(
-			target({ chat: { thinkingLevel: "high", runState: "idle", fastMode: false } }),
+			target({ chat: { thinkingLevel: "high", runState: "idle", speed: "standard" } }),
 			"fast",
 		);
 		expect(options.map((option) => option.value)).toEqual(["on", "off", "status"]);

@@ -1,5 +1,6 @@
 import type { PierClient, Subscription } from "@pier/client";
 import type {
+	CodexSpeed,
 	EventFrame,
 	ImageInput,
 	SessionCommandInfo,
@@ -19,6 +20,20 @@ import {
 	withoutSuggestion,
 } from "./reducer.ts";
 import { mergeCommands, type SlashCommand } from "./slash.ts";
+
+/** Keep the two original speed choices and the toggle usable with hosts back to 1.43. */
+export async function requestCodexSpeed(
+	client: PierClient,
+	sessionId: string,
+	speed?: CodexSpeed,
+): Promise<CodexSpeed> {
+	if (speed === "ultrafast") return (await client.request("speed.set", { sessionId, speed })).speed;
+	const { enabled } = await client.request("fast.set", {
+		sessionId,
+		...(speed ? { enabled: speed === "fast" } : {}),
+	});
+	return enabled ? "fast" : "standard";
+}
 
 /** Slash commands of a session, and whether the host could list its own (older hosts cannot). */
 export interface CommandList {
@@ -361,15 +376,12 @@ export class ChatController {
 		});
 	}
 
-	setFast(enabled?: boolean): Promise<{ enabled: boolean } | undefined> {
+	setSpeed(speed?: CodexSpeed): Promise<CodexSpeed | undefined> {
 		const sessionId = this.sessionId;
-		return this.run("设置 Fast 模式", async () => {
-			const result = await this.client.request("fast.set", {
-				sessionId,
-				...(enabled !== undefined ? { enabled } : {}),
-			});
+		return this.run("设置 Codex 速度", async () => {
+			const result = await requestCodexSpeed(this.client, sessionId, speed);
 			if (this.sessionId === sessionId) {
-				this.update({ ...this.view, chat: { ...this.view.chat, fastMode: result.enabled } });
+				this.update({ ...this.view, chat: { ...this.view.chat, speed: result } });
 			}
 			return result;
 		});

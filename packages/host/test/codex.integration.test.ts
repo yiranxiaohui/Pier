@@ -68,7 +68,7 @@ describe("Codex runtime", () => {
 		});
 		await controller.start();
 		const list = await controller.loadCommands();
-		expect(controller.chat.fastMode).toBe(false);
+		expect(controller.chat.speed).toBe("standard");
 		const notices: string[] = [];
 		const actions: SlashActions = {
 			newSession: () => false,
@@ -78,12 +78,12 @@ describe("Codex runtime", () => {
 		const command = resolveSlash("/fast", list.commands, list.known, "codex");
 		expect(command).toEqual({ kind: "builtin", name: "fast", args: "" });
 		expect(await runBuiltin(controller, "fast", "", actions)).toEqual({ kind: "done" });
-		expect(controller.chat.fastMode).toBe(true);
+		expect(controller.chat.speed).toBe("fast");
 		expect(controller.chat.thinkingLevel).toBe("medium");
 		expect(controller.chat.messages).toEqual([]);
 		expect(await runtime().server().request("fake/lastTurn", { threadId: session.id })).toBeNull();
 		const snapshot = await client.request("session.snapshot", { sessionId: session.id });
-		expect(applySnapshot(initialChatState(session.id), snapshot).fastMode).toBe(true);
+		expect(applySnapshot(initialChatState(session.id), snapshot).speed).toBe("fast");
 		await controller.dispose();
 		const { rec, state } = await open(session);
 		await client.request("session.prompt", { sessionId: session.id, text: "hello" });
@@ -100,7 +100,7 @@ describe("Codex runtime", () => {
 		});
 		expect((await client.request("session.snapshot", { sessionId: forked.session.id })).fastMode).toBe(true);
 		await client.request("fast.set", { sessionId: session.id, enabled: false });
-		await expect.poll(() => state().fastMode).toBe(false);
+		await expect.poll(() => state().speed).toBe("standard");
 		const from = rec.mark();
 		await client.request("session.prompt", { sessionId: session.id, text: "standard speed" });
 		await rec.waitForType("agent_settled", from);
@@ -112,11 +112,52 @@ describe("Codex runtime", () => {
 		await client.request("session.open", { workspaceId: workspace.id, sessionId: session.id });
 		expect((await client.request("session.snapshot", { sessionId: session.id })).fastMode).toBe(true);
 		expect(errors).toEqual([]);
-		expect(notices).toEqual(["Fast 模式已开启"]);
+		expect(notices).toEqual(["当前速度：Fast"]);
 		await client.request("fast.set", { sessionId: session.id, enabled: false });
 		await client.request("session.close", { sessionId: session.id });
 		await client.request("session.open", { workspaceId: workspace.id, sessionId: session.id });
 		expect((await client.request("session.snapshot", { sessionId: session.id })).fastMode).toBe(false);
+	});
+
+	it("persists Ultrafast distinctly from Fast and clears it when switching to an unsupported model", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const sessionId = session.id;
+		const { rec, state } = await open(session);
+		expect(state().model?.supportsUltrafast).toBe(true);
+		await client.request("speed.set", { sessionId, speed: "ultrafast" });
+		await expect.poll(() => state().speed).toBe("ultrafast");
+		expect(await runtime().server().request("fake/lastTurn", { threadId: sessionId })).toBeNull();
+		await client.request("session.prompt", { sessionId, text: "hello" });
+		await rec.waitForType("agent_settled");
+		expect(await runtime().server().request("fake/lastTurn", { threadId: sessionId })).toMatchObject({
+			serviceTier: "ultrafast",
+			effort: "medium",
+		});
+		const { points } = await client.request("session.forkPoints", { sessionId });
+		const fork = await client.request("session.fork", { sessionId, entryId: points[0]?.entryId ?? "", position: "at" });
+		expect(await client.request("session.snapshot", { sessionId: fork.session.id })).toMatchObject({
+			speed: "ultrafast",
+			fastMode: true,
+		});
+		await client.request("session.close", { sessionId });
+		await client.request("session.open", { workspaceId: workspace.id, sessionId });
+		expect((await client.request("session.snapshot", { sessionId })).speed).toBe("ultrafast");
+
+		await runtime().server().request("fake/rejectSettings", { threadId: sessionId });
+		const mini = { sessionId, provider: "codex", modelId: "gpt-mini" };
+		await expect(client.request("model.set", mini)).rejects.toThrow("Fast mode unavailable");
+		expect(await client.request("session.snapshot", { sessionId })).toMatchObject({
+			speed: "ultrafast",
+			model: { id: "gpt-test" },
+		});
+		await client.request("model.set", mini);
+		await expect(client.request("speed.set", { sessionId, speed: "ultrafast" })).rejects.toMatchObject({
+			code: "UNSUPPORTED",
+		});
+		expect(await client.request("session.snapshot", { sessionId })).toMatchObject({
+			speed: "standard",
+			fastMode: false,
+		});
 	});
 
 	it("applies Fast changes to the next queued turn and preserves state when Codex rejects the change", async () => {

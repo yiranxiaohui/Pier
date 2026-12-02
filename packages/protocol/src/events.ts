@@ -6,6 +6,7 @@ import type {
 	AppUpdateStatus,
 	AuthNotice,
 	AuthPromptInfo,
+	CodexSpeed,
 	DefaultModelRef,
 	ModelInfo,
 	PairingRequest,
@@ -70,7 +71,7 @@ export type PierSessionEvent =
 	| { type: "session.replaced"; previousSessionId: string; session: SessionSummary }
 	| { type: "session.closed"; reason: "idle" | "closed" | "deleted" | "host_shutdown" }
 	| { type: "session.model"; model?: ModelInfo; contextInfo?: SessionContextInfo; thinkingLevel: string }
-	| { type: "session.fast"; enabled: boolean }
+	| { type: "session.fast"; enabled: boolean; speed?: CodexSpeed }
 	/**
 	 * The predicted next prompt (1.76): set after a reply when prompt suggestions are on
 	 * (`suggestions.set`), absent when it was cleared (a new run started, or the setting went off).
