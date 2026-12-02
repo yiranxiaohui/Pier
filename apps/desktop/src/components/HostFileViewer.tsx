@@ -16,6 +16,7 @@ import {
 	IconShieldAlert,
 	IconUndo,
 } from "./Icons.tsx";
+import { ImagePreview } from "./ImagePreview.tsx";
 import { CopyButton } from "./Markdown.tsx";
 import { MediaPreview } from "./MediaPreview.tsx";
 import { Modal } from "./Modal.tsx";
@@ -182,9 +183,7 @@ export function HostFileViewer({
 		);
 	} else if (file.kind === "image") {
 		body = file.data ? (
-			<div className="file-viewer-image">
-				<img src={`data:${file.mimeType};base64,${file.data}`} alt={name} />
-			</div>
+			<ImagePreview src={`data:${file.mimeType};base64,${file.data}`} alt={name} />
 		) : (
 			<div className="file-viewer-empty">图片太大（{formatBytes(file.size)}），无法预览，可以下载后查看</div>
 		);

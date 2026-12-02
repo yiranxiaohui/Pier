@@ -28,6 +28,7 @@ import {
 	IconShieldAlert,
 	IconUndo,
 } from "./Icons.tsx";
+import { ImagePreview } from "./ImagePreview.tsx";
 import { CopyButton, Markdown, MarkdownFiles } from "./Markdown.tsx";
 import { MediaPreview } from "./MediaPreview.tsx";
 
@@ -347,9 +348,7 @@ export function FileViewer({
 		);
 	} else if (file.kind === "image") {
 		body = file.data ? (
-			<div className="file-viewer-image">
-				<img src={`data:${file.mimeType};base64,${file.data}`} alt={name} />
-			</div>
+			<ImagePreview src={`data:${file.mimeType};base64,${file.data}`} alt={name} />
 		) : (
 			<div className="file-viewer-empty">图片太大（{formatBytes(file.size)}），无法预览</div>
 		);

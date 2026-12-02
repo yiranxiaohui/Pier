@@ -677,14 +677,14 @@ input.files-path-input.invalid {
 	color-scheme: light;
 }
 
-.file-viewer-image {
-	display: flex;
-	flex: 1;
-	align-items: center;
-	justify-content: center;
-	min-height: 0;
-	padding: 16px;
+/* An image (ImagePreview) on a checkerboard that shows transparency, under a bar of zoom controls.
+   The canvas keeps a small image centred and lets a zoomed-in one scroll from its top left corner;
+   the image is sized in pixels by the zoom. */
+.image-preview-scroll {
+	position: absolute;
+	inset: 0;
 	overflow: auto;
+	outline: none;
 	background-color: var(--bg-code);
 	background-image:
 		linear-gradient(45deg, var(--code-tint) 25%, transparent 25%),
@@ -699,10 +699,43 @@ input.files-path-input.invalid {
 		-10px 0;
 }
 
-.file-viewer-image img {
-	max-width: 100%;
-	max-height: 100%;
-	object-fit: contain;
+.image-preview-scroll.pannable {
+	cursor: grab;
+}
+
+.image-preview-scroll.dragging {
+	cursor: grabbing;
+}
+
+.image-preview-canvas {
+	display: grid;
+	place-items: center;
+	box-sizing: border-box;
+	width: max-content;
+	min-width: 100%;
+	min-height: 100%;
+	padding: 16px;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.image-preview-canvas img {
+	display: block;
+	max-width: none;
+	max-height: none;
+}
+
+.image-preview-canvas img.loading {
+	visibility: hidden;
+}
+
+.image-preview-canvas img.pixelated {
+	image-rendering: pixelated;
+}
+
+.image-preview-size {
+	padding-left: 4px;
+	font-variant-numeric: tabular-nums;
 }
 
 /* A video fills the body on black, like a player; audio shows its name above the controls. */

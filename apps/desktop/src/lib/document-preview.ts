@@ -44,14 +44,19 @@ export const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 
 export const MIN_ZOOM = ZOOM_STEPS[0] as number;
 export const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1] as number;
 
-/** The next zoom step above (`direction` 1) or below (-1) `scale`, staying within the steps. */
-export function stepZoom(scale: number, direction: 1 | -1): number {
-	if (direction > 0) return ZOOM_STEPS.find((step) => step > scale * 1.01) ?? MAX_ZOOM;
-	return [...ZOOM_STEPS].reverse().find((step) => step < scale * 0.99) ?? MIN_ZOOM;
+/**
+ * The next zoom step above (`direction` 1) or below (-1) `scale`, staying within `steps`
+ * (ascending; the documents' steps by default).
+ */
+export function stepZoom(scale: number, direction: 1 | -1, steps: readonly number[] = ZOOM_STEPS): number {
+	const first = steps[0] as number;
+	const last = steps[steps.length - 1] as number;
+	if (direction > 0) return steps.find((step) => step > scale * 1.01) ?? last;
+	return [...steps].reverse().find((step) => step < scale * 0.99) ?? first;
 }
 
-export function clampZoom(scale: number): number {
-	return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale));
+export function clampZoom(scale: number, min = MIN_ZOOM, max = MAX_ZOOM): number {
+	return Math.min(max, Math.max(min, scale));
 }
 
 /** A zoom level as the toolbar shows it. */

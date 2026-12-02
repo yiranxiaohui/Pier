@@ -75,11 +75,16 @@ export function ZoomControls({
 	disabled,
 	onZoom,
 	presets,
+	min = MIN_ZOOM,
+	max = MAX_ZOOM,
 }: {
 	scale: number;
 	disabled: boolean;
 	onZoom: (direction: 1 | -1) => void;
 	presets: ZoomPreset[];
+	/** The zoom range, the documents' by default. */
+	min?: number;
+	max?: number;
 }) {
 	return (
 		<span className="document-zoom">
@@ -87,7 +92,7 @@ export function ZoomControls({
 				type="button"
 				className="ghost icon"
 				title="缩小（Ctrl / ⌘ + 滚轮）"
-				disabled={disabled || scale <= MIN_ZOOM}
+				disabled={disabled || scale <= min * 1.001}
 				onClick={() => onZoom(-1)}
 			>
 				<IconMinus size={14} />
@@ -97,7 +102,7 @@ export function ZoomControls({
 				type="button"
 				className="ghost icon"
 				title="放大（Ctrl / ⌘ + 滚轮）"
-				disabled={disabled || scale >= MAX_ZOOM}
+				disabled={disabled || scale >= max * 0.999}
 				onClick={() => onZoom(1)}
 			>
 				<IconPlus size={14} />
