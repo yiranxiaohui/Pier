@@ -11,8 +11,10 @@ import type {
 	ModelInfo,
 	PairingRequest,
 	PairingResolution,
+	ProgressEntry,
 	RemoteAccessStatus,
 	SessionContextInfo,
+	SessionProgressState,
 	SessionRunState,
 	SessionSnapshot,
 	SessionSummary,
@@ -77,6 +79,11 @@ export type PierSessionEvent =
 	 * (`suggestions.set`), absent when it was cleared (a new run started, or the setting went off).
 	 */
 	| { type: "session.suggestion"; text?: string }
+	/**
+	 * The session's progress updates changed (1.78): one started or failed to be written, or `entry`
+	 * was just written. `progress` is the whole current state; `progress.list` returns the updates.
+	 */
+	| { type: "session.progress"; progress: SessionProgressState; entry?: ProgressEntry }
 	/** A subagent started or changed (1.54); carries its whole current state. */
 	| { type: "subagent.update"; subagent: SubagentInfo }
 	| { type: "ui.request"; request: UiRequest }

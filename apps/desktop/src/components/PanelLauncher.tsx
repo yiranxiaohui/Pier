@@ -3,7 +3,7 @@ import { type ComponentType, type KeyboardEvent, useEffect, useRef } from "react
 import { useCanOpenTerminal } from "../lib/remote-terminals.ts";
 import { type RightPanelTab, useAppState, useStore } from "../lib/store.tsx";
 import { terminals, useTerminals, workspaceTerminals } from "../lib/terminals.ts";
-import { IconBrowser, IconFolder, IconGitBranch, IconTerminal } from "./Icons.tsx";
+import { IconActivity, IconBrowser, IconFolder, IconGitBranch, IconTerminal } from "./Icons.tsx";
 import { useGitChangeCount } from "./PanelChrome.tsx";
 
 /** Where a letter is text, not a shortcut: fields, editors (Monaco, CodeMirror) and terminals. */
@@ -24,8 +24,8 @@ interface LauncherItem {
 /**
  * The right-hand panel's launcher (`+` after its tabs, and the panel with no tab open): what
  * can be opened for the workspace on screen, each as a tab of the panel (files, source control,
- * the browser, the terminals). Each item has a one-letter shortcut while the launcher is on
- * screen (`active`), unless the letter is being typed.
+ * the browser, the terminals, the progress updates). Each item has a one-letter shortcut while
+ * the launcher is on screen (`active`), unless the letter is being typed.
  */
 export function PanelLauncher({
 	workspace,
@@ -81,6 +81,14 @@ export function PanelLauncher({
 			disabled: !canOpenTerminal && !terminalCount,
 			// Shows the open terminals, or opens one when there is none.
 			run: () => terminals.toggle({ workspace }, true),
+		},
+		{
+			id: "progress",
+			label: "进展",
+			shortcut: "P",
+			hint: "Agent 每走几步自动总结一次进展：做了什么、发现了什么、下一步做什么",
+			Icon: IconActivity,
+			run: () => store.showRightPanel("progress"),
 		},
 	];
 

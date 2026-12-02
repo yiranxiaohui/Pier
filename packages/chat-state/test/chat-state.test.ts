@@ -106,6 +106,25 @@ describe("reduceChat", () => {
 		expect(loaded()).not.toHaveProperty("suggestion");
 	});
 
+	it("follows the session's progress updates from snapshots and events (1.78)", () => {
+		expect(loaded()).not.toHaveProperty("progress");
+		let state = loaded({ progress: { count: 2 } });
+		expect(state.progress).toEqual({ count: 2 });
+		state = run(state, [{ type: "session.progress", progress: { count: 2, writing: true } }]);
+		expect(state.progress).toEqual({ count: 2, writing: true });
+		const entry = {
+			id: "e3",
+			createdAt: "2026-12-01T13:59:00Z",
+			title: "Regression running",
+			body: "3 of 128.",
+			steps: 10,
+		};
+		state = run(state, [{ type: "session.progress", progress: { count: 3 }, entry }]);
+		expect(state.progress).toEqual({ count: 3 });
+		state = run(state, [{ type: "session.progress", progress: { count: 3, error: "rate limited" } }]);
+		expect(state.progress).toEqual({ count: 3, error: "rate limited" });
+	});
+
 	it("keeps context window and compaction limits from snapshots and model changes", () => {
 		const info = {
 			autoCompaction: "configured" as const,

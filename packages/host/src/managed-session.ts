@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
 	type AgentRuntimeCapabilities,
 	type AgentRuntimeId,
@@ -9,9 +10,12 @@ import {
 	type ModelInfo,
 	PierProtocolError,
 	type PierSessionEvent,
+	type ProgressEntry,
+	type ProgressSettings,
 	type QueueState,
 	type SessionCommandInfo,
 	type SessionContextInfo,
+	type SessionProgressState,
 	type SessionRunState,
 	type SessionSnapshot,
 	type SessionSummary,
@@ -27,6 +31,8 @@ import { evaluateToolCall } from "./approval/policy.ts";
 import { clientEvent, clientMessage, clientMessages } from "./client-messages.ts";
 import { DEFAULT_EVENT_LOG_CAPACITY, EventLog } from "./event-log.ts";
 import { truncateInput } from "./pi/approval-extension.ts";
+import type { ProgressStore } from "./progress-store.ts";
+import { type ProgressRequest, parseProgress, progressRequest } from "./runtimes/progress.ts";
 import { cleanSuggestion } from "./runtimes/prompt-suggestion.ts";
 import { type SubagentRuntimeHooks, SubagentTracker, type SubagentTranscript } from "./runtimes/subagents.ts";
 import { SessionLock } from "./session-lock.ts";
@@ -74,7 +80,17 @@ export interface ManagedSessionOptions {
 	trashFile?: (file: string) => string;
 	/** Whether to predict the user's next prompt after each reply (`suggestions.set`, 1.76); off without it. */
 	promptSuggestions?: () => boolean;
+	/** Whether and how often to write progress updates (`progress.set`, 1.78); none without it. */
+	progressSettings?: () => ProgressSettings;
+	/** Where progress updates are kept (1.78); none without it. */
+	progressStore?: ProgressStore;
 }
+
+/**
+ * Agent steps a progress update covers at least when a run ends before the next update is due
+ * (`everySteps`): a short reply waits for the next one.
+ */
+export const MIN_PROGRESS_STEPS_AT_RUN_END = 3;
 
 /** Summary fields a runtime reports about its session; the base class adds the live state. */
 export interface SessionDescription {
@@ -143,6 +159,14 @@ export abstract class ManagedSession {
 	private suggestion: string | undefined;
 	/** The prediction in progress, if any: aborted when it is no longer wanted. */
 	private predicting: AbortController | undefined;
+	/** Agent steps (model replies) since the last progress update (1.78). */
+	private progressSteps = 0;
+	/** The session the progress fields count for: pi's `/new` and `/fork` put another one in its place. */
+	private progressFor: string | undefined;
+	/** The progress update being written, if any. */
+	private progressWriting: AbortController | undefined;
+	/** Why the last progress update could not be written. */
+	private progressError: string | undefined;
 	lastActivity = Date.now();
 
 	protected constructor(protected readonly options: ManagedSessionOptions) {
@@ -279,12 +303,121 @@ export abstract class ManagedSession {
 		if (!enabled) this.clearSuggestion();
 	}
 
+	// ---------------------------------------------------------------- progress updates (1.78)
+
+	/**
+	 * Ask the runtime's model to write a progress update and resolve to its answer. Runtimes that
+	 * support progress updates (`capabilities.progress`) ask apart from the session: no turn of its
+	 * own, no tools, nothing written to the session.
+	 */
+	protected summarizeProgress(_request: ProgressRequest, _signal: AbortSignal): Promise<string | undefined> {
+		return Promise.reject(this.unsupported("progress updates"));
+	}
+
+	/** The session's progress updates: how many, and whether one is being written (`session.progress`). */
+	progressState(): SessionProgressState {
+		return {
+			count: this.options.progressStore?.state(this.id).count ?? 0,
+			...(this.progressWriting ? { writing: true } : {}),
+			...(this.progressError ? { error: this.progressError } : {}),
+		};
+	}
+
+	private emitProgress(entry?: ProgressEntry): void {
+		this.emit({ type: "session.progress", progress: this.progressState(), ...(entry ? { entry } : {}) });
+	}
+
+	/**
+	 * Count the agent's steps (its model replies): every `everySteps` of them a progress update is
+	 * written, and when a run ends after a few more.
+	 */
+	private countProgress(event: WireEvent | PierSessionEvent): void {
+		if (event.type !== "message_end" && event.type !== "agent_settled") return;
+		if (this.progressFor !== this.id) {
+			// Another session took this one's place (pi's `/new`, `/fork`): it starts from nothing.
+			this.progressFor = this.id;
+			this.progressSteps = 0;
+			this.progressError = undefined;
+		}
+		const settings = this.options.progressSettings?.();
+		if (!settings) return;
+		let due: number;
+		if (event.type === "message_end") {
+			if ((event as { message?: { role?: unknown } }).message?.role !== "assistant") return;
+			this.progressSteps++;
+			due = settings.everySteps;
+		} else {
+			due = Math.min(MIN_PROGRESS_STEPS_AT_RUN_END, settings.everySteps);
+		}
+		// Once the event is handled; the steps are counted again then, as an update may have ended meanwhile.
+		if (this.progressSteps >= due) queueMicrotask(() => void this.writeProgress(due));
+	}
+
+	/**
+	 * Write a progress update about the conversation since the last one, in the background, when
+	 * at least `due` steps were taken since, unless progress updates are off or one is being
+	 * written. A failure is reported in the session's progress state and tried again after as many
+	 * steps as usual.
+	 */
+	private async writeProgress(due: number): Promise<void> {
+		const store = this.options.progressStore;
+		const settings = this.options.progressSettings?.();
+		if (!store || !settings?.enabled || !this.capabilities.progress || this.disposed || this.progressWriting) return;
+		if (this.progressSteps < due) return;
+		const sessionId = this.id;
+		const steps = this.progressSteps;
+		const { latest, until } = store.state(sessionId);
+		const request = progressRequest(this.content().messages, until, latest);
+		if (!request) {
+			this.progressSteps = 0;
+			return;
+		}
+		const abort = new AbortController();
+		this.progressWriting = abort;
+		this.progressError = undefined;
+		this.emitProgress();
+		let entry: ProgressEntry | undefined;
+		try {
+			const update = parseProgress(await this.summarizeProgress(request, abort.signal));
+			if (abort.signal.aborted) return;
+			if (!update) throw new Error("The model's answer has no progress update");
+			entry = { id: randomUUID(), createdAt: new Date().toISOString(), ...update, steps };
+			store.append(sessionId, entry, request.until);
+			this.progressSteps = Math.max(0, this.progressSteps - steps);
+		} catch (error) {
+			if (abort.signal.aborted) return;
+			this.progressError = errorMessage(error);
+			this.progressSteps = 0;
+		} finally {
+			if (this.progressWriting === abort) {
+				this.progressWriting = undefined;
+				if (!abort.signal.aborted && sessionId === this.id) this.emitProgress(entry);
+			}
+		}
+	}
+
+	/** Stop writing a progress update (the setting went off, the session closes). */
+	private stopProgress(): void {
+		const writing = this.progressWriting;
+		this.progressWriting = undefined;
+		writing?.abort();
+	}
+
+	/** The progress update settings changed (`progress.set`): turning them off stops an update being written. */
+	progressSettingsChanged(settings: ProgressSettings): void {
+		if (settings.enabled || (!this.progressWriting && !this.progressError)) return;
+		this.stopProgress();
+		this.progressError = undefined;
+		this.emitProgress();
+	}
+
 	/** Append an event to the log and fan it out to subscribers. */
 	protected emit(event: WireEvent | PierSessionEvent, sessionId: string = this.id): void {
 		if (this.disposed) return;
 		const entry = this.log.append(clientEvent(event as WireEvent));
 		const frame: EventFrame = { type: "evt", sessionId, seq: entry.seq, event: entry.event };
 		for (const subscriber of this.subscribers.values()) this.deliver(subscriber, frame);
+		if (sessionId === this.id) this.countProgress(event);
 	}
 
 	private deliver(entry: SubscriberEntry, frame: EventFrame): void {
@@ -370,6 +503,7 @@ export abstract class ManagedSession {
 		const c = this.content();
 		const messages = clientMessages(c.messages);
 		const from = knownPrefix(messages, known);
+		const progress = this.progressState();
 		return {
 			session: this.summary(),
 			seq: this.log.currentSeq,
@@ -385,6 +519,7 @@ export abstract class ManagedSession {
 			thinkingLevel: c.thinkingLevel,
 			...(c.speed ? { speed: c.speed, fastMode: c.speed !== "standard" } : {}),
 			...(this.suggestion !== undefined ? { suggestion: this.suggestion } : {}),
+			...(progress.count || progress.writing || progress.error ? { progress } : {}),
 			statuses: Object.fromEntries(this.bridge.statuses),
 			widgets: Object.fromEntries(this.bridge.widgets),
 			...(this.bridge.title ? { title: this.bridge.title } : {}),
@@ -604,6 +739,7 @@ export abstract class ManagedSession {
 		this.bridge.cancelAll();
 		this.predicting?.abort();
 		this.predicting = undefined;
+		this.stopProgress();
 		this.emit({ type: "session.closed", reason });
 		this.disposed = true;
 		this.subagents.dispose();

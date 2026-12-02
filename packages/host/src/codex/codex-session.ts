@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import {
 	type AgentRuntimeCapabilities,
 	type CodexSpeed,
@@ -33,6 +34,7 @@ import {
 	usageFrom,
 	userContentText,
 } from "../runtimes/live-transcript.ts";
+import type { ProgressRequest } from "../runtimes/progress.ts";
 import { SUGGESTION_INSTRUCTION } from "../runtimes/prompt-suggestion.ts";
 import { clip, type SubagentPatch, type SubagentRuntimeHooks } from "../runtimes/subagents.ts";
 import type { CodexAppServer } from "./app-server.ts";
@@ -65,6 +67,7 @@ export const CODEX_CAPABILITIES: AgentRuntimeCapabilities = {
 	images: true,
 	piExtensions: false,
 	contextLimit: { min: MIN_CONTEXT_LIMIT, enforcement: "request" },
+	progress: true,
 };
 
 type Json = Record<string, unknown>;
@@ -76,8 +79,10 @@ const UNLOAD_TIMEOUT_MS = 5000;
 export const MIN_PREDICTION_VERSION = "0.165.0";
 /** Longest a prompt prediction may take before it is given up. */
 const PREDICTION_TIMEOUT_MS = 60_000;
-/** Items a prediction may produce; any other (a tool call) stops it. */
+/** Items a prediction or a progress update may produce; any other (a tool call) stops it. */
 const PREDICTION_ITEMS = new Set(["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan"]);
+/** Longest a progress update may take before it is given up. */
+const PROGRESS_TIMEOUT_MS = 2 * 60_000;
 
 /**
  * Configuration overrides for `thread/start`, `thread/resume` and `thread/fork` that make Codex
@@ -584,6 +589,82 @@ export class CodexSession extends ManagedSession {
 		} finally {
 			off?.();
 			if (forkId) void server.request("thread/unsubscribe", { threadId: forkId }).catch(() => undefined);
+		}
+	}
+
+	/**
+	 * Write a progress update (1.78) in a thread of its own: ephemeral (never stored or listed),
+	 * outside the workspace, with the session's model at low effort, read-only without approvals,
+	 * and stopped at its first tool call. Codex's own instructions stay; the progress instructions
+	 * come as developer instructions.
+	 */
+	protected override async summarizeProgress(request: ProgressRequest, signal: AbortSignal): Promise<string> {
+		const server = this.host.server();
+		const model = this.modelId ?? this.currentModel()?.id;
+		let threadId: string | undefined;
+		let off: (() => void) | undefined;
+		try {
+			const started = await server.request<{ thread?: Json }>("thread/start", {
+				cwd: tmpdir(),
+				ephemeral: true,
+				...(model ? { model } : {}),
+				approvalPolicy: "never",
+				sandbox: "read-only",
+				developerInstructions: request.system,
+			});
+			threadId = typeof started.thread?.id === "string" ? started.thread.id : undefined;
+			if (!threadId) throw new Error("Codex did not start a thread for the progress update");
+			if (signal.aborted) throw new Error("aborted");
+			const id = threadId;
+			let turnId: string | undefined;
+			let text = "";
+			let failure: string | undefined;
+			const finished = new Promise<boolean>((resolve) => {
+				const end = (completed: boolean) => {
+					clearTimeout(timer);
+					resolve(completed);
+				};
+				const timer = setTimeout(() => {
+					failure = "Codex did not answer within 2 minutes";
+					end(false);
+				}, PROGRESS_TIMEOUT_MS);
+				timer.unref?.();
+				signal.addEventListener("abort", () => end(false), { once: true });
+				off = server.onNotification((method, params) => {
+					if (params.threadId !== id) return;
+					if (method === "turn/started") {
+						const started = ((params.turn ?? {}) as Json).id;
+						if (typeof started === "string") turnId = started;
+					} else if (method === "item/started" || method === "item/completed") {
+						const item = (params.item ?? {}) as Json;
+						if (!PREDICTION_ITEMS.has(String(item.type))) {
+							failure = `Codex started ${String(item.type)} instead of answering`;
+							end(false);
+						} else if (method === "item/completed" && item.type === "agentMessage") text = String(item.text ?? "");
+					} else if (method === "turn/completed") {
+						const turn = (params.turn ?? {}) as Json;
+						if (turn.status !== "completed") {
+							failure = String((turn.error as Json | null | undefined)?.message ?? `The turn ended ${turn.status}`);
+						}
+						end(turn.status === "completed");
+					}
+				});
+			});
+			const low = this.currentModel()?.thinkingLevels?.includes("low");
+			const turn = await server.request<{ turn?: Json }>("turn/start", {
+				threadId: id,
+				input: toInput(request.prompt, undefined),
+				...(low ? { effort: "low" } : {}),
+				approvalPolicy: "never",
+				sandboxPolicy: { type: "readOnly", networkAccess: false },
+			});
+			if (typeof turn.turn?.id === "string") turnId ??= turn.turn.id;
+			if (await finished) return text;
+			if (turnId) await server.request("turn/interrupt", { threadId: id, turnId }).catch(() => undefined);
+			throw new Error(signal.aborted ? "aborted" : (failure ?? "Codex did not finish the progress update"));
+		} finally {
+			off?.();
+			if (threadId) void server.request("thread/unsubscribe", { threadId }).catch(() => undefined);
 		}
 	}
 

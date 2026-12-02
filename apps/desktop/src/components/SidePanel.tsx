@@ -27,6 +27,7 @@ import { FilesPanel } from "./FilesPanel.tsx";
 import { FileViewer } from "./FileViewer.tsx";
 import { GitPanel } from "./GitPanel.tsx";
 import {
+	IconActivity,
 	IconBot,
 	IconBrowser,
 	IconFile,
@@ -41,6 +42,7 @@ import {
 } from "./Icons.tsx";
 import { useGitChangeCount } from "./PanelChrome.tsx";
 import { PanelLauncher } from "./PanelLauncher.tsx";
+import { ProgressPanel } from "./ProgressPanel.tsx";
 import { SubagentPanel } from "./SubagentPanel.tsx";
 import { TerminalPanel } from "./TerminalPanel.tsx";
 
@@ -69,6 +71,7 @@ const TOOLS: Record<RightPanelTab, { label: string; hint: string; Icon: Componen
 	browser: { label: "浏览器", hint: "工作区所在电脑的浏览器", Icon: IconBrowser },
 	terminal: { label: "终端", hint: "终端（Ctrl+`）", Icon: IconTerminal },
 	subagent: { label: "Subagent", hint: "Subagent 的对话", Icon: IconBot },
+	progress: { label: "进展", hint: "Agent 每走几步自动总结的进展", Icon: IconActivity },
 };
 
 function splitPath(path: string): string[] {
@@ -208,6 +211,7 @@ function ToolView({
 	if (tab === "files") {
 		return <FilesPanel key={workspace.id} workspace={workspace} {...(composerKey ? { composerKey } : {})} />;
 	}
+	if (tab === "progress") return <ProgressPanel key={workspace.id} workspace={workspace} composerKey={composerKey} />;
 	if (tab === "browser") return null;
 	// While the panel is hidden the remote hosts page may show the terminals instead; they are
 	// attached here again when the panel shows.

@@ -9,6 +9,10 @@ import {
 	ApprovalPolicySchema,
 	type NativeAgentRuntime,
 	NativeAgentRuntimeSchema,
+	PROGRESS_STEPS_DEFAULT,
+	PROGRESS_STEPS_MAX,
+	PROGRESS_STEPS_MIN,
+	type ProgressSettings,
 	type WorkspaceInfo,
 } from "@pier/protocol";
 import { z } from "zod";
@@ -67,6 +71,13 @@ export const PierConfigSchema = z.object({
 	otherAgentUpdates: z.record(z.string(), AgentUpdateSchema).optional(),
 	/** Predict the user's next prompt after each reply (0.3.16, `suggestions.set`); absent means off. */
 	promptSuggestions: z.boolean().optional(),
+	/** Progress updates every few agent steps (`progress.set`, 1.78); absent means off, every 10 steps. */
+	progressUpdates: z
+		.object({
+			enabled: z.boolean().optional(),
+			everySteps: z.number().int().min(PROGRESS_STEPS_MIN).max(PROGRESS_STEPS_MAX).optional(),
+		})
+		.optional(),
 });
 
 export type PierConfig = z.infer<typeof PierConfigSchema>;
@@ -160,6 +171,21 @@ export class ConfigStore {
 	setPromptSuggestions(enabled: boolean): void {
 		if (enabled === this.promptSuggestions) return;
 		this.save({ ...this.config, promptSuggestions: enabled });
+	}
+
+	/** Whether and how often sessions write progress updates (`progress.set`); off by default. */
+	get progressUpdates(): ProgressSettings {
+		const stored = this.config.progressUpdates;
+		return { enabled: stored?.enabled === true, everySteps: stored?.everySteps ?? PROGRESS_STEPS_DEFAULT };
+	}
+
+	setProgressUpdates(patch: Partial<ProgressSettings>): ProgressSettings {
+		const previous = this.progressUpdates;
+		const next = { ...previous, ...patch };
+		if (next.enabled !== previous.enabled || next.everySteps !== previous.everySteps) {
+			this.save({ ...this.config, progressUpdates: next });
+		}
+		return next;
 	}
 
 	get remote(): RemoteConfig {

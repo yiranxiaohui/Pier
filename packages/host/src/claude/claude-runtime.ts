@@ -27,6 +27,7 @@ import {
 	type ClaudeSessionHost,
 } from "./claude-session.ts";
 import { CLAUDE_PROVIDER, convertTranscript } from "./convert.ts";
+import { readClaudeUserSettings } from "./one-shot.ts";
 import { claudeSessionUsage } from "./usage.ts";
 
 export interface ClaudeCodeRuntimeOptions {
@@ -215,6 +216,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 			commands: () => this.catalog?.commands ?? [],
 			defaultThinkingLevel: () => this.defaultThinkingLevel(),
 			...(this.options.processIdleMs !== undefined ? { processIdleMs: this.options.processIdleMs } : {}),
+			userSettings: () => readClaudeUserSettings(this.configDir),
 			log: this.log,
 		};
 	}

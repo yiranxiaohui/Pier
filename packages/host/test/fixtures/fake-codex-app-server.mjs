@@ -399,10 +399,13 @@ async function runTurn(thread, turn, text) {
 		complete({ ...reasoning, summary: ["Thinking"] });
 		const message = { type: "agentMessage", id: id("msg"), text: "", phase: null };
 		notify("item/started", { threadId, turnId, item: message, startedAtMs: Date.now() });
-		// A prediction fork answers with the next prompt the last real turn suggests.
+		// A prediction fork answers with the next prompt the last real turn suggests, a thread told to
+		// write progress updates with one.
 		const reply = thread.prediction
 			? `Next after ${thread.prediction}`
-			: `Reply to ${text}${steered.length ? ` + ${steered.length} steer` : ""}`;
+			: thread.startParams?.developerInstructions?.includes("progress updates")
+				? "Fake progress title\n\nDid the fake work."
+				: `Reply to ${text}${steered.length ? ` + ${steered.length} steer` : ""}`;
 		for (const chunk of reply.match(/.{1,5}/g) ?? []) {
 			notify("item/agentMessage/delta", { threadId, turnId, itemId: message.id, delta: chunk });
 		}
@@ -431,7 +434,10 @@ const handlers = {
 		const { model, model_provider } = config();
 		const thread = newThread(params.cwd, {
 			...(model ? { model } : {}),
+			...(params.model ? { model: params.model } : {}),
 			...(model_provider ? { modelProvider: model_provider } : {}),
+			...(params.ephemeral === true ? { ephemeral: true } : {}),
+			startParams: params,
 		});
 		load(thread, params.config);
 		notify("thread/started", { thread: threadView(thread) });
@@ -592,6 +598,17 @@ const handlers = {
 			loaded: loaded.has(threadId),
 			turn: threads.get(threadId)?.lastTurnParams ?? null,
 		})),
+	// Test helper: the threads started with `thread/start`, what each asked for, and whether it is loaded.
+	"fake/threadStarts": () =>
+		[...threads.values()]
+			.filter((t) => t.startParams)
+			.map((t) => ({
+				threadId: t.id,
+				ephemeral: t.ephemeral,
+				start: t.startParams,
+				loaded: loaded.has(t.id),
+				turn: t.lastTurnParams ?? null,
+			})),
 	// Test helper: what the last turn/start asked for.
 	"fake/lastTurn": (params) => threads.get(params.threadId)?.lastTurnParams ?? null,
 	"fake/rejectSettings": (params) => {

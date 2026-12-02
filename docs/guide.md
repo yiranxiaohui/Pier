@@ -248,6 +248,24 @@ OpenCode 和 Hermes 空闲时，把上限设得比当前上下文还小会立即
 
 Claude Code 在启动时读取这个设置：切换后空闲的 Claude Code 会话会重启进程，正在运行的会话在本轮结束后重启。需要运行 Agent 的电脑上的 Host 支持协议 1.76。
 
+### 进展更新
+
+Agent 跑长任务时，不用翻完整对话也能知道它做到哪了：在「设置 → 常规 → 会话」中打开「进展更新」后，Agent 每走几步（每次模型回复算一步，默认 10 步，可设为 3–100），Pier 就自动总结一次这段时间的进展，写成一条带标题的卡片：做了什么、发现了什么（结果、数字、错误和原因）、现在到哪、下一步做什么。一次运行结束时，若距上一条已有至少 3 步，也会补一条收尾；短的问答会攒到之后一起总结。
+
+点右侧面板的 `+`，选「进展」（快捷键 **P**）打开。进展按时间从上到下排列，最新的一条在最下面并标着「最新」，每条可以折叠、复制；正在总结时底部显示「正在总结最新进展…」，没写成时显示原因，Agent 再走同样多的步数后重试。进展按会话保存在运行 Agent 的电脑上，重新打开会话、换一台设备看都在；删除会话时一并清除。开关按电脑保存，默认关闭；面板里也可以直接开启。
+
+进展由这个会话的 Agent 自己写，用的是你在那台电脑上已有的登录，不需要另外给 pi 配置模型。每条进展是一次额外的模型请求，只发送 Pier 从对话里摘取的上一条进展之后的内容，不加入会话、不执行工具，也不影响 Agent 正在做的事：
+
+| Agent | 怎么写 | 费用 |
+|---|---|---|
+| Claude Code | 另起一个用完即退出的 `claude` 进程，用 `haiku`（配置了 `ANTHROPIC_DEFAULT_HAIKU_MODEL` 时为它指定的模型）；不保存记录，不加载你的 hooks、CLAUDE.md、插件和 MCP，只沿用 `~/.claude/settings.json` 里的 `env`（第三方服务的地址、令牌和模型映射）。第三方服务没有这个模型时，这个会话改用会话的模型 | 订阅账号消耗少量套餐额度，API key 按量计费 |
+| Codex | 在工作区以外开一个临时线程，用会话的模型和较低的思考程度，只读、不审批，一遇到工具调用就停止；不保存，也不出现在会话列表里 | 计入 Codex 的用量额度或 API 费用 |
+| pi | 用会话的模型发一次请求，不带会话上下文和工具 | 按摘录的长度计费 |
+| OpenCode | 在工作区以外的临时会话里关闭全部工具，用 `small_model`（没有配置时用会话的模型），结束后删除 | 按摘录的长度计费 |
+| Hermes Agent | 暂不支持 | — |
+
+进展由模型根据对话写成，可能有遗漏；这些请求不记入「用量统计」。需要运行 Agent 的电脑上的 Host 支持协议 1.78。
+
 ### Subagent
 
 Agent 把任务委派给 subagent 时，对话中会出现一张 Subagent 卡片：Claude Code 的 `Agent` 工具、Codex 的 sub-agent（`spawn_agent`，需要 Codex 的多 Agent 功能 `multi_agent`，新版 Codex 默认开启）和 pi 的 [pi-subagents](https://github.com/nicobailon/pi-subagents) 扩展都会显示。卡片顶部是主 Agent，下面列出它派出的每个 subagent 的名称、模型与思考程度、状态、运行时长、任务描述、已执行的步骤和正在做的事；连续派出的多个 subagent 合并在一张卡片里。
@@ -413,4 +431,4 @@ Linux 桌面支持本机 whisper.cpp 离线识别。Linux 没有统一的系统�
 
 ## 数据与目录
 
-Pier 自身状态保存在 `~/.pier`（可用 `PIER_DIR` 覆盖）：`config.json`（工作区、审批策略与远程访问设置）、`run/host.json`（运行中 Host 的端口与本地 token，权限 0600）、`locks/`（会话文件锁）、`identity.json`（Host 的 X25519 私钥）、`devices.json`（已配对设备）、`audit.log`（远程设备的操作记录）、`context-limits.json`（各会话的上下文上限与各 Agent 新会话的默认上限）。后四个文件权限均为 0600。
+Pier 自身状态保存在 `~/.pier`（可用 `PIER_DIR` 覆盖）：`config.json`（工作区、审批策略与远程访问设置）、`run/host.json`（运行中 Host 的端口与本地 token，权限 0600）、`locks/`（会话文件锁）、`identity.json`（Host 的 X25519 私钥）、`devices.json`（已配对设备）、`audit.log`（远程设备的操作记录）、`context-limits.json`（各会话的上下文上限与各 Agent 新会话的默认上限）、`progress/`（各会话的进展更新，每个会话一个文件）。后四个文件权限均为 0600。

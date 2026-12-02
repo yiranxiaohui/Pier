@@ -1,4 +1,10 @@
-import type { ApprovalPolicy, WorkspaceInfo } from "@pier/protocol";
+import {
+	type ApprovalPolicy,
+	PROGRESS_STEPS_MAX,
+	PROGRESS_STEPS_MIN,
+	type ProgressSettings,
+	type WorkspaceInfo,
+} from "@pier/protocol";
 import { type ComponentType, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { POLICY_DESCRIPTION, POLICY_LABEL } from "../lib/format.ts";
 import { pageDescribesHost, pageFollowsHost, pageIsReadOnly } from "../lib/settings-target.ts";
@@ -7,6 +13,7 @@ import {
 	hostSpeaks,
 	LOCAL_NODE,
 	type SettingsSection,
+	type SettingsTarget,
 	useAppState,
 	useComputers,
 	useHasPeers,
@@ -165,7 +172,7 @@ const GROUPS: Array<{ title: string; items: SectionDef[] }> = [
 				label: "常规",
 				icon: IconSettings,
 				keywords:
-					"host 状态 连接 版本 配置目录 重启 退出 开机 自启 登录 启动 托盘 autostart pi 外观 主题 风格 深色 暗黑 浅色 dark light 文件预览 预览 弹窗 全屏 右侧面板 标签页 会话列表 会话 工作区 侧边栏 排序 自动排序 最近活动 置顶 最前 创建时间 建议 提示词 预测 下一条 tab 补全 suggestion",
+					"host 状态 连接 版本 配置目录 重启 退出 开机 自启 登录 启动 托盘 autostart pi 外观 主题 风格 深色 暗黑 浅色 dark light 文件预览 预览 弹窗 全屏 右侧面板 标签页 会话列表 会话 工作区 侧边栏 排序 自动排序 最近活动 置顶 最前 创建时间 建议 提示词 预测 下一条 tab 补全 suggestion 进展 进展更新 总结 progress",
 			},
 			{
 				id: "workspaces",
@@ -451,7 +458,7 @@ function GeneralSettings() {
 			<AppearanceSettings />
 			<FilePreviewSettings />
 			<SidebarSortSettings />
-			<PromptSuggestionSettings />
+			<SessionSettings />
 			<SettingsGroup title="语音输入" description="在本机设置识别方式，让想法更快变成文字。">
 				<SettingsCard>
 					<SettingRow title="语音识别服务" stack>
@@ -465,12 +472,24 @@ function GeneralSettings() {
 }
 
 /**
- * Prompt suggestions (protocol 1.76): a setting of the computer whose Host runs the sessions, so
- * it follows the computer the settings manage.
+ * Settings of the computer whose Host runs the sessions, so they follow the computer the settings
+ * manage: prompt suggestions (protocol 1.76) and progress updates (1.78).
  */
-function PromptSuggestionSettings() {
-	const store = useStore();
+function SessionSettings() {
 	const target = useSettingsTarget();
+	const where = target.local ? "这台电脑" : target.name;
+	return (
+		<SettingsGroup title="会话" description={`对 ${where} 上运行的 Agent 会话生效。`}>
+			<SettingsCard>
+				<PromptSuggestionSetting target={target} where={where} />
+				<ProgressUpdateSettings target={target} where={where} />
+			</SettingsCard>
+		</SettingsGroup>
+	);
+}
+
+function PromptSuggestionSetting({ target, where }: { target: SettingsTarget; where: string }) {
+	const store = useStore();
 	const supported = hostSpeaks(target.hostInfo, 76);
 	const [enabled, setEnabled] = useState<boolean>();
 	const [saving, setSaving] = useState(false);
@@ -506,28 +525,122 @@ function PromptSuggestionSettings() {
 		}
 	}
 
-	const where = target.local ? "这台电脑" : target.name;
 	return (
-		<SettingsGroup title="会话" description={`对 ${where} 上运行的 Agent 会话生效。`}>
-			<SettingsCard>
+		<SettingRow
+			title="建议下一条提示词"
+			description={
+				target.online && !supported && target.hostInfo
+					? `${where} 上的 Pier 版本过旧，更新后才能使用。`
+					: (error ??
+						"Agent 完成一轮回复后，在空输入框中预测你的下一条消息，按 Tab 填入。每次预测都会额外发起一次模型请求：Claude Code、Codex 与 pi 复用本轮的缓存（pi 取决于服务商），OpenCode 用配置的 small_model。Claude Code 会话在空闲时重启后生效；需要 Codex 0.165 或更新版本，Hermes 暂不支持。")
+			}
+		>
+			<Switch
+				checked={enabled === true}
+				disabled={!target.online || !supported || enabled === undefined || saving}
+				onChange={(next) => void change(next)}
+				label="建议下一条提示词"
+			/>
+		</SettingRow>
+	);
+}
+
+/** Progress updates every few agent steps (protocol 1.78), shown in the right-hand panel's 进展 tab. */
+function ProgressUpdateSettings({ target, where }: { target: SettingsTarget; where: string }) {
+	const store = useStore();
+	const supported = hostSpeaks(target.hostInfo, 78);
+	const [settings, setSettings] = useState<ProgressSettings>();
+	const [steps, setSteps] = useState("");
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState<string>();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: read them again for another computer.
+	useEffect(() => {
+		setSettings(undefined);
+		setError(undefined);
+		if (!target.online || !supported) return;
+		let current = true;
+		store.getProgressSettings().then(
+			(value) => {
+				if (!current) return;
+				setSettings(value);
+				setSteps(String(value.everySteps));
+			},
+			(e: unknown) => {
+				if (current) setError(e instanceof Error ? e.message : String(e));
+			},
+		);
+		return () => {
+			current = false;
+		};
+	}, [store, target.node, target.online, supported]);
+
+	async function save(patch: { enabled?: boolean; everySteps?: number }) {
+		setSaving(true);
+		setError(undefined);
+		try {
+			const next = await store.setProgressSettings(patch);
+			setSettings(next);
+			setSteps(String(next.everySteps));
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	function commitSteps() {
+		if (!settings) return;
+		const value = Number(steps);
+		if (!Number.isInteger(value) || value < PROGRESS_STEPS_MIN || value > PROGRESS_STEPS_MAX) {
+			setSteps(String(settings.everySteps));
+			setError(`步数需要是 ${PROGRESS_STEPS_MIN} 到 ${PROGRESS_STEPS_MAX} 之间的整数。`);
+			return;
+		}
+		if (value !== settings.everySteps) void save({ everySteps: value });
+	}
+
+	const disabled = !target.online || !supported || !settings || saving;
+	return (
+		<>
+			<SettingRow
+				title="进展更新"
+				description={
+					target.online && !supported && target.hostInfo
+						? `${where} 上的 Pier 版本过旧，更新后才能使用。`
+						: (error ??
+							"Agent 每走几步，由这个会话的 Agent 自动总结一次进展：做了什么、发现了什么、下一步做什么，在右侧面板的「进展」中查看。每条总结是一次额外的模型请求，不写入会话：Claude Code 用 haiku（第三方服务没有时改用会话的模型），Codex 在临时线程里用会话的模型，pi 用会话的模型，OpenCode 用 small_model；Hermes 暂不支持。")
+				}
+			>
+				<Switch
+					checked={settings?.enabled === true}
+					disabled={disabled}
+					onChange={(next) => void save({ enabled: next })}
+					label="进展更新"
+				/>
+			</SettingRow>
+			{settings?.enabled ? (
 				<SettingRow
-					title="建议下一条提示词"
-					description={
-						target.online && !supported && target.hostInfo
-							? `${where} 上的 Pier 版本过旧，更新后才能使用。`
-							: (error ??
-								"Agent 完成一轮回复后，在空输入框中预测你的下一条消息，按 Tab 填入。每次预测都会额外发起一次模型请求：Claude Code、Codex 与 pi 复用本轮的缓存（pi 取决于服务商），OpenCode 用配置的 small_model。Claude Code 会话在空闲时重启后生效；需要 Codex 0.165 或更新版本，Hermes 暂不支持。")
-					}
+					title="总结间隔"
+					description={`Agent 每走这么多步（每次模型回复算一步）总结一次，${PROGRESS_STEPS_MIN}–${PROGRESS_STEPS_MAX} 步。一次运行结束时，还有至少 3 步没总结的也会补一条。`}
 				>
-					<Switch
-						checked={enabled === true}
-						disabled={!target.online || !supported || enabled === undefined || saving}
-						onChange={(next) => void change(next)}
-						label="建议下一条提示词"
+					<input
+						type="number"
+						className="setting-number"
+						min={PROGRESS_STEPS_MIN}
+						max={PROGRESS_STEPS_MAX}
+						step={1}
+						value={steps}
+						disabled={disabled}
+						aria-label="每多少步总结一次"
+						onChange={(e) => setSteps(e.target.value)}
+						onBlur={commitSteps}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") commitSteps();
+						}}
 					/>
 				</SettingRow>
-			</SettingsCard>
-		</SettingsGroup>
+			) : null}
+		</>
 	);
 }
 

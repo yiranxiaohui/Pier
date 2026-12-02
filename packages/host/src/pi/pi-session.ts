@@ -25,6 +25,7 @@ import {
 	textOf,
 } from "../managed-session.ts";
 import type { TranscriptMessage } from "../runtimes/live-transcript.ts";
+import type { ProgressRequest } from "../runtimes/progress.ts";
 import { SUGGESTION_INSTRUCTION } from "../runtimes/prompt-suggestion.ts";
 import type { SubagentRuntimeHooks } from "../runtimes/subagents.ts";
 import { ExternalChangeGuard } from "../session-lock.ts";
@@ -50,7 +51,11 @@ export const PI_CAPABILITIES: AgentRuntimeCapabilities = {
 	images: true,
 	piExtensions: true,
 	contextLimit: { min: MIN_CONTEXT_LIMIT, enforcement: "request" },
+	progress: true,
 };
+
+/** Longest progress update a model may write (1.78), thinking included where it cannot be turned off. */
+const PROGRESS_MAX_TOKENS = 4096;
 
 /** pi's API id of virtual models, which route each request to another (physical) model. */
 const VIRTUAL_MODEL_API = "pi-virtual";
@@ -320,6 +325,24 @@ export class PiManagedSession extends ManagedSession {
 			// A failed prediction only means no suggestion this time.
 			return undefined;
 		}
+	}
+
+	/**
+	 * Write a progress update (1.78): one request with the session's model, apart from the session
+	 * (nothing is added to it and no tool runs), without thinking.
+	 */
+	protected override async summarizeProgress(request: ProgressRequest, signal: AbortSignal): Promise<string> {
+		const model = this.runtime.session.agent.state.model as Model<Api> | undefined;
+		if (!model) throw new Error("The session has no model");
+		const reply = await this.piOptions.env.modelRuntime.completeSimple(
+			model,
+			{ systemPrompt: request.system, messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }] },
+			{ signal, maxTokens: PROGRESS_MAX_TOKENS },
+		);
+		if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+			throw new Error(reply.errorMessage || "The model request failed");
+		}
+		return reply.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 	}
 
 	/** Subagents recorded in the session's stored `subagent` tool results. */
