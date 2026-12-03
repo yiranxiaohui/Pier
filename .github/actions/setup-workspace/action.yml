@@ -20,7 +20,7 @@ runs:
 
     # Restoring installed files also avoids Windows' expensive package extraction.
     # Native modules must stay isolated by OS, architecture, Node and Bun version.
-    - uses: actions/cache/restore@v4
+    - uses: actions/cache/restore@v5
       id: dependencies
       with:
         path: |
@@ -38,7 +38,7 @@ runs:
 
     # Save before Gradle writes native build outputs into node_modules. Default-branch
     # caches can be restored by release tags; tag-scoped caches cannot cross releases.
-    - uses: actions/cache/save@v4
+    - uses: actions/cache/save@v5
       if: steps.dependencies.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       with:
         path: |
