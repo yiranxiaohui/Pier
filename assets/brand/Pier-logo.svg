@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<title>Pier</title>
+<defs><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#E9CD95"/><stop offset="1" stop-color="#B89A62"/></linearGradient></defs>
+<g transform="translate(77 164) scale(1.43) translate(-450 -270)">
+<path fill="#202020" d="M604 270 H891 C980 270 1053 348 1053 439 C1053 541 973 625 867 625 H740 L688 735 Q678 753 653 753 H581 L669 546 H859 C913 546 955 499 955 445 C955 391 917 350 865 350 H690 L627 505 Q623 516 611 516 H510 Z"/>
+<path fill="url(#gold)" d="M565 542 H645 L559 733 Q550 753 528 753 H451 L536 562 Q546 542 565 542 Z"/>
+<g fill="none" stroke="#B89A62" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"><path d="M778 415 L718 454 L757 488"/><path d="M842 397 L779 510"/><path d="M864 415 L899 451 L842 491"/></g>
+</g></svg>
