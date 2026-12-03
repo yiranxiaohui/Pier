@@ -5,7 +5,7 @@ import { draftToPrompt } from "../lib/composer-text.ts";
 import { type Draft, LOCAL_NODE, NEW_CHAT_DRAFT, useAppState, useComputers, useStore } from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
 import { AgentIcon } from "./AgentIcons.tsx";
-import { DraftAttachments, readImages, useComposerInsert } from "./Composer.tsx";
+import { composerDropTarget, DraftAttachments, readImages, useComposerInsert } from "./Composer.tsx";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput.tsx";
 import { useNodeStatus } from "./HostPanels.tsx";
 import {
@@ -370,21 +370,9 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 					</div>
 				</div>
 				<div className="session-bottom new-chat-bottom">
-					{/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for pasted/dragged images. */}
 					<div
 						className={`composer${dragging ? " dragging" : ""}`}
-						onDragOver={(e) => {
-							if ([...e.dataTransfer.items].some((i) => i.type.startsWith("image/"))) {
-								e.preventDefault();
-								setDragging(true);
-							}
-						}}
-						onDragLeave={() => setDragging(false)}
-						onDrop={(e) => {
-							e.preventDefault();
-							setDragging(false);
-							void addFiles(e.dataTransfer.files);
-						}}
+						{...composerDropTarget(input, setDragging, addFiles)}
 					>
 						<DraftAttachments draft={draft} setDraft={setDraft} />
 						<SlashMenu menu={menu} onPick={(entry) => pick(entry)} />

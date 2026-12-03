@@ -7,9 +7,18 @@ import {
 	type SlashActions,
 } from "@pier/chat-state";
 import type { WorkspaceInfo } from "@pier/protocol";
-import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef, useState } from "react";
+import {
+	type Dispatch,
+	type DragEvent as ReactDragEvent,
+	type RefObject,
+	type SetStateAction,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { promptWithContexts } from "../lib/browser-context.ts";
 import { draftToMessage, draftToPrompt } from "../lib/composer-text.ts";
+import { hasFileRefs, readFileRefs } from "../lib/file-drag.ts";
 import { attachToDraft, type Draft, restoreToDraft, useStore } from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput.tsx";
@@ -73,6 +82,37 @@ export function useComposerInsert(
 			}),
 		[store, key, input, setDraft],
 	);
+}
+
+/**
+ * Drop handlers for a composer: dragged images become attachments, and rows dragged from the
+ * file panel become file chips at the caret.
+ */
+export function composerDropTarget(
+	input: RefObject<ComposerInputHandle | null>,
+	setDragging: (dragging: boolean) => void,
+	addFiles: (files: Iterable<File>) => Promise<void>,
+) {
+	return {
+		onDragOver: (e: ReactDragEvent<HTMLDivElement>) => {
+			const refs = hasFileRefs(e.dataTransfer);
+			if (refs || [...e.dataTransfer.items].some((i) => i.type.startsWith("image/"))) {
+				e.preventDefault();
+				if (refs) e.dataTransfer.dropEffect = "copy";
+				setDragging(true);
+			}
+		},
+		onDragLeave: () => setDragging(false),
+		onDrop: (e: ReactDragEvent<HTMLDivElement>) => {
+			e.preventDefault();
+			setDragging(false);
+			if (hasFileRefs(e.dataTransfer)) {
+				for (const ref of readFileRefs(e.dataTransfer)) input.current?.insertFile(ref.path, ref.directory);
+				return;
+			}
+			void addFiles(e.dataTransfer.files);
+		},
+	};
 }
 
 /** The images and browser picks attached to a draft, each with a remove button. */
@@ -247,22 +287,7 @@ export function Composer({
 	}
 
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: drop target for pasted/dragged images.
-		<div
-			className={`composer${dragging ? " dragging" : ""}`}
-			onDragOver={(e) => {
-				if ([...e.dataTransfer.items].some((i) => i.type.startsWith("image/"))) {
-					e.preventDefault();
-					setDragging(true);
-				}
-			}}
-			onDragLeave={() => setDragging(false)}
-			onDrop={(e) => {
-				e.preventDefault();
-				setDragging(false);
-				void addFiles(e.dataTransfer.files);
-			}}
-		>
+		<div className={`composer${dragging ? " dragging" : ""}`} {...composerDropTarget(input, setDragging, addFiles)}>
 			<DraftAttachments draft={draft} setDraft={setDraft} />
 			<SlashMenu menu={menu} onPick={(entry) => pick(entry)} />
 			<ComposerInput
