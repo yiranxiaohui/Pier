@@ -1,17 +1,29 @@
 # Pier 图标
 
-统一的矢量源文件为 `assets/brand/pier.svg`。白色线条 P 保留内部留白，青色 `>` 对应编码 Agent 与终端，底部上扬的弧线与轻巧节点对应跨设备连接。标志整体向前倾斜 5°，蓝青渐变背景与明亮的提示符增加轻盈感；标志也能独立用于单色图标。
+标志的矢量源文件为 `assets/brand/Pier-logo.svg`，`assets/brand/Pier-logo-1024.png` 是它的 1024px 透明底导出。标志由深色的 P、左下方的金色笔画和 P 内部的金色 `</>` 代码标记组成。
 
 ![Pier 图标、平台裁切与小尺寸预览](branding-preview.png)
 
-桌面应用图标直接使用 `pier.svg` 原图（蓝青底板、白色 P），按 Apple 1024px 画布上的 824px 网格做成连续圆角底板。手机图标与浏览器 favicon 与桌面端导航栏的标志一致：只取 `mark` 分组、不带蓝青底板，并换成浅色主题的 `--logo-*` 配色（深蓝 P、青色提示符）。浏览器 favicon 是透明底、按导航栏标志裁切的标志本身；iOS 图标不能带透明通道，标志放在白底满版图上，手机启动页是同一张图的连续圆角版本。Android 自适应图标以白色为背景、标志为前景，生成前景时在保留原始倾斜变换的基础上整体缩放到 90%，使所有笔画保持在 Android 的中央 66/108 圆形安全区域内，适配圆形、圆角矩形等系统蒙版；Android 主题图标是同样缩放的白色单色标志。
+所有应用图标都把标志放在白底上，标志宽度占图标宽度的 70%，与微信、Chrome 等应用图标中图形的比例一致，深浅色壁纸上都能看清。
 
-修改 SVG 后，在仓库根目录重新生成图片（Python 依赖 Pillow 与 CairoSVG，可通过 uv 临时提供；系统需安装 Cairo 运行库）：
+- **Windows 与 Linux**：白色圆角底板铺满整张画布，圆角半径为边长的 22%，与其他 Windows 应用图标一样大。源图为 `apps/desktop/src-tauri/app-icon.png`，由 Tauri CLI 生成 `icon.ico` 与各尺寸 PNG。
+- **macOS**：按 Apple 1024px 画布上的 824px 网格做成连续圆角底板（`icon.icns`），与其他 Mac 应用在程序坞中一样大。
+- **iOS**：满版白底图（`apps/mobile/assets/icon.png`），不带透明通道，圆角由系统裁切。
+- **Android 自适应图标**：白色背景，前景标志在保证所有像素都落在中央 66/108 圆形安全区域内的前提下尽量放大，适配圆形、圆角矩形等系统蒙版；主题图标是同样大小的白色单色标志。
+- **手机启动页**：与 iOS 图标相同的白底图，做成连续圆角版本。
+
+浏览器 favicon、`apps/desktop/public/logo.svg` 与应用内的 `Logo` 组件仍使用之前的标志 `assets/brand/pier.svg`。
+
+修改标志后，先把 `Pier-logo.svg` 重新导出为 1024px 透明底的 `Pier-logo-1024.png`，再在仓库根目录重新生成全部应用图标（Python 依赖 Pillow，可通过 uv 临时提供；脚本会调用 `bun run tauri icon`）：
 
 ```bash
-uv run --with pillow --with cairosvg python apps/desktop/scripts/make-app-icon.py
-cd apps/desktop
-bun run tauri icon src-tauri/app-icon.png --output src-tauri/icons
+uv run --with pillow python apps/desktop/scripts/make-app-icon.py
 ```
 
-Tauri CLI 还会生成 `icons/android` 与 `icons/ios`；手机端由 Expo 使用 `apps/mobile/assets` 中的图片，因此这两个生成目录不需要提交。修改完成后检查 16px / 32px 的可读性、浅深背景，以及 Android 圆形与圆角方形裁切。
+需要重新生成 favicon 时加上 `--web`，这一步从 `pier.svg` 渲染，另外依赖 CairoSVG，系统需安装 Cairo 运行库：
+
+```bash
+uv run --with pillow --with cairosvg python apps/desktop/scripts/make-app-icon.py --web
+```
+
+Tauri CLI 生成的 `icons/android` 与 `icons/ios` 会被脚本删除，手机端由 Expo 使用 `apps/mobile/assets` 中的图片。修改完成后检查 16px / 32px 的可读性、浅深背景，以及 Android 圆形与圆角方形裁切。
