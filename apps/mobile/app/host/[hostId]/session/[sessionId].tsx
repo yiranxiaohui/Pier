@@ -4,7 +4,7 @@ import {
 	type ChatState,
 	clampThinking,
 	contextBudget,
-	contextLimitPresets,
+	contextEditor,
 	isRole,
 	parseContextLimit,
 	sessionUsage,
@@ -323,8 +323,9 @@ function UsageCard({ chat, onLimit }: { chat: ChatState; onLimit?: () => void })
 	const p = usePalette();
 	const usage = sessionUsage(chat);
 	const context = contextShare(chat);
-	const limit = chat.contextInfo?.contextLimit;
-	const canLimit = !!onLimit && !!chat.capabilities?.contextLimit;
+	const editor = contextEditor(chat);
+	const limit = editor?.current;
+	const canLimit = !!onLimit && !!editor;
 	if (!usage.lastContext && !usage.input && !usage.output && !context.window && !canLimit) return null;
 	const stats: [string, string][] = [];
 	if (usage.input || usage.output) {
@@ -366,7 +367,7 @@ function UsageCard({ chat, onLimit }: { chat: ChatState; onLimit?: () => void })
 					onPress={onLimit}
 					style={({ pressed }) => [styles.limitRow, { borderColor: p.border }, pressed && styles.pressed]}
 				>
-					<Text style={[styles.usageLabel, styles.flex, { color: p.muted }]}>上下文上限</Text>
+					<Text style={[styles.usageLabel, styles.flex, { color: p.muted }]}>{editor.title}</Text>
 					<Text style={[styles.usageValue, { color: limit !== undefined ? p.accent : p.text }]}>
 						{limit !== undefined ? formatTokens(limit) : "跟随模型"}
 					</Text>
@@ -457,17 +458,14 @@ function ForkSheet({
 	);
 }
 
-/**
- * Limit the session's context (1.64): the agent compacts before the context grows past the limit.
- * Presets below the model's window, a typed value, and whether new sessions of the agent start
- * with it too.
- */
+/** Edit the pi provider window or the session limit advertised by the host. */
 function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: () => void }) {
 	const store = useStore();
 	const p = usePalette();
 	const view = useChatView(chat);
 	const state = view?.chat ?? chat.chat;
-	const support = state.capabilities?.contextLimit;
+	const editor = contextEditor(state);
+	const model = editor?.model;
 	const runtimeId = state.session?.runtime;
 	const [runtime, setRuntime] = useState<AgentRuntimeInfo>();
 	const [asDefault, setAsDefault] = useState(false);
@@ -475,6 +473,7 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 	const [error, setError] = useState<string>();
 	const [saving, setSaving] = useState<number | null | "custom">();
 	useEffect(() => {
+		if (model) return;
 		let alive = true;
 		void store.availableRuntimes().then((runtimes) => {
 			if (alive) setRuntime(runtimes.find((r) => r.id === (runtimeId ?? "pi")));
@@ -482,32 +481,35 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 		return () => {
 			alive = false;
 		};
-	}, [store, runtimeId]);
-	if (!support) return null;
-	const modelWindow = state.contextInfo?.contextWindow ?? state.model?.contextWindow;
-	const current = state.contextInfo?.contextLimit;
-	const presets = contextLimitPresets(support.min, modelWindow);
-	if (current !== undefined && !presets.includes(current)) presets.push(current);
-	presets.sort((a, b) => a - b);
+	}, [store, runtimeId, model]);
+	if (!editor) return null;
+	const { current, presets, min, window: modelWindow, support } = editor;
 	const agent = runtime?.name ?? agentRuntimeLabel(runtimeId);
-	const defaultLimit = runtime?.contextLimitDefault;
+	const defaultLimit = model ? undefined : runtime?.contextLimitDefault;
 
 	const apply = async (limit: number | null, key: number | null | "custom" = limit) => {
-		if (limit !== null && limit < support.min) {
-			setError(`${agent} 的上下文上限至少为 ${formatTokens(support.min)}`);
+		if (limit !== null && limit < min) {
+			setError(`${agent} 的上下文上限至少为 ${formatTokens(min)}`);
 			return;
 		}
 		setSaving(key);
-		const result = await chat.setContextLimit(limit, asDefault);
+		const result =
+			model && limit !== null
+				? await chat.setModelContextWindow(model, limit)
+				: await chat.setContextLimit(limit, asDefault);
 		setSaving(undefined);
 		if (result) onClose();
 	};
 	const options: Array<{ limit: number | null; label: string; detail?: string }> = [
-		{
-			limit: null,
-			label: "跟随模型",
-			detail: modelWindow ? `模型窗口 ${formatTokens(modelWindow)}` : "使用模型的上下文窗口",
-		},
+		...(model
+			? []
+			: [
+					{
+						limit: null,
+						label: "跟随模型",
+						detail: modelWindow ? `模型窗口 ${formatTokens(modelWindow)}` : "使用模型的上下文窗口",
+					},
+				]),
 		...presets.map((limit) => ({
 			limit,
 			label: formatTokens(limit),
@@ -517,7 +519,7 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 	return (
 		<Sheet onClose={onClose}>
 			<ScrollView contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
-				<MenuSection icon="layers-outline" title="上下文上限">
+				<MenuSection icon="layers-outline" title={editor.title}>
 					<View style={[styles.group, { backgroundColor: p.bg }]}>
 						{options.map((option, index) => {
 							const selected = option.limit === null ? current === undefined : current === option.limit;
@@ -556,7 +558,7 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 								setCustom(text);
 								setError(undefined);
 							}}
-							placeholder={`自定义，如 ${formatTokens(Math.max(support.min, 150_000))}`}
+							placeholder={`自定义，如 ${formatTokens(Math.max(min, 150_000))}`}
 							placeholderTextColor={p.faint}
 							autoCapitalize="none"
 							autoCorrect={false}
@@ -586,21 +588,29 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 						</Pressable>
 					</View>
 					{error ? <Text style={[styles.policyNote, { color: p.danger }]}>{error}</Text> : null}
-					<View style={[styles.limitDefault, { backgroundColor: p.bg }]}>
-						<View style={styles.flex}>
-							<Text style={[styles.limitDefaultText, { color: p.text }]}>同时作为 {agent} 新会话的默认上限</Text>
-							{defaultLimit !== undefined ? (
-								<Muted style={styles.optionText}>当前默认：{formatTokens(defaultLimit)}</Muted>
-							) : null}
+					{!model && (
+						<View style={[styles.limitDefault, { backgroundColor: p.bg }]}>
+							<View style={styles.flex}>
+								<Text style={[styles.limitDefaultText, { color: p.text }]}>同时作为 {agent} 新会话的默认上限</Text>
+								{defaultLimit !== undefined ? (
+									<Muted style={styles.optionText}>当前默认：{formatTokens(defaultLimit)}</Muted>
+								) : null}
+							</View>
+							<Switch value={asDefault} onValueChange={setAsDefault} disabled={saving !== undefined} />
 						</View>
-						<Switch value={asDefault} onValueChange={setAsDefault} disabled={saving !== undefined} />
-					</View>
-					<Muted style={styles.policyNote}>
-						{support.enforcement === "turn"
-							? "每轮结束后检查，超过上限就压缩上下文；一轮之内仍可能暂时超过上限。"
-							: "上下文接近上限时自动压缩；正在运行时修改，最迟在这一轮结束后生效。"}
-						上限不会超过模型窗口，最小 {formatTokens(support.min)}。
-					</Muted>
+					)}
+					{model ? (
+						<Muted style={styles.policyNote}>
+							保存到 {model.providerName ?? model.provider} 的 {model.id} 配置，使用该模型的所有 pi 会话都会生效。
+						</Muted>
+					) : (
+						<Muted style={styles.policyNote}>
+							{support?.enforcement === "turn"
+								? "每轮结束后检查，超过上限就压缩上下文；一轮之内仍可能暂时超过上限。"
+								: "上下文接近上限时自动压缩；正在运行时修改，最迟在这一轮结束后生效。"}
+							上限不会超过模型窗口，最小 {formatTokens(min)}。
+						</Muted>
+					)}
 				</MenuSection>
 			</ScrollView>
 		</Sheet>

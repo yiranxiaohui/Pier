@@ -22,6 +22,7 @@ import {
 	mergeCustomProvider,
 	restoreModelsJson,
 	toCustomProvider,
+	withModelWindow,
 	writeModelsJson,
 } from "./models-json.ts";
 import { detectNewApiModelApi } from "./newapi.ts";
@@ -520,6 +521,33 @@ export class ProviderManager {
 	}
 
 	// ---- custom endpoints (models.json) --------------------------------------------------
+
+	async setContextWindow(provider: string, modelId: string, contextWindow: number) {
+		return this.serialize(async () => {
+			const model = this.runtime.getModel(provider, modelId);
+			if (!model) throw new PierProtocolError("NOT_FOUND", "找不到所选的 pi 模型");
+			if (model.api === "pi-virtual") throw new PierProtocolError("UNSUPPORTED", "请设置实际路由模型的上下文窗口");
+			const path = this.env.modelsPath;
+			const loaded = loadModelsJson(path);
+			const entry = withModelWindow(loaded.doc.providers[provider] ?? {}, modelId, contextWindow);
+			writeModelsJson(path, loaded, { ...loaded.doc, providers: { ...loaded.doc.providers, [provider]: entry } });
+			try {
+				await this.runtime.refresh({ allowNetwork: false });
+				const problem = this.providerProblem(provider);
+				if (problem) throw new PierProtocolError("BAD_REQUEST", problem);
+				const refreshed = this.runtime.getModel(provider, modelId);
+				if (refreshed?.contextWindow !== contextWindow) {
+					throw new PierProtocolError("CONFLICT", "pi 未载入所设置的模型上下文窗口");
+				}
+				this.changed();
+				return this.env.modelInfo(refreshed);
+			} catch (error) {
+				restoreModelsJson(path, loaded.raw);
+				await this.runtime.refresh({ allowNetwork: false }).catch(() => undefined);
+				throw error;
+			}
+		});
+	}
 
 	saveCustom(
 		form: CustomProvider,

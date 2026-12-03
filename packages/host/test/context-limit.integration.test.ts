@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PiManagedSession } from "../src/pi/pi-session.ts";
 import { Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
-describe("context limits of pi sessions (1.64)", () => {
+describe("pi provider context windows", () => {
 	let t: TestHost;
 	let client: PierClient;
 	let workspace: WorkspaceInfo;
@@ -31,100 +31,48 @@ describe("context limits of pi sessions (1.64)", () => {
 		return t.host.pool.require(id) as PiManagedSession;
 	}
 
-	it("advertises the capability and limits the window pi compacts against", async () => {
-		const { runtimes } = await client.request("runtime.list", {});
-		expect(runtimes.find((r) => r.id === "pi")?.capabilities.contextLimit).toEqual({
-			min: 64_000,
-			enforcement: "request",
-		});
+	it("shares the saved window with open and new sessions using the same provider model", async () => {
 		const { session, rec } = await newSession();
+		const { session: second } = await newSession();
+		const { session: other } = await newSession();
+		await client.request("model.set", { sessionId: other.id, provider: "faux", modelId: "faux-2" });
+		const otherWindow = piSession(other.id).session.model?.contextWindow;
+
 		const from = rec.mark();
-		const { contextInfo } = await client.request("contextLimit.set", { sessionId: session.id, limit: 100_000 });
-		expect(contextInfo).toEqual({
-			autoCompaction: "configured",
-			contextWindow: 128_000,
-			contextLimit: 100_000,
-			compactionThreshold: 100_000 - 16_384,
-			reserveTokens: 16_384,
-			keepRecentTokens: 20_000,
+		const { model } = await client.request("model.setContextWindow", {
+			provider: "faux",
+			modelId: "faux-1",
+			contextWindow: 1_000_000,
 		});
+		expect(model.contextWindow).toBe(1_000_000);
 		const event = await rec.waitForType("session.model", from);
-		expect(event.event.contextInfo).toEqual(contextInfo);
-		// pi itself sees the limit as the model's window; clients still get the real model.
-		expect(piSession(session.id).session.model?.contextWindow).toBe(100_000);
-		const snapshot = await client.request("session.snapshot", { sessionId: session.id });
-		expect(snapshot.model?.contextWindow).toBe(128_000);
-		expect(snapshot.contextInfo?.contextLimit).toBe(100_000);
-
-		// Switching models keeps the limit; a model with a smaller window keeps its own.
-		await client.request("model.set", { sessionId: session.id, provider: "faux", modelId: "faux-2" });
-		expect(piSession(session.id).session.model?.id).toBe("faux-2");
-		expect((await client.request("session.snapshot", { sessionId: session.id })).contextInfo?.contextLimit).toBe(
-			100_000,
-		);
-
-		await client.request("contextLimit.set", { sessionId: session.id, limit: null });
-		await client.request("model.set", { sessionId: session.id, provider: "faux", modelId: "faux-1" });
-		expect(piSession(session.id).session.model?.contextWindow).toBe(128_000);
-		const cleared = await client.request("session.snapshot", { sessionId: session.id });
-		expect(cleared.contextInfo).not.toHaveProperty("contextLimit");
-		expect(cleared.contextInfo?.compactionThreshold).toBe(128_000 - 16_384);
-	});
-
-	it("rejects limits below the runtime's minimum", async () => {
-		const { session } = await newSession();
-		await expect(client.request("contextLimit.set", { sessionId: session.id, limit: 10_000 })).rejects.toMatchObject({
-			code: "BAD_REQUEST",
+		expect(event.event.contextInfo).toMatchObject({
+			canSetModelWindow: true,
+			contextWindow: 1_000_000,
+			compactionThreshold: 1_000_000 - 16_384,
 		});
-		expect((await client.request("session.snapshot", { sessionId: session.id })).contextInfo).not.toHaveProperty(
-			"contextLimit",
-		);
-	});
-
-	it("keeps a session's limit when it is reopened and applies a runtime default to new sessions", async () => {
-		t.faux.setResponses([fauxAssistantMessage("ok")]);
-		const { session, rec } = await newSession();
-		await client.request("session.prompt", { sessionId: session.id, text: "hi" });
-		await rec.waitForType("agent_settled");
-		const result = await client.request("contextLimit.set", {
-			sessionId: session.id,
-			limit: 96_000,
-			asDefault: true,
-		});
-		expect(result.defaultLimit).toBe(96_000);
-		const stored = JSON.parse(readFileSync(join(t.root, "pier", "context-limits.json"), "utf8"));
-		expect(stored).toEqual({ version: 1, defaults: { pi: 96_000 }, sessions: { [`pi:${session.id}`]: 96_000 } });
-		const { runtimes } = await client.request("runtime.list", {});
-		expect(runtimes.find((r) => r.id === "pi")?.contextLimitDefault).toBe(96_000);
-
-		await client.request("session.close", { sessionId: session.id });
-		await client.request("session.open", { workspaceId: workspace.id, sessionId: session.id });
-		expect((await client.request("session.snapshot", { sessionId: session.id })).contextInfo?.contextLimit).toBe(
-			96_000,
-		);
-		expect(piSession(session.id).session.model?.contextWindow).toBe(96_000);
-
 		const { session: fresh } = await newSession();
-		expect((await client.request("session.snapshot", { sessionId: fresh.id })).contextInfo?.contextLimit).toBe(96_000);
-		// A session can still follow the model, and clearing the default leaves existing sessions alone.
-		await client.request("contextLimit.set", { sessionId: fresh.id, limit: null, asDefault: true });
-		const after = (await client.request("runtime.list", {})).runtimes.find((r) => r.id === "pi");
-		expect(after).not.toHaveProperty("contextLimitDefault");
-		expect((await client.request("session.snapshot", { sessionId: session.id })).contextInfo?.contextLimit).toBe(
-			96_000,
-		);
-
-		await client.request("session.delete", { workspaceId: workspace.id, sessionId: session.id, force: true });
-		const pruned = JSON.parse(readFileSync(join(t.root, "pier", "context-limits.json"), "utf8"));
-		expect(pruned.sessions).toEqual({});
+		for (const id of [session.id, second.id, fresh.id]) {
+			expect(piSession(id).session.model?.contextWindow).toBe(1_000_000);
+			expect((await client.request("session.snapshot", { sessionId: id })).contextInfo).not.toHaveProperty(
+				"contextLimit",
+			);
+		}
+		expect(piSession(other.id).session.model?.contextWindow).toBe(otherWindow);
+		const saved = JSON.parse(readFileSync(join(t.root, "agent", "models.json"), "utf8"));
+		expect(saved.providers.faux.modelOverrides["faux-1"]).toEqual({ contextWindow: 1_000_000 });
+		await expect(client.request("contextLimit.set", { sessionId: session.id, limit: 64_000 })).rejects.toMatchObject({
+			code: "UNSUPPORTED",
+		});
 	});
 
-	it("compacts once the context passes the limit, below the model's window", async () => {
+	it("uses the edited provider window for automatic compaction", async () => {
 		// The faux model counts four characters as a token: two turns of about 30k tokens each.
 		const big = (label: string) => `${label} ${"lorem ipsum ".repeat(10_000)}`;
 		const run = async (limit: number | null) => {
 			const { session, rec } = await newSession();
-			if (limit) await client.request("contextLimit.set", { sessionId: session.id, limit });
+			if (limit)
+				await client.request("model.setContextWindow", { provider: "faux", modelId: "faux-1", contextWindow: limit });
 			t.faux.setResponses([
 				fauxAssistantMessage("first"),
 				fauxAssistantMessage("second"),

@@ -86,13 +86,13 @@ export async function startTestHost(
 		],
 		...(options.tokensPerSecond ? { tokensPerSecond: options.tokensPerSecond, tokenSize: { min: 1, max: 1 } } : {}),
 	});
+	const agentDir = join(root, "agent");
 	const modelRuntime = await ModelRuntime.create({
 		credentials: new InMemoryCredentialStore(),
-		modelsPath: null,
+		modelsPath: join(agentDir, "models.json"),
 		refreshOnCreate: false,
 	});
 	modelRuntime.registerNativeProvider(faux.provider);
-	const agentDir = join(root, "agent");
 	if (options.fileSettings) {
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));

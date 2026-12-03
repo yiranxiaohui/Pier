@@ -10,7 +10,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { startLocalGateway } from "../src/gateway/local-gateway.ts";
 import { PierHost } from "../src/host.ts";
 import { PiEnvironment } from "../src/pi/environment.ts";
-import { mergeCustomProvider, modelBaseUrl, stripJsonComments, toCustomProvider } from "../src/pi/models-json.ts";
+import {
+	mergeCustomProvider,
+	modelBaseUrl,
+	stripJsonComments,
+	toCustomProvider,
+	withModelWindow,
+} from "../src/pi/models-json.ts";
 import { detectNewApiModelApi } from "../src/pi/newapi.ts";
 import { Recorder, TOKEN, testPiLoader } from "./helpers.ts";
 
@@ -98,6 +104,22 @@ describe("models.json helpers", () => {
 	it("strips comments and trailing commas outside strings", () => {
 		const text = '{\n  // comment\n  "a": "http://x//y",\n  "b": [1, 2,],\n}';
 		expect(JSON.parse(stripJsonComments(text))).toEqual({ a: "http://x//y", b: [1, 2] });
+	});
+
+	it("keeps a preexisting contextWindow override in sync with both editors", () => {
+		const entry = {
+			api: "openai-completions",
+			baseUrl: "http://localhost/v1",
+			models: [{ id: "flash", contextWindow: 64_000 }],
+			modelOverrides: { flash: { contextWindow: 256_000, maxTokens: 8_000 } },
+		};
+		const edited = withModelWindow(entry, "flash", 1_000_000);
+		const form = toCustomProvider("relay", edited);
+		expect(form?.models[0]?.contextWindow).toBe(1_000_000);
+		if (!form) throw new Error("expected an editable provider");
+		const saved = mergeCustomProvider(edited, { ...form, models: [{ id: "flash", contextWindow: 128_000 }] });
+		expect(saved.modelOverrides).toEqual({ flash: { contextWindow: 128_000, maxTokens: 8_000 } });
+		expect(toCustomProvider("relay", saved)?.models[0]?.contextWindow).toBe(128_000);
 	});
 
 	it("merges form fields while keeping unknown settings", () => {
@@ -402,6 +424,30 @@ describe("provider configuration", () => {
 		expect(after.thinkingLevel).not.toBe("off");
 	});
 
+	it("uses the provider form's context window for edits from a session", async () => {
+		const provider = {
+			id: "relay",
+			api: "openai-completions" as const,
+			baseUrl: models.url,
+			models: [
+				{ id: "flash", contextWindow: 256_000 },
+				{ id: "pro", contextWindow: 128_000 },
+			],
+		};
+		await t.client.request("provider.saveCustom", { provider, apiKey: SECRET, create: true });
+		const workspace = (await t.client.request("workspace.add", { path: t.root })).workspace;
+		const { session } = await t.client.request("session.create", { workspaceId: workspace.id });
+		await t.client.request("model.set", { sessionId: session.id, provider: "relay", modelId: "flash" });
+		await t.client.request("model.setContextWindow", { provider: "relay", modelId: "flash", contextWindow: 1_000_000 });
+		const listed = (await t.client.request("provider.list")).providers.find((p) => p.id === "relay");
+		expect(listed?.custom?.models.map((m) => m.contextWindow)).toEqual([1_000_000, 128_000]);
+		const saved = JSON.parse(readFileSync(t.modelsPath, "utf8")).providers.relay;
+		expect(saved.models[0].contextWindow).toBe(1_000_000);
+		expect(saved.modelOverrides).toBeUndefined();
+		await t.client.request("provider.saveCustom", { provider });
+		const snapshot = await t.client.request("session.snapshot", { sessionId: session.id });
+		expect(snapshot.contextInfo).toMatchObject({ contextWindow: 256_000, compactionThreshold: 256_000 - 16_384 });
+	});
 	it("keeps other models.json content and rolls back invalid edits", async () => {
 		writeFileSync(
 			t.modelsPath,

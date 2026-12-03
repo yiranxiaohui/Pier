@@ -3,6 +3,7 @@ import type {
 	CodexSpeed,
 	EventFrame,
 	ImageInput,
+	ModelInfo,
 	SessionCommandInfo,
 	SessionContextInfo,
 	SessionSummary,
@@ -389,6 +390,12 @@ export class ChatController {
 
 	forkPoints() {
 		return this.client.request("session.forkPoints", { sessionId: this.sessionId });
+	}
+
+	setModelContextWindow(model: ModelInfo, contextWindow: number) {
+		return this.run("设置模型上下文窗口", () =>
+			this.client.request("model.setContextWindow", { provider: model.provider, modelId: model.id, contextWindow }),
+		);
 	}
 
 	/**

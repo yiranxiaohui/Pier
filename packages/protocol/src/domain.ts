@@ -551,6 +551,8 @@ export interface ModelInfo {
 
 /** Context and automatic compaction limits for the active agent runtime. */
 export interface SessionContextInfo {
+	/** The active pi model has an editable provider window (model.setContextWindow, 1.79). */
+	canSetModelWindow?: boolean;
 	/** Model context window, when the runtime knows it. */
 	contextWindow?: number;
 	/**

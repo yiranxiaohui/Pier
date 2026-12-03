@@ -6,6 +6,7 @@ import {
 	type ChatState,
 	cacheableChatState,
 	contextBudget,
+	contextEditor,
 	contextLimitPresets,
 	editReplacements,
 	initialChatState,
@@ -669,6 +670,24 @@ describe("helpers", () => {
 		});
 		expect(contextLimitPresets(64_000, 200_000)).toEqual([64_000, 100_000, 128_000]);
 		expect(contextLimitPresets(100_000)).toEqual([100_000, 128_000, 200_000, 256_000, 400_000, 500_000]);
+	});
+
+	it("offers a larger provider window in the pi model editor", () => {
+		const model = {
+			provider: "relay",
+			id: "flash",
+			name: "Flash",
+			reasoning: true,
+			input: ["text"],
+			contextWindow: 256_000,
+		};
+		const editor = contextEditor(
+			loaded({ model, contextInfo: { canSetModelWindow: true, autoCompaction: "configured", contextWindow: 256_000 } }),
+		);
+		expect(editor?.current).toBe(256_000);
+		expect(editor?.model).toEqual(model);
+		expect(editor?.presets).toContain(1_000_000);
+		expect(contextEditor(loaded({ model }))).toBeUndefined();
 	});
 
 	it("prefers the context size the runtime reports to the usage of the last reply", () => {

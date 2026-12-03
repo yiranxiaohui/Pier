@@ -123,6 +123,31 @@ export function modelBaseUrl(baseUrl: string, providerApi: CustomProviderApi, ap
 	}
 }
 
+/** pi applies modelOverrides after resolving custom, built-in and extension models. */
+function windowOverride(entry: Json, id: string): Json | undefined {
+	const overrides = entry.modelOverrides;
+	if (!isObject(overrides)) return undefined;
+	const override = overrides[id];
+	return isObject(override) ? override : undefined;
+}
+
+/** Edit only the chosen window. Prefer the same custom row the provider form edits. */
+export function withModelWindow(entry: Json, id: string, contextWindow: number): Json {
+	const models = Array.isArray(entry.models) ? entry.models : [];
+	const row = models.find((m) => isObject(m) && m.id === id && (!m.type || m.type === "chat"));
+	const override = windowOverride(entry, id);
+	if (row && override?.contextWindow === undefined) {
+		return { ...entry, models: models.map((m) => (m === row ? { ...m, contextWindow } : m)) };
+	}
+	return {
+		...entry,
+		modelOverrides: {
+			...(isObject(entry.modelOverrides) ? entry.modelOverrides : {}),
+			[id]: { ...override, contextWindow },
+		},
+	};
+}
+
 /**
  * The editable view of a models.json provider, or undefined when it is not a plain custom
  * endpoint (no base URL, an unsupported API, or no models). Models may use another supported
@@ -141,12 +166,13 @@ export function toCustomProvider(
 		if (typeof model.id !== "string" || !model.id) continue;
 		const modelApi = model.api === undefined ? api : asCustomApi(model.api);
 		if (!modelApi) return undefined;
+		const contextWindow = windowOverride(entry, model.id)?.contextWindow ?? model.contextWindow;
 		models.push({
 			id: model.id,
 			...(typeof model.name === "string" && model.name !== model.id ? { name: model.name } : {}),
 			...(typeof model.reasoning === "boolean" ? { reasoning: model.reasoning } : {}),
 			...(Array.isArray(model.input) ? { images: model.input.includes("image") } : {}),
-			...(typeof model.contextWindow === "number" ? { contextWindow: model.contextWindow } : {}),
+			...(typeof contextWindow === "number" ? { contextWindow } : {}),
 			...(typeof model.maxTokens === "number" ? { maxTokens: model.maxTokens } : {}),
 			...(modelApi !== api ? { api: modelApi } : {}),
 		});
@@ -202,6 +228,13 @@ export function mergeCustomProvider(previous: Json | undefined, provider: Custom
 			if (model.reasoning !== undefined) out.reasoning = model.reasoning;
 			else delete out.reasoning;
 			out.input = model.images ? ["text", "image"] : ["text"];
+			const override = windowOverride(next, model.id);
+			if (override?.contextWindow !== undefined && isObject(next.modelOverrides)) {
+				const updated = { ...override };
+				if (model.contextWindow) updated.contextWindow = model.contextWindow;
+				else delete updated.contextWindow;
+				next.modelOverrides = { ...next.modelOverrides, [model.id]: updated };
+			}
 			if (model.contextWindow) out.contextWindow = model.contextWindow;
 			else delete out.contextWindow;
 			if (model.maxTokens) out.maxTokens = model.maxTokens;

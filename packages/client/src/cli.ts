@@ -84,7 +84,7 @@ const HELP_SECTIONS: HelpSection[] = [
 			["/rename <name>", "rename the attached session"],
 			["/fork [n]", "fork before message n (no argument: pick it with ↑/↓)"],
 			["/compact [instructions]", "compact the context"],
-			["/context [tokens|off] [default]", "show or set the context limit (e.g. 200k; default: also for new sessions)"],
+			["/context [tokens|off] [default]", "set a pi model window or a session context limit (e.g. 200k)"],
 		],
 	},
 	{
@@ -1281,11 +1281,7 @@ class Cli {
 		this.modelChanged(model);
 	}
 
-	/**
-	 * `/models <agent>`: the models of any agent, `●` marking its default for new sessions in this
-	 * workspace. Not numbered and not remembered, since `/model <n>` switches the attached session.
-	 */
-	/** `/context [tokens|off] [default]`: show or set the attached session's context limit (1.64). */
+	/** `/context [tokens|off] [default]`: edit the pi model window (1.79) or the session limit (1.64). */
 	private async contextLimitCommand(arg: string): Promise<void> {
 		const sessionId = this.requireSession();
 		const words = arg.split(/\s+/).filter(Boolean);
@@ -1293,8 +1289,23 @@ class Cli {
 		if (asDefault) words.pop();
 		const value = words.join(" ");
 		const tokens = (n: number) => `${n.toLocaleString("en-US")} tokens`;
+		const snapshot = await this.client.request("session.snapshot", { sessionId });
+		if (snapshot.contextInfo?.canSetModelWindow && snapshot.model) {
+			const { provider, id: modelId, contextWindow } = snapshot.model;
+			if (!value) {
+				this.say(
+					`Model window for ${provider}/${modelId}: ${contextWindow ? tokens(contextWindow) : "unknown"}. Set it with /context <tokens>.`,
+				);
+				return;
+			}
+			const size = parseContextLimit(value);
+			if (size === undefined || asDefault)
+				throw new Error("Usage: /context <tokens> sets the window for this pi model in all sessions.");
+			const result = await this.client.request("model.setContextWindow", { provider, modelId, contextWindow: size });
+			this.say(`Model window for ${provider}/${modelId}: ${tokens(result.model.contextWindow ?? size)}`);
+			return;
+		}
 		if (!value) {
-			const snapshot = await this.client.request("session.snapshot", { sessionId });
 			const info = snapshot.contextInfo;
 			const window = info?.contextWindow ?? snapshot.model?.contextWindow;
 			const limit = info?.contextLimit;
@@ -1331,6 +1342,10 @@ class Cli {
 		]);
 	}
 
+	/**
+	 * `/models <agent>`: the models of any agent, `●` marking its default for new sessions in this
+	 * workspace. Not numbered and not remembered, since `/model <n>` switches the attached session.
+	 */
 	private async listAgentModels(ref: string): Promise<void> {
 		const runtime = requireAvailable(resolveRuntime(await this.fetchRuntimes(), ref));
 		const { models, current } = await this.client.request("model.list", {

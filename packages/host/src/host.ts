@@ -133,6 +133,7 @@ const PI_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
 	"provider.saveCustom",
 	"provider.removeCustom",
 	"provider.probeModels",
+	"model.setContextWindow",
 	"model.setDefault",
 	"extension.list",
 	"extension.install",
@@ -307,6 +308,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"host.deletePath",
 	"host.transferPath",
 	"workspace.uploadFinish",
+	"model.setContextWindow",
 	"model.setDefault",
 	"provider.login",
 	"provider.logout",
@@ -504,6 +506,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			};
 		case "workspace.uploadFinish":
 			return { uploadId: params.uploadId };
+		case "model.setContextWindow":
+			return { provider: params.provider, modelId: params.modelId, contextWindow: params.contextWindow };
 		case "model.setDefault":
 			return { provider: params.provider, modelId: params.modelId };
 		case "provider.login":
@@ -1937,6 +1941,9 @@ export class PierHost implements RequestHandler {
 			}),
 			"contextLimit.set": (_ctx, params) =>
 				this.pool.setContextLimit(params.sessionId, params.limit ?? undefined, params.asDefault ?? false),
+			"model.setContextWindow": async (_ctx, params) => ({
+				model: await this.providers.setContextWindow(params.provider, params.modelId, params.contextWindow),
+			}),
 			"model.setDefault": async (_ctx, params) => ({
 				defaultModel: await this.providers.setDefault(params.provider, params.modelId),
 			}),

@@ -375,6 +375,20 @@ export function contextLimitPresets(min: number, window?: number): number[] {
 	return CONTEXT_LIMIT_PRESETS.filter((limit) => limit >= min && (!window || limit < window));
 }
 
+/** Settings offered by the context editor for this session and host version. */
+export function contextEditor(state: ChatState) {
+	const model = state.contextInfo?.canSetModelWindow ? state.model : undefined;
+	const support = state.capabilities?.contextLimit;
+	if (!model && !support) return undefined;
+	const window = state.contextInfo?.contextWindow ?? state.model?.contextWindow;
+	const min = model ? 1 : (support?.min ?? 1);
+	const current = model ? window : state.contextInfo?.contextLimit;
+	const presets = model ? [...CONTEXT_LIMIT_PRESETS, 1_000_000] : contextLimitPresets(min, window);
+	if (current !== undefined && !presets.includes(current)) presets.push(current);
+	presets.sort((a, b) => a - b);
+	return { model, support, window, min, current, presets, title: model ? "模型上下文窗口" : "上下文上限" };
+}
+
 /** Tools that delegate work to subagents: Claude Code `Agent` / `Task`, Codex `spawn_agent`, pi-subagents. */
 export function isSubagentTool(name: string): boolean {
 	return name === "Agent" || name === "Task" || name === "spawn_agent" || name === "subagent";
