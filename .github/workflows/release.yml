@@ -24,16 +24,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Check tag, version, and branch
         id: version
@@ -55,9 +47,6 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run test
@@ -71,8 +60,8 @@ jobs:
       matrix:
         include:
           # 22.04 keeps the glibc / WebKitGTK baseline low for the Linux packages.
-          - { platform: linux-x64, runner: ubuntu-22.04, bundles: "deb,appimage" }
-          - { platform: linux-arm64, runner: ubuntu-22.04-arm, bundles: "deb,appimage" }
+          - { platform: linux-x64, arch: x64, runner: ubuntu-22.04, bundles: "deb,appimage" }
+          - { platform: linux-arm64, arch: arm64, runner: ubuntu-22.04-arm, bundles: "deb,appimage" }
           # `app` produces the signed updater archive (.app.tar.gz) next to the dmg.
           - { platform: darwin-arm64, runner: macos-latest, bundles: "app,dmg" }
           - { platform: darwin-x64, runner: macos-15-intel, bundles: "app,dmg" }
@@ -85,27 +74,24 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          # Keep release and CI debug artifacts separate, including Ubuntu baselines.
+          key: release-${{ matrix.runner }}-${{ matrix.platform }}
+          # A dry run on main seeds dependencies that every future tag can restore.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Linux system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf dbus-x11 xvfb x11-utils
 
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Preserve the ARM64 Bun sidecar during AppImage bundling
         if: matrix.platform == 'linux-arm64'
@@ -239,57 +225,40 @@ jobs:
           # Every platform must ship a signed update bundle.
           ls dist/*.sig >/dev/null 2>&1 || { echo "::error::No updater signatures produced"; exit 1; }
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: pier-desktop-${{ github.ref_name }}-${{ matrix.platform }}
-          path: dist/*
-          if-no-files-found: error
-
-  host:
-    name: headless host linux-${{ matrix.arch }}
-    needs: [verify, desktop]
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x64, runner: ubuntu-22.04 }
-          - { arch: arm64, runner: ubuntu-22.04-arm }
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@v5
-        with:
-          name: pier-desktop-${{ github.ref_name }}-linux-${{ matrix.arch }}
-          path: desktop
+      # Build each single-file host as soon as its own AppImage is ready. Reuse this
+      # runner's dependencies instead of waiting for the entire desktop matrix.
       - name: Build unified Pier
-        run: node packages/host/scripts/build-host-release.mjs --arch ${{ matrix.arch }} --desktop desktop/pier-${{ github.ref_name }}-linux-${{ matrix.arch }}.AppImage
+        if: runner.os == 'Linux'
+        run: node packages/host/scripts/build-host-release.mjs --arch ${{ matrix.arch }} --desktop "dist/${NAME}.AppImage" --outdir host-dist
       - name: Smoke test without a desktop
+        if: runner.os == 'Linux'
         run: |
           bash -n scripts/install.sh scripts/install-host.sh scripts/host-manager.sh
           mkdir single-file
-          cp dist/pier-v*-linux-${{ matrix.arch }} single-file/pier
+          cp host-dist/pier-v*-linux-${{ matrix.arch }} single-file/pier
           env -u DISPLAY -u WAYLAND_DISPLAY -u PI_PACKAGE_DIR node packages/host/scripts/smoke-sidecar.mjs single-file/pier "${{ needs.verify.outputs.version }}" --standalone
           env -u DISPLAY -u WAYLAND_DISPLAY -u PI_PACKAGE_DIR node packages/host/scripts/smoke-mcp.mjs single-file/pier
           single-file/pier cli --help
           node packages/host/scripts/smoke-standalone.mjs single-file/pier "${{ needs.verify.outputs.version }}"
       - name: Smoke test the same file with a graphical display
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dbus-x11 xvfb x11-utils libwebkit2gtk-4.1-0 libayatana-appindicator3-1
-          dbus-run-session -- xvfb-run -a node packages/host/scripts/smoke-desktop.mjs single-file/pier "${{ needs.verify.outputs.version }}"
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a node packages/host/scripts/smoke-desktop.mjs single-file/pier "${{ needs.verify.outputs.version }}"
+
       - uses: actions/upload-artifact@v5
         with:
-          name: pier-single-file-${{ github.ref_name }}-linux-${{ matrix.arch }}
-          path: dist/pier-*
+          name: pier-desktop-${{ github.ref_name }}-${{ matrix.platform }}
+          path: dist/*
           if-no-files-found: error
+          # Installers and update archives are already compressed.
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Linux'
+        with:
+          name: pier-single-file-${{ github.ref_name }}-linux-${{ matrix.arch }}
+          path: host-dist/pier-*
+          if-no-files-found: error
+          compression-level: 0
 
   android:
     name: mobile android
@@ -303,12 +272,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -316,13 +279,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Check Expo SDK dependency versions
         working-directory: apps/mobile
@@ -355,7 +313,7 @@ jobs:
           ORG_GRADLE_PROJECT_pierUploadKeyAlias: pier
           ORG_GRADLE_PROJECT_pierUploadKeyPassword: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
         # Real devices (64- and 32-bit ARM) and x86_64 emulators; 32-bit x86 is left out.
-        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64
+        run: ./gradlew assembleRelease --no-daemon --build-cache --parallel -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64
 
       - name: Verify signature
         run: |
@@ -376,6 +334,7 @@ jobs:
           name: pier-mobile-${{ github.ref_name }}-android
           path: dist/${{ env.NAME }}.apk
           if-no-files-found: error
+          compression-level: 0
 
       - name: Remove keystore
         if: always()
@@ -440,7 +399,7 @@ jobs:
 
   publish:
     name: publish GitHub release
-    needs: [verify, desktop, host, android, updater-manifest]
+    needs: [verify, desktop, android, updater-manifest]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

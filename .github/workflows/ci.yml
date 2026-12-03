@@ -24,19 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Lint
         if: matrix.os == 'ubuntu-latest'
@@ -73,19 +62,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Build sidecar
         run: bun run build:sidecar --target ${{ matrix.target }}
@@ -110,12 +88,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -133,13 +105,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
 
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       # tauri-build requires the externalBin and resources to exist.
       - name: Prepare sidecar
@@ -196,19 +163,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Dependencies are installed with Bun (setup-bun), so there is no npm cache to restore.
-          package-manager-cache: false
-
-      # Bun installs the workspace from bun.lock; packageManager in package.json pins its version.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Check Expo SDK dependency versions
         working-directory: apps/mobile
@@ -233,15 +189,18 @@ jobs:
           bunx expo prebuild --platform android --no-install
           grep -q "pier: release signing" android/app/build.gradle
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         if: matrix.platform == 'android'
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        if: matrix.platform == 'android'
 
       - name: Compile and lint Android update notifications
         if: matrix.platform == 'android'
         working-directory: apps/mobile/android
         # K2 lint crashes while analyzing react-native-worklets' Kotlin Gradle script with AGP 8.12.
         # Also compile the third-party speech recognition module against this Expo SDK.
-        run: ./gradlew :pier-update-notification:compileDebugKotlin :pier-update-notification:lintDebug :expo-speech-recognition:compileDebugKotlin -PreactNativeArchitectures=arm64-v8a -Pandroid.lint.useK2Uast=false
+        run: ./gradlew :pier-update-notification:compileDebugKotlin :pier-update-notification:lintDebug :expo-speech-recognition:compileDebugKotlin --build-cache --parallel -PreactNativeArchitectures=arm64-v8a -Pandroid.lint.useK2Uast=false

@@ -1,0 +1,48 @@
+name: Set up workspace
+description: Install the pinned Node/Bun toolchain and restore platform-specific workspace dependencies.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v5
+      with:
+        node-version: 24
+        package-manager-cache: false
+
+    - uses: oven-sh/setup-bun@v2
+      id: bun
+      with:
+        bun-version-file: package.json
+
+    - id: image
+      shell: bash
+      run: echo "name=${ImageOS:-$RUNNER_OS}" >> "$GITHUB_OUTPUT"
+
+    # Restoring installed files also avoids Windows' expensive package extraction.
+    # Native modules must stay isolated by OS, architecture, Node and Bun version.
+    - uses: actions/cache/restore@v4
+      id: dependencies
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+        key: workspace-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.name }}-node24-bun${{ steps.bun.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          workspace-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.name }}-node24-bun${{ steps.bun.outputs.bun-version }}-
+
+    # Always reconcile the cache with the lockfile, including after a partial hit.
+    - name: Install dependencies
+      shell: bash
+      run: bun install --frozen-lockfile
+
+    # Save before Gradle writes native build outputs into node_modules. Default-branch
+    # caches can be restored by release tags; tag-scoped caches cannot cross releases.
+    - uses: actions/cache/save@v4
+      if: steps.dependencies.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+        key: ${{ steps.dependencies.outputs.cache-primary-key }}

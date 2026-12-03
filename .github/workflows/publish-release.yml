@@ -57,8 +57,13 @@ jobs:
           required = {
               'verify tag · lint · typecheck · test', 'mobile android', 'updater manifest',
               'desktop linux-x64', 'desktop windows-x64', 'desktop darwin-arm64', 'desktop darwin-x64',
-              'desktop linux-arm64', 'headless host linux-x64', 'headless host linux-arm64',
+              'desktop linux-arm64',
           }
+          # New builds verify single-file hosts inside the corresponding Linux desktop
+          # jobs. Older runs have separate host jobs, which must also have succeeded.
+          legacy_hosts = {'headless host linux-x64', 'headless host linux-arm64'}
+          if legacy_hosts & {job['name'] for job in jobs}:
+              required |= legacy_hosts
           successful = {job['name'] for job in jobs if job['status'] == 'completed' and job['conclusion'] == 'success'}
           assert required <= successful, f'Builds not successful: {required - successful}'
           print(f'Verified successful builds for {os.environ["RELEASE_TAG"]} at {run["head_sha"]}')

@@ -39,8 +39,19 @@ mkdirSync(workspace, { recursive: true });
 const fail = (message) => {
 	throw new Error(message);
 };
-const withTimeout = (promise, ms, what) =>
-	Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} timed out`)), ms))]);
+const withTimeout = async (promise, ms, what) => {
+	let timer;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+};
 
 const child = spawn(exe, ["--watch-stdin", "--pier-dir", pierDir], {
 	stdio: ["pipe", "pipe", "pipe"],

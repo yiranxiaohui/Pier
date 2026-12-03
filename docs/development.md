@@ -115,6 +115,10 @@ packages/host/bin/pier-host --help
 
 打 tag 之前可以先在 `main` 上手动触发一次试运行：`gh workflow run release.yml --ref main`。它会构建并冒烟测试全部产物（上传为 workflow artifacts），但跳过 tag 校验和发布。
 
+CI 与 Release 共用 `.github/actions/setup-workspace`，按操作系统、架构、Node/Bun 版本和 `bun.lock` 缓存已安装依赖，恢复后仍执行冻结锁文件安装。缓存紧接安装保存，避免把 Android 编译中间文件带入依赖缓存。桌面 Release 另外缓存 Rust 依赖编译结果；Android 使用 Gradle 的依赖缓存与 `--build-cache`，并行执行可独立构建的模块。Linux 单文件包直接在对应的桌面 runner 上构建和验证，无需等待 macOS / Windows 打包完成。
+
+GitHub 的 tag 缓存不能跨 tag 复用，因此首次启用缓存，或升级 Rust / Android 原生依赖后，在 `main` 上运行上述 Release 试运行来预热；后续 tag 可读取 `main` 的缓存。首次构建仍需完整编译，runner 排队时间也不会被缓存消除。比较耗时时应分别查看排队、缓存恢复和实际构建步骤。
+
 **pi 版本**：Pier 不再编译、固定或随版本发布 pi。和 Claude Code、Codex 一样，pi 是用户自己的安装（pi 官方安装程序、npm、bun 等），用户用 `pi update` 自己更新；Host 在运行时从这份安装加载 pi 的 SDK（`packages/host/src/pi/sdk.ts`）。因此：
 
 - Host 代码不能以值的形式静态导入 `@earendil-works/*` 包，否则打包时会把一份 pi 编译进 sidecar；只能 `import type`，运行时通过 `PiEnvironment.sdk()` / `ready()` 取得已加载的模块。`bun build --compile` 需要 `--compile-autoload-package-json`，编译后的 Host 才能从磁盘解析 pi 的依赖。
