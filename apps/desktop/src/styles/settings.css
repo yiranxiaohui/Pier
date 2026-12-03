@@ -638,6 +638,13 @@ code.setting-value {
 	background: none;
 }
 
+/* A short number in a setting row (the progress update interval). */
+.setting-number {
+	width: 76px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
 .select.setting-select {
 	width: 320px;
 	max-width: 100%;

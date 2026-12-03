@@ -6,6 +6,7 @@ import {
 	type AgentRuntimeInfo,
 	DEFAULT_AGENT_RUNTIME,
 	PierProtocolError,
+	type ProgressSettings,
 	type SessionCleanupResult,
 	type SessionCleanupScope,
 	type SessionContextInfo,
@@ -15,6 +16,7 @@ import {
 import type { ConfigStore } from "./config.ts";
 import type { ContextLimitStore } from "./context-limits.ts";
 import type { ManagedSession, ManagedSessionOptions } from "./managed-session.ts";
+import type { ProgressStore } from "./progress-store.ts";
 import type { AgentRuntime, StoredSession } from "./runtimes/types.ts";
 import type { SessionArchiveStore } from "./session-archive.ts";
 import { SessionLock } from "./session-lock.ts";
@@ -42,6 +44,8 @@ export interface SessionPoolOptions {
 	archive: SessionArchiveStore;
 	/** Context limits of sessions and the defaults of each runtime (1.64). */
 	contextLimits?: ContextLimitStore;
+	/** Progress updates of sessions (1.78). */
+	progress?: ProgressStore;
 	uiTimeoutMs?: number;
 	idleTimeoutMs?: number;
 	eventLogCapacity?: number;
@@ -191,6 +195,8 @@ export class SessionPool {
 			isArchived: (sessionId) => this.options.archive.has(sessionId),
 			trashFile: (file) => moveToTrash(file, this.options.trashDir),
 			promptSuggestions: () => this.options.config.promptSuggestions,
+			progressSettings: () => this.options.config.progressUpdates,
+			...(this.options.progress ? { progressStore: this.options.progress } : {}),
 		};
 	}
 
@@ -198,6 +204,13 @@ export class SessionPool {
 	setPromptSuggestions(enabled: boolean): void {
 		this.options.config.setPromptSuggestions(enabled);
 		for (const session of this.sessions.values()) session.promptSuggestionsChanged(enabled);
+	}
+
+	/** Change how sessions write progress updates (`progress.set`, 1.78); open sessions follow at once. */
+	setProgressUpdates(patch: Partial<ProgressSettings>): ProgressSettings {
+		const settings = this.options.config.setProgressUpdates(patch);
+		for (const session of this.sessions.values()) session.progressSettingsChanged(settings);
+		return settings;
 	}
 
 	private add(session: ManagedSession): ManagedSession {
@@ -376,6 +389,7 @@ export class SessionPool {
 		const forget = () => {
 			this.options.archive.set([sessionId], false);
 			this.options.contextLimits?.set(runtimeId, sessionId, undefined);
+			this.options.progress?.delete(sessionId);
 		};
 		if (key) this.deleting.add(key);
 		this.storedLists.delete(workspace.id);

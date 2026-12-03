@@ -414,6 +414,11 @@ export class ChatController {
 		});
 	}
 
+	/** The session's progress updates, oldest first (1.78). */
+	progressUpdates() {
+		return this.client.request("progress.list", { sessionId: this.sessionId });
+	}
+
 	/** A subagent's conversation from message `from` on (1.54). */
 	subagentTranscript(subagentId: string, from = 0) {
 		return this.client.request("session.subagentTranscript", { sessionId: this.sessionId, subagentId, from });

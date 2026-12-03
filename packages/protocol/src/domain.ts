@@ -445,6 +445,8 @@ export interface AgentRuntimeCapabilities {
 	images: boolean;
 	/** pi extensions, packages and `settings.json` apply to this runtime. */
 	piExtensions: boolean;
+	/** Progress updates (`session.progress`, 1.78). Absent from older hosts and Hermes: unsupported. */
+	progress?: boolean;
 }
 
 /**
@@ -716,6 +718,8 @@ export interface SessionSnapshot {
 	speed?: CodexSpeed;
 	/** The predicted next prompt (1.76, see `session.suggestion`). Absent when there is none. */
 	suggestion?: string;
+	/** The session's progress updates (1.78, see `session.progress`). Absent while there are none. */
+	progress?: SessionProgressState;
 	statuses: Record<string, string>;
 	widgets: Record<string, { lines: string[]; placement?: string }>;
 	title?: string;
@@ -725,6 +729,45 @@ export interface SessionSnapshot {
 	/** Subagents the session's agent started (1.54), oldest first. Absent when there are none. */
 	subagents?: SubagentInfo[];
 }
+
+/**
+ * One progress update of a session (1.78): what the agent did over a stretch of its work, written
+ * by a model from the conversation every few agent steps (`progress.set`).
+ */
+export interface ProgressEntry {
+	id: string;
+	/** When it was written (ISO). */
+	createdAt: string;
+	/** One line: where the work stands. */
+	title: string;
+	/** Markdown: what was done and found, the current state, what comes next. */
+	body: string;
+	/** Agent steps (model replies) since the previous update. */
+	steps: number;
+}
+
+/** The progress updates of a session (1.78): how many there are and whether one is being written. */
+export interface SessionProgressState {
+	/** Progress updates written so far (`progress.list` returns them). */
+	count: number;
+	/** A progress update is being written. */
+	writing?: boolean;
+	/** Why the last progress update could not be written; cleared by the next attempt. */
+	error?: string;
+}
+
+/** How the sessions of a computer write progress updates (1.78, `progress.get` / `progress.set`). */
+export interface ProgressSettings {
+	/** Off by default: each progress update is one more model request. */
+	enabled: boolean;
+	/** Agent steps (model replies) between two progress updates. */
+	everySteps: number;
+}
+
+/** Fewest and most agent steps between two progress updates (1.78), and the default. */
+export const PROGRESS_STEPS_MIN = 3;
+export const PROGRESS_STEPS_MAX = 100;
+export const PROGRESS_STEPS_DEFAULT = 10;
 
 /** State of a subagent (1.54). `stopped`: interrupted, or ended without reporting a result. */
 export type SubagentStatus = "running" | "completed" | "failed" | "stopped";

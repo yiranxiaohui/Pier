@@ -61,6 +61,7 @@ import type {
 	PeerInfo,
 	PiSettingsChangeResult,
 	PiSettingsResult,
+	ProgressSettings,
 	ProviderInfo,
 	ProviderListResult,
 	RemoteAccessStatus,
@@ -539,7 +540,8 @@ export interface AppState {
 	filesPanelWidth: number;
 	/**
 	 * The views open as tabs in the right-hand panel, in tab order: workspace files, Git source
-	 * control, a subagent. They are opened on demand from the panel's launcher (`+`).
+	 * control, a subagent, the progress updates. They are opened on demand from the panel's
+	 * launcher (`+`).
 	 */
 	rightPanelTabs: RightPanelTab[];
 	/**
@@ -626,11 +628,11 @@ const SELECTION_KEY = "pier.selection";
 export const NEW_CHAT_DRAFT = "#new-chat";
 const FILES_PANEL_KEY = "pier.filesPanel";
 /** The views of the right-hand panel that open as tabs. */
-export type RightPanelTab = "files" | "git" | "browser" | "terminal" | "subagent";
+export type RightPanelTab = "files" | "git" | "browser" | "terminal" | "subagent" | "progress";
 /** What the right-hand panel shows: a view's tab, or the launcher listing what can be opened. */
 export type RightPanelView = RightPanelTab | "launcher";
 /** The tabs remembered across restarts (not the terminals, whose shells end, or a subagent's conversation). */
-const SAVED_PANEL_TABS: readonly RightPanelTab[] = ["files", "git", "browser"];
+const SAVED_PANEL_TABS: readonly RightPanelTab[] = ["files", "git", "browser", "progress"];
 
 /**
  * The tabs of the right-hand panel from `localStorage[FILES_PANEL_KEY]`. Before tabs were
@@ -2305,6 +2307,37 @@ export class PierStore {
 		return (await client.request("suggestions.set", { enabled })).enabled;
 	}
 
+	/**
+	 * How the computer of `workspaceId` writes progress updates (protocol 1.78); without it, the
+	 * computer the settings manage.
+	 */
+	async getProgressSettings(workspaceId?: string): Promise<ProgressSettings> {
+		return this.progressClient(workspaceId).request("progress.get", {});
+	}
+
+	async setProgressSettings(
+		patch: { enabled?: boolean; everySteps?: number },
+		workspaceId?: string,
+	): Promise<ProgressSettings> {
+		return this.progressClient(workspaceId).request("progress.set", patch);
+	}
+
+	private progressClient(workspaceId: string | undefined): PierClient {
+		if (!workspaceId) {
+			const client = this.settingsClient;
+			if (!client) throw this.settingsOffline();
+			return client;
+		}
+		const node = this.nodeOf(workspaceId);
+		const client = this.openClient(node);
+		if (!client) {
+			throw new Error(
+				node === LOCAL_NODE ? "尚未连接到本机的 Pier Host" : `尚未连接到 ${this.nodeName(node)} 上的 Pier Host`,
+			);
+		}
+		return client;
+	}
+
 	/** `source` needs protocol 1.50; older Hosts always download from the official route. */
 	async installAgent(
 		runtime: AgentInstallRuntime,
@@ -2568,9 +2601,9 @@ export class PierStore {
 	}
 
 	/**
-	 * Show the right-hand panel on `tab` (files, source control, the browser, the terminals or a
-	 * subagent) rather than a file tab, opening the view's tab (after the others) when it is not
-	 * open yet.
+	 * Show the right-hand panel on `tab` (files, source control, the browser, the terminals, a
+	 * subagent or the progress updates) rather than a file tab, opening the view's tab (after the
+	 * others) when it is not open yet.
 	 */
 	showRightPanel(tab: RightPanelTab): void {
 		if (tab === "subagent" && !this.state.subagentView) return;
@@ -2582,6 +2615,10 @@ export class PierStore {
 				rightPanelTab: tab,
 				filesPanel: true,
 				filePreviewShown: false,
+				// Progress updates need more room than the file tree, as a subagent's conversation does.
+				...(tab === "progress"
+					? { filesPanelWidth: clampPanelWidth(Math.max(this.state.filesPanelWidth, SUBAGENT_PANEL_MIN_WIDTH)) }
+					: {}),
 			});
 		}
 	}

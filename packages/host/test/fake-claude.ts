@@ -61,6 +61,10 @@ export class FakeClaude {
 	responder: FakeResponder = async function* () {
 		yield { type: "assistant", message: { id: "msg_default", content: [{ type: "text", text: "ok" }] } };
 	};
+	/** One-off requests (`query()` with a single prompt): what each was asked, and with which options. */
+	readonly oneShots: Array<{ prompt: string; options: Json }> = [];
+	/** Answers one-off requests; a thrown error ends the request with an error result. */
+	oneShotResponder: (prompt: string, options: Json) => string | Promise<string> = () => "ok";
 
 	constructor(private readonly configDir: string) {}
 
@@ -76,7 +80,10 @@ export class FakeClaude {
 	}
 
 	readonly sdk: ClaudeSdk = {
-		query: ((params: { prompt: AsyncIterable<Json>; options: Json }) => this.query(params)) as never,
+		query: ((params: { prompt: AsyncIterable<Json> | string; options: Json }) =>
+			typeof params.prompt === "string"
+				? this.oneShot(params.prompt, params.options)
+				: this.query({ prompt: params.prompt, options: params.options })) as never,
 		listSessions: (async (options: { dir?: string }) =>
 			[...this.sessions.values()]
 				.filter((s) => s.cwd === options.dir && s.entries.length > 0)
@@ -122,6 +129,20 @@ export class FakeClaude {
 			return { sessionId: fork.id };
 		}) as never,
 	};
+
+	/** A process that answers one prompt and exits, as Claude Code does in single-prompt mode. */
+	private oneShot(prompt: string, options: Json): AsyncGenerator<Json> {
+		this.oneShots.push({ prompt, options });
+		const respond = this.oneShotResponder;
+		return (async function* () {
+			try {
+				yield { type: "result", subtype: "success", is_error: false, result: await respond(prompt, options) };
+			} catch (error) {
+				const result = error instanceof Error ? error.message : String(error);
+				yield { type: "result", subtype: "success", is_error: true, result };
+			}
+		})();
+	}
 
 	private query(params: { prompt: AsyncIterable<Json>; options: Json }) {
 		const options = params.options;

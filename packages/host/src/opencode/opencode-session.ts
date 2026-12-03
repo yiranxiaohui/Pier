@@ -29,6 +29,7 @@ import {
 	textOf,
 } from "../managed-session.ts";
 import { firstPromptOf, LiveTranscript, type TranscriptMessage } from "../runtimes/live-transcript.ts";
+import type { ProgressRequest } from "../runtimes/progress.ts";
 import { type ExcerptMessage, excerptPrompt } from "../runtimes/prompt-suggestion.ts";
 import type { OpenCodeRuntime } from "./opencode-runtime.ts";
 import { contextTokensOf, errorText, OpenCodeTranscript } from "./transcript.ts";
@@ -46,6 +47,7 @@ export const OPENCODE_CAPABILITIES: AgentRuntimeCapabilities = {
 	piExtensions: false,
 	// OpenCode has no per-session setting for this: Pier compacts after a turn that went past it.
 	contextLimit: { min: MIN_CONTEXT_LIMIT, enforcement: "turn" },
+	progress: true,
 };
 const strict = { throwOnError: true } as const;
 const nativeAllowed = ["read", "grep", "glob", "list", "todowrite", "question"];
@@ -53,6 +55,10 @@ const nativeAllowed = ["read", "grep", "glob", "list", "todowrite", "question"];
 const PREDICTION_TITLE = "Pier prompt suggestion";
 /** Longest a prompt prediction may take before it is given up. */
 const PREDICTION_TIMEOUT_MS = 60_000;
+/** Title of the throwaway sessions that write progress updates (1.78). */
+const PROGRESS_TITLE = "Pier progress update";
+/** Longest a progress update may take before it is given up. */
+const PROGRESS_TIMEOUT_MS = 2 * 60_000;
 
 /** A `provider/model` reference from OpenCode's config (`small_model`). */
 function modelRef(value: string | undefined): { providerID: string; modelID: string } | undefined {
@@ -188,17 +194,49 @@ export class OpenCodeSession extends ManagedSession {
 	}
 
 	/**
-	 * Predict the user's next prompt (1.76). OpenCode records every request in a session, so this
-	 * asks a throwaway session outside the workspace (Pier lists only the workspace's sessions) with
-	 * every tool denied, from the end of the conversation, using OpenCode's `small_model` (or the
-	 * session's model), and deletes it afterwards.
+	 * Predict the user's next prompt (1.76) from the end of the conversation, in a throwaway session
+	 * (`askApart`).
 	 */
 	private async predictNextPrompt(signal: AbortSignal): Promise<string | undefined> {
 		const prompt = excerptPrompt(this.excerpt());
 		if (!prompt) return undefined;
+		try {
+			return await this.askApart(PREDICTION_TITLE, prompt, signal, PREDICTION_TIMEOUT_MS);
+		} catch {
+			// A failed prediction only means no suggestion this time.
+			return undefined;
+		}
+	}
+
+	/** Write a progress update (1.78) in a throwaway session (`askApart`). */
+	protected override async summarizeProgress(request: ProgressRequest, signal: AbortSignal): Promise<string> {
+		const reply = await this.askApart(
+			PROGRESS_TITLE,
+			`${request.system}
+
+${request.prompt}`,
+			signal,
+			PROGRESS_TIMEOUT_MS,
+		);
+		if (reply === undefined) throw new Error("OpenCode has no model to write progress updates with");
+		return reply;
+	}
+
+	/**
+	 * Ask OpenCode once, apart from the session. OpenCode records every request in a session, so
+	 * this asks a throwaway session outside the workspace (Pier lists only the workspace's sessions)
+	 * with every tool denied, using OpenCode's `small_model` (or the session's model), and deletes it
+	 * afterwards. Resolves to the reply, or undefined when there is no model; rejects when it fails.
+	 */
+	private async askApart(
+		title: string,
+		text: string,
+		signal: AbortSignal,
+		timeoutMs: number,
+	): Promise<string | undefined> {
 		const endTurn = this.runtime.beginTurn();
 		const directory = tmpdir();
-		const options = { ...strict, signal: AbortSignal.any([signal, AbortSignal.timeout(PREDICTION_TIMEOUT_MS)]) };
+		const options = { ...strict, signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) };
 		let client: OpencodeClient | undefined;
 		let scratch: string | undefined;
 		try {
@@ -209,19 +247,16 @@ export class OpenCodeSession extends ManagedSession {
 				(this.model ? { providerID: this.model.provider, modelID: this.model.id } : this.lastModel);
 			if (!model) return undefined;
 			const { data: session } = await client.session.create(
-				{ directory, title: PREDICTION_TITLE, permission: [{ permission: "*", pattern: "*", action: "deny" }] },
+				{ directory, title, permission: [{ permission: "*", pattern: "*", action: "deny" }] },
 				options,
 			);
 			scratch = session.id;
 			const { data: reply } = await client.session.prompt(
-				{ directory, sessionID: scratch, model, tools: { "*": false }, parts: [{ type: "text", text: prompt }] },
+				{ directory, sessionID: scratch, model, tools: { "*": false }, parts: [{ type: "text", text }] },
 				options,
 			);
-			if (reply.info.error) return undefined;
+			if (reply.info.error) throw new Error(errorText(reply.info.error) ?? "OpenCode could not answer");
 			return reply.parts.map((part) => (part.type === "text" && !part.synthetic ? part.text : "")).join("");
-		} catch {
-			// A failed prediction only means no suggestion this time.
-			return undefined;
 		} finally {
 			endTurn();
 			if (client && scratch) {

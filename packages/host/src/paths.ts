@@ -34,6 +34,11 @@ export function contextLimitsPath(pierDir: string): string {
 	return join(pierDir, "context-limits.json");
 }
 
+/** Progress updates of sessions, one file per session (1.78). */
+export function progressDir(pierDir: string): string {
+	return join(pierDir, "progress");
+}
+
 /** Host static key for the remote secure channel. */
 export function identityPath(pierDir: string): string {
 	return join(pierDir, "identity.json");

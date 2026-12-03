@@ -68,6 +68,10 @@ import {
 	type PeerInfo,
 	type PiSettingsChangeResult,
 	type PiSettingsResult,
+	PROGRESS_STEPS_MAX,
+	PROGRESS_STEPS_MIN,
+	type ProgressEntry,
+	type ProgressSettings,
 	type ProviderInfo,
 	type ProviderListResult,
 	type QueueState,
@@ -75,6 +79,7 @@ import {
 	type SessionCleanupResult,
 	type SessionCommandInfo,
 	type SessionContextInfo,
+	type SessionProgressState,
 	type SessionSnapshot,
 	type SessionSummary,
 	StreamingBehaviorSchema,
@@ -546,6 +551,19 @@ export const MethodParamsSchemas = {
 	 * Code session restarts its process, a busy one after its run.
 	 */
 	"suggestions.set": z.object({ enabled: z.boolean() }),
+	/**
+	 * Whether sessions on this computer write a progress update every few agent steps (1.78,
+	 * `session.progress`), and how many steps apart. Off by default: each update is one more model
+	 * request.
+	 */
+	"progress.get": z.object({}).optional(),
+	/** Changes the progress update settings of every session on this computer (1.78); open sessions follow at once. */
+	"progress.set": z.object({
+		enabled: z.boolean().optional(),
+		everySteps: z.number().int().min(PROGRESS_STEPS_MIN).max(PROGRESS_STEPS_MAX).optional(),
+	}),
+	/** A session's progress updates, oldest first (1.78); also for a session that is not open. */
+	"progress.list": z.object({ sessionId: Id }),
 
 	"session.list": z.object({ workspaceId: Id }),
 	/** `runtime` (1.22) picks the agent runtime; the default is `pi`. */
@@ -1181,6 +1199,9 @@ export interface MethodResults {
 	"runtime.setAutoUpdate": { enabled: boolean };
 	"suggestions.get": { enabled: boolean };
 	"suggestions.set": { enabled: boolean };
+	"progress.get": ProgressSettings;
+	"progress.set": ProgressSettings;
+	"progress.list": SessionProgressState & { entries: ProgressEntry[] };
 	"session.list": { sessions: SessionSummary[] };
 	"session.create": { session: SessionSummary };
 	"session.open": { session: SessionSummary };

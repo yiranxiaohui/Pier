@@ -41,6 +41,7 @@ import {
 	type UserMessage,
 	userContentText,
 } from "../runtimes/live-transcript.ts";
+import type { ProgressRequest } from "../runtimes/progress.ts";
 import { clip, type SubagentPatch, type SubagentRuntimeHooks } from "../runtimes/subagents.ts";
 import {
 	agentCallFields,
@@ -58,6 +59,7 @@ import {
 	toolCallPart,
 	toolResultInput,
 } from "./convert.ts";
+import { askClaudeOnce, type ClaudeUserSettings } from "./one-shot.ts";
 
 export const CLAUDE_CAPABILITIES: AgentRuntimeCapabilities = {
 	steer: true,
@@ -72,7 +74,14 @@ export const CLAUDE_CAPABILITIES: AgentRuntimeCapabilities = {
 	images: true,
 	piExtensions: false,
 	contextLimit: { min: 100_000, enforcement: "request" },
+	progress: true,
 };
+
+/**
+ * Model progress updates are written with (1.78): Claude Code's fast model, which it also uses
+ * for its own background work; `ANTHROPIC_DEFAULT_HAIKU_MODEL` points it elsewhere.
+ */
+export const PROGRESS_MODEL = "haiku";
 
 /** An idle session stops its Claude Code process after this long (it resumes on the next prompt). */
 const PROCESS_IDLE_MS = 10 * 60 * 1000;
@@ -97,6 +106,8 @@ export interface ClaudeSessionHost {
 	defaultThinkingLevel(): ThinkingLevel;
 	/** How long an idle session keeps its Claude Code process; defaults to `PROCESS_IDLE_MS`. */
 	processIdleMs?: number;
+	/** The `env` and `apiKeyHelper` of Claude Code's user settings, for one-off requests. */
+	userSettings?(): ClaudeUserSettings;
 	log(message: string): void;
 }
 
@@ -197,6 +208,8 @@ export class ClaudeCodeSession extends ManagedSession {
 	private restartWhenIdle = false;
 	/** Whether the running Claude Code process predicts the next prompt (`promptSuggestions`). */
 	private processSuggests = false;
+	/** `PROGRESS_MODEL` failed where the session's model worked: progress updates use the latter. */
+	private progressOnOwnModel = false;
 	/**
 	 * Set by `rewind`: the last stored entry the conversation keeps. The next process resumes the
 	 * session at it (`resumeSessionAt`), so the next prompt continues there in the same file.
@@ -721,6 +734,41 @@ export class ClaudeCodeSession extends ManagedSession {
 	override promptSuggestionsChanged(enabled: boolean): void {
 		super.promptSuggestionsChanged(enabled);
 		if (this.query && this.processSuggests !== enabled) this.restartIfIdle();
+	}
+
+	/**
+	 * Write a progress update (1.78) with a one-off Claude Code process apart from the session
+	 * (`askClaudeOnce`), using Claude Code's fast model. A third-party service may have no such
+	 * model: when it fails and the session's own model works, later updates use that one.
+	 */
+	protected override async summarizeProgress(request: ProgressRequest, signal: AbortSignal): Promise<string> {
+		const executable = this.host.executable();
+		if (!executable)
+			throw new PierProtocolError("CONFLICT", "Claude Code (`claude`) is not installed on this computer");
+		const sdk = await this.host.sdk();
+		const settings = this.host.userSettings?.() ?? {};
+		const ask = (model: string | undefined) =>
+			askClaudeOnce(
+				sdk,
+				executable,
+				{ system: request.system, prompt: request.prompt, ...(model ? { model } : {}) },
+				settings,
+				signal,
+				(line) => this.host.log(`claude ${this.sessionId.slice(0, 8)} progress: ${line}`),
+			);
+		const own = this.resolvedModel ?? (this.modelId && this.modelId !== "default" ? this.modelId : undefined);
+		if (this.progressOnOwnModel) return ask(own);
+		try {
+			return await ask(PROGRESS_MODEL);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			this.host.log(
+				`claude ${this.sessionId.slice(0, 8)}: progress update with ${PROGRESS_MODEL} failed (${errorMessage(error)}); trying the session's model`,
+			);
+			const answer = await ask(own);
+			this.progressOnOwnModel = true;
+			return answer;
+		}
 	}
 
 	/**
