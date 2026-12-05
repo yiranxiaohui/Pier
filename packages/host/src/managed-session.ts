@@ -76,6 +76,7 @@ export interface ManagedSessionOptions {
 	isArchived?: (sessionId: string) => boolean;
 	/** Context limit the session starts with (`contextLimit.set`, 1.64). */
 	contextLimit?: number;
+	contextWindow?: number;
 	/** Move a session file to Pier's trash, as `session.delete` does; returns where it went. */
 	trashFile?: (file: string) => string;
 	/** Whether to predict the user's next prompt after each reply (`suggestions.set`, 1.76); off without it. */
@@ -155,6 +156,8 @@ export abstract class ManagedSession {
 	protected readonly subagents: SubagentTracker;
 	/** The session's context limit in tokens (`contextLimit.set`, 1.64); the model's window without one. */
 	protected contextLimit: number | undefined;
+	protected requestedWindow: number | undefined;
+	private contextChange: Promise<unknown> = Promise.resolve();
 	/** The predicted next prompt (`session.suggestion`, 1.76). */
 	private suggestion: string | undefined;
 	/** The prediction in progress, if any: aborted when it is no longer wanted. */
@@ -171,6 +174,7 @@ export abstract class ManagedSession {
 
 	protected constructor(protected readonly options: ManagedSessionOptions) {
 		this.contextLimit = options.contextLimit;
+		this.requestedWindow = options.contextWindow;
 		this.log = new EventLog(options.eventLogCapacity ?? DEFAULT_EVENT_LOG_CAPACITY);
 		this.subagents = new SubagentTracker(
 			(event) => this.emit(event),
@@ -643,14 +647,41 @@ export abstract class ManagedSession {
 				`${runtimeName(this.runtimeId)} needs a context limit of at least ${support.min} tokens`,
 			);
 		}
+		return this.changeContext(() => this.updateContext(limit, this.requestedWindow));
+	}
+
+	get windowOverride(): number | undefined {
+		return this.requestedWindow;
+	}
+
+	setContextWindow(window: number | undefined): Promise<SessionContextInfo> {
+		const support = this.capabilities.sessionContextWindow;
+		if (!support) throw this.unsupported("session model windows");
+		if (window !== undefined && Array.isArray(support) && !support.includes(window)) {
+			throw new PierProtocolError("BAD_REQUEST", `此运行时支持的模型窗口为 ${support.join("、")} tokens`);
+		}
+		// A native window replaces this session's old Pier compaction limit, including on reset.
+		return this.changeContext(() => this.updateContext(undefined, window));
+	}
+
+	private changeContext(apply: () => Promise<SessionContextInfo>): Promise<SessionContextInfo> {
+		const change = this.contextChange.then(apply);
+		this.contextChange = change.catch(() => {});
+		return change;
+	}
+
+	private async updateContext(limit: number | undefined, window: number | undefined): Promise<SessionContextInfo> {
 		this.lastActivity = Date.now();
+		const previousWindow = this.requestedWindow;
 		const previous = this.contextLimit;
-		if (limit !== previous) {
+		if (limit !== previous || window !== previousWindow) {
 			this.contextLimit = limit;
+			this.requestedWindow = window;
 			try {
 				await this.applyContextLimit(previous);
 			} catch (error) {
 				this.contextLimit = previous;
+				this.requestedWindow = previousWindow;
 				throw error;
 			}
 		}
@@ -671,7 +702,11 @@ export abstract class ManagedSession {
 	/** `info` with the session's context limit. */
 	protected withContextLimit(info: SessionContextInfo): SessionContextInfo {
 		const { contextLimit: _previous, ...rest } = info;
-		return this.contextLimit === undefined ? rest : { ...rest, contextLimit: this.contextLimit };
+		return {
+			...rest,
+			...(this.contextLimit === undefined ? {} : { contextLimit: this.contextLimit }),
+			...(this.requestedWindow === undefined ? {} : { requestedContextWindow: this.requestedWindow }),
+		};
 	}
 
 	/** Slash commands the runtime handles when they arrive as a prompt. */

@@ -8,6 +8,7 @@ import {
 	isRole,
 	parseContextLimit,
 	sessionUsage,
+	sessionWindowNote,
 	supportedThinkingLevels,
 	userText,
 } from "@pier/chat-state";
@@ -485,7 +486,11 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 	if (!editor) return null;
 	const { current, presets, min, window: modelWindow, support } = editor;
 	const agent = runtime?.name ?? agentRuntimeLabel(runtimeId);
-	const defaultLimit = model ? undefined : runtime?.contextLimitDefault;
+	const defaultLimit = editor.sessionWindow
+		? runtime?.contextWindowDefault
+		: model
+			? undefined
+			: runtime?.contextLimitDefault;
 
 	const apply = async (limit: number | null, key: number | null | "custom" = limit) => {
 		if (limit !== null && limit < min) {
@@ -493,10 +498,7 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 			return;
 		}
 		setSaving(key);
-		const result =
-			model && limit !== null
-				? await chat.setModelContextWindow(model, limit)
-				: await chat.setContextLimit(limit, asDefault);
+		const result = await chat.setContextSize(limit, asDefault);
 		setSaving(undefined);
 		if (result) onClose();
 	};
@@ -507,7 +509,7 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 					{
 						limit: null,
 						label: "跟随模型",
-						detail: modelWindow ? `模型窗口 ${formatTokens(modelWindow)}` : "使用模型的上下文窗口",
+						detail: modelWindow ? `最近可用 ${formatTokens(modelWindow)}` : "使用模型的上下文窗口",
 					},
 				]),
 		...presets.map((limit) => ({
@@ -550,48 +552,52 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 							);
 						})}
 					</View>
-					<View style={[styles.limitCustom, { backgroundColor: p.bg }]}>
-						<TextInput
-							testID="context-limit-custom"
-							value={custom}
-							onChangeText={(text) => {
-								setCustom(text);
-								setError(undefined);
-							}}
-							placeholder={`自定义，如 ${formatTokens(Math.max(min, 150_000))}`}
-							placeholderTextColor={p.faint}
-							autoCapitalize="none"
-							autoCorrect={false}
-							returnKeyType="done"
-							onSubmitEditing={() => {
-								const limit = parseContextLimit(custom);
-								if (limit === undefined) setError("请输入 token 数，例如 200k、150000 或 1.5m");
-								else void apply(limit, "custom");
-							}}
-							style={[styles.limitInput, { color: p.text }]}
-						/>
-						<Pressable
-							accessibilityRole="button"
-							disabled={!custom.trim() || saving !== undefined}
-							onPress={() => {
-								const limit = parseContextLimit(custom);
-								if (limit === undefined) setError("请输入 token 数，例如 200k、150000 或 1.5m");
-								else void apply(limit, "custom");
-							}}
-							style={({ pressed }) => [pressed && styles.pressed, !custom.trim() && styles.disabled]}
-						>
-							{saving === "custom" ? (
-								<ActivityIndicator size="small" color={p.accent} />
-							) : (
-								<Text style={[styles.limitSet, { color: p.accent }]}>设置</Text>
-							)}
-						</Pressable>
-					</View>
+					{editor.custom && (
+						<View style={[styles.limitCustom, { backgroundColor: p.bg }]}>
+							<TextInput
+								testID="context-limit-custom"
+								value={custom}
+								onChangeText={(text) => {
+									setCustom(text);
+									setError(undefined);
+								}}
+								placeholder={`自定义，如 ${formatTokens(Math.max(min, 150_000))}`}
+								placeholderTextColor={p.faint}
+								autoCapitalize="none"
+								autoCorrect={false}
+								returnKeyType="done"
+								onSubmitEditing={() => {
+									const limit = parseContextLimit(custom);
+									if (limit === undefined) setError("请输入 token 数，例如 200k、150000 或 1.5m");
+									else void apply(limit, "custom");
+								}}
+								style={[styles.limitInput, { color: p.text }]}
+							/>
+							<Pressable
+								accessibilityRole="button"
+								disabled={!custom.trim() || saving !== undefined}
+								onPress={() => {
+									const limit = parseContextLimit(custom);
+									if (limit === undefined) setError("请输入 token 数，例如 200k、150000 或 1.5m");
+									else void apply(limit, "custom");
+								}}
+								style={({ pressed }) => [pressed && styles.pressed, !custom.trim() && styles.disabled]}
+							>
+								{saving === "custom" ? (
+									<ActivityIndicator size="small" color={p.accent} />
+								) : (
+									<Text style={[styles.limitSet, { color: p.accent }]}>设置</Text>
+								)}
+							</Pressable>
+						</View>
+					)}
 					{error ? <Text style={[styles.policyNote, { color: p.danger }]}>{error}</Text> : null}
 					{!model && (
 						<View style={[styles.limitDefault, { backgroundColor: p.bg }]}>
 							<View style={styles.flex}>
-								<Text style={[styles.limitDefaultText, { color: p.text }]}>同时作为 {agent} 新会话的默认上限</Text>
+								<Text style={[styles.limitDefaultText, { color: p.text }]}>
+									同时作为 {agent} 新会话的默认{editor.sessionWindow ? "窗口" : "上限"}
+								</Text>
 								{defaultLimit !== undefined ? (
 									<Muted style={styles.optionText}>当前默认：{formatTokens(defaultLimit)}</Muted>
 								) : null}
@@ -603,6 +609,8 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 						<Muted style={styles.policyNote}>
 							保存到 {model.providerName ?? model.provider} 的 {model.id} 配置，使用该模型的所有 pi 会话都会生效。
 						</Muted>
+					) : editor.sessionWindow ? (
+						<Muted style={styles.policyNote}>{sessionWindowNote(runtimeId)}</Muted>
 					) : (
 						<Muted style={styles.policyNote}>
 							{support?.enforcement === "turn"

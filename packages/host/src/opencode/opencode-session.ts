@@ -47,6 +47,7 @@ export const OPENCODE_CAPABILITIES: AgentRuntimeCapabilities = {
 	piExtensions: false,
 	// OpenCode has no per-session setting for this: Pier compacts after a turn that went past it.
 	contextLimit: { min: MIN_CONTEXT_LIMIT, enforcement: "turn" },
+	sessionContextWindow: true,
 	progress: true,
 };
 const strict = { throwOnError: true } as const;
@@ -90,6 +91,10 @@ export class OpenCodeSession extends ManagedSession {
 	private done?: Promise<void>;
 	/** Tokens in the context after the latest reply, as OpenCode counts them for its own compaction. */
 	private contextTokens = 0;
+	private effectiveWindow?: number;
+	/** Catalog window of an implicitly selected model or a model restored from message history. */
+	private defaultWindow?: number;
+	private compactionClient?: OpencodeClient;
 	/** The model of the latest reply, which `session.summarize` needs when none was picked. */
 	private lastModel?: { providerID: string; modelID: string };
 
@@ -114,6 +119,8 @@ export class OpenCodeSession extends ManagedSession {
 
 	/** Record the context size and model of a finished reply. */
 	private noteReply(info: AssistantMessage): void {
+		if (this.lastModel?.providerID !== info.providerID || this.lastModel.modelID !== info.modelID)
+			this.defaultWindow = undefined;
 		this.lastModel = { providerID: info.providerID, modelID: info.modelID };
 		// A compaction's summary read the whole conversation, which it then replaced.
 		if (info.summary) {
@@ -125,7 +132,7 @@ export class OpenCodeSession extends ManagedSession {
 	}
 
 	private contextInfo(): SessionContextInfo {
-		const window = this.model?.contextWindow;
+		const window = this.effectiveWindow ?? this.model?.contextWindow ?? this.defaultWindow;
 		const limit = this.contextLimit;
 		return this.withContextLimit({
 			autoCompaction: limit === undefined ? "runtime" : "configured",
@@ -170,7 +177,8 @@ export class OpenCodeSession extends ManagedSession {
 		this.transcript.startRun();
 		this.transcript.addUser(images?.length ? [{ type: "text", text }, ...images] : text);
 		let completed = false;
-		this.done = this.run(text, images ?? [], turn)
+		const model = this.model ? { providerID: this.model.provider, modelID: this.model.id } : undefined;
+		this.done = this.withModelClient(model, turn.signal, (client) => this.run(client, text, images ?? [], turn, model))
 			.then(() => {
 				completed = !turn.signal.aborted;
 			})
@@ -314,8 +322,13 @@ ${request.prompt}`,
 		const compaction = (async () => {
 			let failure: string | undefined;
 			try {
-				const client = await this.runtime.server.client();
-				await client.session.summarize({ ...this.params, ...model, auto: false }, { ...strict, signal: abort.signal });
+				await this.withModelClient(model, abort.signal, async (client) => {
+					this.compactionClient = client;
+					await client.session.summarize(
+						{ ...this.params, ...model, auto: false },
+						{ ...strict, signal: abort.signal },
+					);
+				});
 				this.contextTokens = 0;
 				this.transcript.messages.push({
 					role: "compactionSummary",
@@ -332,6 +345,7 @@ ${request.prompt}`,
 			} finally {
 				endTurn();
 				this.compacting = undefined;
+				this.compactionClient = undefined;
 				this.compaction = undefined;
 				this.lastActivity = Date.now();
 				this.emit({
@@ -349,8 +363,51 @@ ${request.prompt}`,
 		return compaction;
 	}
 
-	private async run(text: string, images: ImageInput[], turn: AbortController): Promise<void> {
-		const client = await this.runtime.server.client();
+	private withModelClient<T>(
+		model: { providerID: string; modelID: string } | undefined,
+		signal: AbortSignal,
+		run: (client: OpencodeClient) => Promise<T>,
+	) {
+		const window = this.requestedWindow;
+		return this.runtime.withWindowClient(this.workspacePath, model, window, signal, async (client) => {
+			signal.throwIfAborted();
+			if (window !== this.effectiveWindow) {
+				this.effectiveWindow = window;
+				this.emit({
+					type: "session.model",
+					...(this.model ? { model: this.model } : {}),
+					contextInfo: this.contextInfo(),
+					thinkingLevel: "off",
+				});
+			}
+			const result = await run(client);
+			const used = this.lastModel;
+			if (window === undefined && this.defaultWindow === undefined && !this.model?.contextWindow && used) {
+				const catalog = await client.config
+					.providers({ directory: this.workspacePath }, { ...strict, signal })
+					.catch(() => undefined);
+				this.defaultWindow = catalog?.data.providers.find((p) => p.id === used.providerID)?.models[
+					used.modelID
+				]?.limit.context;
+				if (this.defaultWindow)
+					this.emit({
+						type: "session.model",
+						...(this.model ? { model: this.model } : {}),
+						contextInfo: this.contextInfo(),
+						thinkingLevel: "off",
+					});
+			}
+			return result;
+		});
+	}
+
+	private async run(
+		client: OpencodeClient,
+		text: string,
+		images: ImageInput[],
+		turn: AbortController,
+		model: { providerID: string; modelID: string } | undefined,
+	): Promise<void> {
 		const { directory } = this.params;
 		const options = { ...strict, signal: turn.signal };
 		const subscription = new AbortController();
@@ -392,7 +449,7 @@ ${request.prompt}`,
 					...this.params,
 					parts,
 					agent,
-					...(this.model ? { model: { providerID: this.model.provider, modelID: this.model.id } } : {}),
+					...(model ? { model } : {}),
 				},
 				strict,
 			);
@@ -532,8 +589,9 @@ ${request.prompt}`,
 		const compacting = this.compacting;
 		if (compacting) {
 			compacting.abort();
-			const client = await this.runtime.server.client().catch(() => undefined);
-			await client?.session.abort(this.params, { ...strict, signal: AbortSignal.timeout(5000) }).catch(() => {});
+			await this.compactionClient?.session
+				.abort(this.params, { ...strict, signal: AbortSignal.timeout(5000) })
+				.catch(() => {});
 			await this.compaction?.catch(() => {});
 		}
 		await this.done;
@@ -563,6 +621,7 @@ ${request.prompt}`,
 		);
 		if (!model) throw new PierProtocolError("NOT_FOUND", `Unknown OpenCode model ${provider}/${id}`);
 		this.model = model;
+		this.effectiveWindow = undefined;
 		this.emit({ type: "session.model", model, contextInfo: this.contextInfo(), thinkingLevel: "off" });
 		return model;
 	}

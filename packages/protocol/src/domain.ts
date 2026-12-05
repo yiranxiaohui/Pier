@@ -439,6 +439,8 @@ export interface AgentRuntimeCapabilities {
 	fastMode?: boolean;
 	/** `contextLimit.set` (1.64). Absent from older hosts: unsupported. */
 	contextLimit?: ContextLimitSupport;
+	/** A native window override for this session (1.80). An array lists the only supported sizes. */
+	sessionContextWindow?: true | number[];
 	/** `session.reload`. */
 	reload: boolean;
 	/** Image attachments in prompts. */
@@ -483,6 +485,8 @@ export interface AgentRuntimeInfo {
 	capabilities: AgentRuntimeCapabilities;
 	/** Context limit new sessions of this runtime start with (`contextLimit.set` with `asDefault`, 1.64). */
 	contextLimitDefault?: number;
+	/** Native model window requested for new sessions of this runtime (1.80). */
+	contextWindowDefault?: number;
 }
 
 export interface SessionSummary {
@@ -553,6 +557,8 @@ export interface ModelInfo {
 export interface SessionContextInfo {
 	/** The active pi model has an editable provider window (model.setContextWindow, 1.79). */
 	canSetModelWindow?: boolean;
+	/** The requested native window. contextWindow is the effective window reported by the runtime. */
+	requestedContextWindow?: number;
 	/** Model context window, when the runtime knows it. */
 	contextWindow?: number;
 	/**

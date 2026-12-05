@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Session } from "@opencode-ai/sdk/v2/client";
+import type { OpencodeClient, Session } from "@opencode-ai/sdk/v2/client";
 import { type AgentRuntimeInfo, type ModelInfo, PierProtocolError, type WorkspaceInfo } from "@pier/protocol";
 import type { ManagedSessionOptions } from "../managed-session.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
@@ -113,6 +113,43 @@ export class OpenCodeRuntime implements AgentRuntime {
 				thinkingLevels: ["off" as const],
 			})),
 		);
+	}
+
+	/**
+	 * OpenCode caches model limits per server/workspace. A turn with a session override gets
+	 * a private server over the same native session database. Other turns keep their server.
+	 */
+	async withWindowClient<T>(
+		directory: string,
+		model: { providerID: string; modelID: string } | undefined,
+		window: number | undefined,
+		signal: AbortSignal,
+		run: (client: OpencodeClient) => Promise<T>,
+	): Promise<T> {
+		const shared = await this.server.client();
+		if (window === undefined) return run(shared);
+		const { data } = await shared.config.providers({ directory }, { throwOnError: true, signal });
+		// With an implicit model, OpenCode itself chooses from the configured providers.
+		const targets = data.providers.flatMap((p) =>
+			Object.entries(p.models)
+				.filter(([id]) => !model || (p.id === model.providerID && id === model.modelID))
+				.map(([id, m]) => ({ provider: p.id, id, limit: m.limit })),
+		);
+		if (!targets.length) throw new PierProtocolError("NOT_FOUND", "OpenCode 找不到当前会话的模型");
+		const server = this.server.withModelWindows(targets, window);
+		try {
+			signal.throwIfAborted();
+			const client = await server.client();
+			const { data: loaded } = await client.config.providers({ directory }, { throwOnError: true, signal });
+			if (
+				targets.some((t) => loaded.providers.find((p) => p.id === t.provider)?.models[t.id]?.limit.context !== window)
+			) {
+				throw new PierProtocolError("CONFLICT", "OpenCode 没有采用请求的模型窗口，请检查工作区和托管配置");
+			}
+			return await run(client);
+		} finally {
+			await server.close();
+		}
 	}
 
 	async newSessionDefaults(directory: string, models?: ModelInfo[]) {

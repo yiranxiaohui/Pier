@@ -36,6 +36,11 @@ function load(thread, config) {
 	thread.loadedConfig = config ?? null;
 }
 
+function effectiveWindow(thread) {
+	const window = thread.loadedConfig?.model_context_window;
+	return window ? Math.floor(Math.min(872_000, window) * 0.95) : 100_000;
+}
+
 /** Notifications to send right after the response to the current request. */
 let afterResponse = [];
 
@@ -335,7 +340,7 @@ async function runTurn(thread, turn, text) {
 					outputTokens: 34,
 					reasoningOutputTokens: 0,
 				},
-				modelContextWindow: 100000,
+				modelContextWindow: effectiveWindow(thread),
 			},
 		});
 		await sleep(50);
@@ -413,7 +418,7 @@ async function runTurn(thread, turn, text) {
 		thread.tokenUsage = {
 			total: { totalTokens: 30, inputTokens: 20, cachedInputTokens: 5, outputTokens: 10, reasoningOutputTokens: 0 },
 			last: { totalTokens: 30, inputTokens: 20, cachedInputTokens: 5, outputTokens: 10, reasoningOutputTokens: 0 },
-			modelContextWindow: 100000,
+			modelContextWindow: effectiveWindow(thread),
 		};
 		notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: thread.tokenUsage });
 		turn.status = "completed";
@@ -539,6 +544,7 @@ const handlers = {
 		threads.get(params.threadId).archived = true;
 		return {};
 	},
+	"thread/loaded/list": () => ({ data: [...loaded], nextCursor: null }),
 	"thread/unsubscribe": (params) => {
 		if (!loaded.delete(params.threadId)) return { status: "notLoaded" };
 		afterResponse.push(() =>

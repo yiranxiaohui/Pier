@@ -288,6 +288,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"fast.set",
 	"speed.set",
 	"contextLimit.set",
+	"session.setContextWindow",
 	"ui.respond",
 	// Managing the computer (open to paired devices since 1.10).
 	"workspace.add",
@@ -435,6 +436,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { speed: params.speed };
 		case "fast.set":
 			return { enabled: params.enabled };
+		case "session.setContextWindow":
+			return { contextWindow: params.contextWindow, ...(params.asDefault ? { asDefault: true } : {}) };
 		case "contextLimit.set":
 			return { limit: params.limit, ...(params.asDefault ? { asDefault: true } : {}) };
 		case "workspace.add":
@@ -720,6 +723,7 @@ export class PierHost implements RequestHandler {
 			trashDir: sessionTrashDir(this.pierDir),
 			archive: new SessionArchiveStore(archivedSessionsPath(this.pierDir), log),
 			contextLimits: new ContextLimitStore(contextLimitsPath(this.pierDir), log),
+			contextWindows: new ContextLimitStore(join(this.pierDir, "context-windows.json"), log),
 			progress: this.progress,
 			...(options.uiTimeoutMs === undefined ? {} : { uiTimeoutMs: options.uiTimeoutMs }),
 			...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
@@ -1939,6 +1943,8 @@ export class PierHost implements RequestHandler {
 			"speed.set": async (_ctx, params) => ({
 				speed: await this.pool.require(params.sessionId).setSpeed(params.speed),
 			}),
+			"session.setContextWindow": (_ctx, params) =>
+				this.pool.setContextWindow(params.sessionId, params.contextWindow ?? undefined, params.asDefault),
 			"contextLimit.set": (_ctx, params) =>
 				this.pool.setContextLimit(params.sessionId, params.limit ?? undefined, params.asDefault ?? false),
 			"model.setContextWindow": async (_ctx, params) => ({

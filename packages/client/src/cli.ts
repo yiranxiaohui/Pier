@@ -84,7 +84,7 @@ const HELP_SECTIONS: HelpSection[] = [
 			["/rename <name>", "rename the attached session"],
 			["/fork [n]", "fork before message n (no argument: pick it with ↑/↓)"],
 			["/compact [instructions]", "compact the context"],
-			["/context [tokens|off] [default]", "set a pi model window or a session context limit (e.g. 200k)"],
+			["/context [tokens|off] [default]", "set the model window or the runtime’s compaction limit (e.g. 200k)"],
 		],
 	},
 	{
@@ -1281,7 +1281,7 @@ class Cli {
 		this.modelChanged(model);
 	}
 
-	/** `/context [tokens|off] [default]`: edit the pi model window (1.79) or the session limit (1.64). */
+	/** `/context [tokens|off] [default]`: edit the native window or, on legacy runtimes, the compaction limit. */
 	private async contextLimitCommand(arg: string): Promise<void> {
 		const sessionId = this.requireSession();
 		const words = arg.split(/\s+/).filter(Boolean);
@@ -1303,6 +1303,29 @@ class Cli {
 				throw new Error("Usage: /context <tokens> sets the window for this pi model in all sessions.");
 			const result = await this.client.request("model.setContextWindow", { provider, modelId, contextWindow: size });
 			this.say(`Model window for ${provider}/${modelId}: ${tokens(result.model.contextWindow ?? size)}`);
+			return;
+		}
+		const nativeWindow = snapshot.capabilities?.sessionContextWindow;
+		if (nativeWindow) {
+			const info = snapshot.contextInfo;
+			if (!value) {
+				this.say(
+					`Model window: ${info?.requestedContextWindow ? tokens(info.requestedContextWindow) : "runtime default"}. Current usable window: ${info?.contextWindow ? tokens(info.contextWindow) : "unknown"}.`,
+				);
+				if (Array.isArray(nativeWindow)) this.say(`Available sizes: ${nativeWindow.map(tokens).join(", ")}`);
+				return;
+			}
+			const size = ["off", "none", "model", "auto"].includes(value.toLowerCase()) ? null : parseContextLimit(value);
+			if (size === undefined) throw new Error("Usage: /context [tokens|off] [default]");
+			const { contextInfo } = await this.client.request("session.setContextWindow", {
+				sessionId,
+				contextWindow: size,
+				asDefault,
+			});
+			this.contextWindow = this.contextBudget(contextInfo);
+			this.say(
+				`Requested model window: ${size === null ? "runtime default" : tokens(size)}${asDefault ? ", also for new sessions" : ""}.`,
+			);
 			return;
 		}
 		if (!value) {

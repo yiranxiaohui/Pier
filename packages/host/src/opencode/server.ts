@@ -2,7 +2,16 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2/client";
+import { type Config, createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2/client";
+
+import { PierProtocolError } from "@pier/protocol";
+import { type ParseError, parse as parseJsonc } from "jsonc-parser";
+
+interface ModelLimits {
+	provider: string;
+	id: string;
+	limit: { context: number; input?: number; output: number };
+}
 
 /** npm installations can launch the native CLI through a command shim. */
 function stop(child: ChildProcess, force = false): void {
@@ -30,6 +39,40 @@ export class OpenCodeServer {
 		private readonly executable: () => string | undefined,
 		private readonly env?: NodeJS.ProcessEnv,
 	) {}
+
+	/** A private OpenCode process with the same database and model routes and its own window settings. */
+	withModelWindows(targets: ModelLimits[], window: number): OpenCodeServer {
+		const inline = this.env?.OPENCODE_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT;
+		const errors: ParseError[] = [];
+		const config: Config = parseJsonc(inline || "{}", errors, { allowTrailingComma: true });
+		if (errors.length || !config || typeof config !== "object" || Array.isArray(config)) {
+			throw new PierProtocolError("CONFLICT", "OpenCode 的 OPENCODE_CONFIG_CONTENT 无法解析");
+		}
+		const overrides = new Map<string, ModelLimits[]>();
+		for (const target of targets) {
+			const group = overrides.get(target.provider);
+			if (group) group.push(target);
+			else overrides.set(target.provider, [target]);
+		}
+		const providers = Array.from(overrides, ([id, targets]) => {
+			const provider = config.provider?.[id];
+			const models = targets.map((target) => {
+				const limit = { ...target.limit, context: window };
+				// An independent provider input cap still applies. An input budget equal to the window tracks it.
+				if (limit.input !== undefined)
+					limit.input = limit.input === target.limit.context ? window : Math.min(limit.input, window);
+				return [target.id, { ...provider?.models?.[target.id], limit }];
+			});
+			return [id, { ...provider, models: { ...provider?.models, ...Object.fromEntries(models) } }];
+		});
+		return new OpenCodeServer(this.executable, {
+			...this.env,
+			OPENCODE_CONFIG_CONTENT: JSON.stringify({
+				...config,
+				provider: { ...config.provider, ...Object.fromEntries(providers) },
+			}),
+		});
+	}
 
 	client(): Promise<OpencodeClient> {
 		if (this.closed) throw new Error("OpenCode runtime is closed");

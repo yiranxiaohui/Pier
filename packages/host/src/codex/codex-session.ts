@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import {
 	type AgentRuntimeCapabilities,
 	type CodexSpeed,
@@ -67,6 +69,7 @@ export const CODEX_CAPABILITIES: AgentRuntimeCapabilities = {
 	images: true,
 	piExtensions: false,
 	contextLimit: { min: MIN_CONTEXT_LIMIT, enforcement: "request" },
+	sessionContextWindow: true,
 	progress: true,
 };
 
@@ -85,12 +88,17 @@ const PREDICTION_ITEMS = new Set(["userMessage", "agentMessage", "reasoning", "h
 const PROGRESS_TIMEOUT_MS = 2 * 60_000;
 
 /**
- * Configuration overrides for `thread/start`, `thread/resume` and `thread/fork` that make Codex
- * compact before the context reaches `limit` (1.64). Codex reads them only when it loads the
- * thread: before a request it compacts once the context reaches the limit.
+ * Native settings for starting, resuming or forking a Pier conversation. Codex reads them on load.
  */
-export function codexLimitConfig(limit: number | undefined): { config?: Json } {
-	return limit === undefined ? {} : { config: { model_auto_compact_token_limit: limit } };
+export function codexContextConfig(limit: number | undefined, window: number | undefined): { config: Json } {
+	return {
+		config: {
+			// Codex otherwise keeps an unsubscribed thread loaded for 60 s and ignores new overrides.
+			thread_unload_delay_secs: 0,
+			...(limit !== undefined ? { model_auto_compact_token_limit: limit } : {}),
+			...(window !== undefined ? { model_context_window: window } : {}),
+		},
+	};
 }
 
 /** What a Codex session needs from its runtime. */
@@ -198,6 +206,8 @@ export class CodexSession extends ManagedSession {
 	private settingsChange: Promise<unknown> = Promise.resolve();
 	/** The context limit changed while the thread was busy: reload it once it is idle. */
 	private reloadForLimit = false;
+	private loadedLimit: number | undefined;
+	private loadedWindow: number | undefined;
 	private turnId: string | undefined;
 	/** Content index of streamed text and reasoning items. */
 	private readonly itemIndex = new Map<string, number>();
@@ -232,6 +242,8 @@ export class CodexSession extends ManagedSession {
 		start: CodexThreadStart,
 	) {
 		super(options);
+		this.loadedLimit = options.contextLimit;
+		this.loadedWindow = options.contextWindow;
 		const thread = start.thread;
 		this.threadId = String(thread.id);
 		this.path = typeof thread.path === "string" ? thread.path : undefined;
@@ -291,7 +303,8 @@ export class CodexSession extends ManagedSession {
 	}
 
 	private contextInfo(model = this.currentModel()): SessionContextInfo {
-		const contextWindow = model?.contextWindow ?? this.contextWindow;
+		// Codex reports the usable window after its model maximum and reserved headroom.
+		const contextWindow = this.contextWindow ?? model?.contextWindow;
 		const limit = this.contextLimit;
 		return this.withContextLimit({
 			// With a limit Codex compacts once the context reaches it (`model_auto_compact_token_limit`).
@@ -1168,7 +1181,7 @@ export class CodexSession extends ManagedSession {
 		const user = this.transcript.addUser(content);
 		try {
 			// Also waits for the thread to be reloaded with a new context limit.
-			await this.settingsChange;
+			await this.ensureContextConfig();
 			const response = await this.host.server().request<{ turn?: Json }>("turn/start", {
 				threadId: this.threadId,
 				clientUserMessageId: clientId,
@@ -1281,7 +1294,7 @@ export class CodexSession extends ManagedSession {
 
 	override async compact(_instructions?: string): Promise<{ summary: string; tokensBefore: number }> {
 		if (this.running) throw new PierProtocolError("CONFLICT", "Wait for the agent to finish before compacting");
-		await this.settingsChange;
+		await this.ensureContextConfig();
 		const done = new Promise<void>((resolve) => this.compactWaiters.push(resolve));
 		this.compacting = true;
 		this.compactionReason = "manual";
@@ -1313,6 +1326,7 @@ export class CodexSession extends ManagedSession {
 		if (!info) throw new PierProtocolError("NOT_FOUND", `Unknown model ${provider}/${modelId}`);
 		return this.changeSettings(async () => {
 			if (this.speed === "ultrafast" && !info.supportsUltrafast) await this.writeSpeed("standard");
+			if (modelId !== this.modelId) this.contextWindow = undefined;
 			this.modelId = modelId;
 			const levels = info.thinkingLevels ?? ["off"];
 			if (!levels.includes(this.thinkingLevel)) {
@@ -1402,33 +1416,18 @@ export class CodexSession extends ManagedSession {
 		return this.changeSettings(() => this.resumeWithLimit());
 	}
 
+	private async ensureContextConfig(): Promise<void> {
+		await this.settingsChange;
+		if (this.loadedLimit !== this.contextLimit || this.loadedWindow !== this.requestedWindow) await this.reloadThread();
+	}
+
 	private async resumeWithLimit(): Promise<void> {
 		const server = this.host.server();
 		const threadId = this.threadId;
-		let finish: () => void = () => {};
-		const unloaded = new Promise<void>((resolve) => {
-			const timer = setTimeout(() => finish(), UNLOAD_TIMEOUT_MS);
-			timer.unref?.();
-			const off = server.onNotification((method, params) => {
-				if (params.threadId !== threadId) return;
-				const status = (params.status ?? {}) as Json;
-				if (method === "thread/closed" || (method === "thread/status/changed" && status.type === "notLoaded")) {
-					finish();
-				}
-			});
-			finish = () => {
-				clearTimeout(timer);
-				off();
-				resolve();
-			};
-		});
-		try {
-			// The app server unloads a thread when its last subscriber leaves; resuming a loaded
-			// thread would keep the limit it was loaded with.
-			const left = await server.request<Json>("thread/unsubscribe", { threadId });
-			if (left?.status === "unsubscribed") await unloaded;
-		} finally {
-			finish();
+		// A new Codex thread gets its rollout on its first turn. Confirm its current
+		// (empty) section to persist it before unsubscribing, keeping the same id and title.
+		if (this.path && !existsSync(this.path) && !this.transcript.messages.length) {
+			await server.request("thread/section/move", { threadId, sectionId: null });
 		}
 		const policy = codexPolicy(this.options.workspace().policy);
 		const params = {
@@ -1438,14 +1437,39 @@ export class CodexSession extends ManagedSession {
 			sandbox: policy.sandbox,
 			excludeTurns: true,
 		};
+		const limit = this.contextLimit;
+		const window = this.requestedWindow;
 		try {
-			await server.request("thread/resume", { ...params, ...codexLimitConfig(this.contextLimit) });
+			const left = await server.request<Json>("thread/unsubscribe", { threadId });
+			if (left?.status !== "notLoaded") {
+				// The connection that just unsubscribed may receive no thread/closed notification.
+				const deadline = Date.now() + UNLOAD_TIMEOUT_MS;
+				while (await this.threadIsLoaded(server)) {
+					if (Date.now() >= deadline) throw new Error("Codex 线程仍被占用，未能重新加载窗口");
+					await delay(50);
+				}
+			}
+			await server.request("thread/resume", { ...params, ...codexContextConfig(limit, window) });
+			this.loadedLimit = limit;
+			this.loadedWindow = window;
 		} catch (error) {
-			// Keep the thread usable without the limit rather than leave it unloaded.
-			this.host.log(`resuming Codex thread ${threadId} with a context limit failed: ${errorMessage(error)}`);
-			await server.request("thread/resume", params);
-			throw new PierProtocolError("CONFLICT", `Codex did not accept the context limit: ${errorMessage(error)}`);
+			// A failed override must leave the original conversation usable with its last accepted settings.
+			await server.request("thread/resume", { ...params, ...codexContextConfig(this.loadedLimit, this.loadedWindow) });
+			throw new PierProtocolError("CONFLICT", `Codex 未能应用上下文设置：${errorMessage(error)}`);
 		}
+	}
+
+	private async threadIsLoaded(server: CodexAppServer): Promise<boolean> {
+		let cursor: string | null = null;
+		do {
+			const page: { data: string[]; nextCursor?: string | null } = await server.request("thread/loaded/list", {
+				cursor,
+				limit: 100,
+			});
+			if (page.data.includes(this.threadId)) return true;
+			cursor = page.nextCursor ?? null;
+		} while (cursor);
+		return false;
 	}
 
 	override forkPoints(): Array<{ entryId: string; text: string }> {

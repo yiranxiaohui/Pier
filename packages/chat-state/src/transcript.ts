@@ -375,18 +375,47 @@ export function contextLimitPresets(min: number, window?: number): number[] {
 	return CONTEXT_LIMIT_PRESETS.filter((limit) => limit >= min && (!window || limit < window));
 }
 
+/** When a requested native model window takes effect in the open conversation. */
+export function sessionWindowNote(runtime: string | undefined): string {
+	if (runtime === "claude-code")
+		return "本会话在空闲后切换窗口。1M 需要模型和账号支持，实际大小以 Claude Code 返回值为准。";
+	if (runtime === "codex") return "在本轮结束后应用到当前线程。底栏显示 Codex 扣除预留后的可用窗口，最大值由模型决定。";
+	return "下一轮使用此窗口，模型的输入和输出额度由服务商决定。";
+}
+
 /** Settings offered by the context editor for this session and host version. */
 export function contextEditor(state: ChatState) {
 	const model = state.contextInfo?.canSetModelWindow ? state.model : undefined;
 	const support = state.capabilities?.contextLimit;
-	if (!model && !support) return undefined;
+	const sessionWindow = state.capabilities?.sessionContextWindow;
+	if (!model && !support && !sessionWindow) return undefined;
 	const window = state.contextInfo?.contextWindow ?? state.model?.contextWindow;
-	const min = model ? 1 : (support?.min ?? 1);
-	const current = model ? window : state.contextInfo?.contextLimit;
-	const presets = model ? [...CONTEXT_LIMIT_PRESETS, 1_000_000] : contextLimitPresets(min, window);
+	const nativeWindow = !!(sessionWindow || model);
+	const min = nativeWindow ? 1 : (support?.min ?? 1);
+	const current = model
+		? window
+		: sessionWindow
+			? state.contextInfo?.requestedContextWindow
+			: state.contextInfo?.contextLimit;
+	const custom = !Array.isArray(sessionWindow);
+	const presets = Array.isArray(sessionWindow)
+		? [...sessionWindow]
+		: nativeWindow
+			? [...CONTEXT_LIMIT_PRESETS, 1_000_000]
+			: contextLimitPresets(min, window);
 	if (current !== undefined && !presets.includes(current)) presets.push(current);
 	presets.sort((a, b) => a - b);
-	return { model, support, window, min, current, presets, title: model ? "模型上下文窗口" : "上下文上限" };
+	return {
+		model,
+		sessionWindow,
+		custom,
+		support,
+		window,
+		min,
+		current,
+		presets,
+		title: nativeWindow ? "模型上下文窗口" : "上下文上限",
+	};
 }
 
 /** Tools that delegate work to subagents: Claude Code `Agent` / `Task`, Codex `spawn_agent`, pi-subagents. */

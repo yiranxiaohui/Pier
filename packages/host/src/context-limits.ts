@@ -18,7 +18,7 @@ function key(runtime: AgentRuntimeId, sessionId: string): string {
 }
 
 /**
- * Context limits (`contextLimit.set`, 1.64), in `~/.pier/context-limits.json`: each session's
+ * Numeric session settings for native windows or legacy limits, in separate files: each session's
  * limit, and the limit new sessions of a runtime start with. They are Pier's own settings, so
  * the agents' session files and configuration stay untouched.
  */

@@ -1,4 +1,4 @@
-# Pier 协议 v1.79
+# Pier 协议 v1.80
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -211,7 +211,7 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 
 **pi（1.61）**：pi 不再编译进 Host，也不再固定版本。和 Claude Code / Codex 一样，pi 是用户自己的安装，版本由用户管理；Host 在运行时从这份安装加载 pi 的 SDK（`@earendil-works/pi-coding-agent` 包及其依赖），会话、扩展、技能、`settings.json` 与凭据都和终端里的 `pi` 共用。Host 依次从 `PIER_PI_PATH`（`pi` 命令或 pi 的包目录）、`PATH` 与常见安装目录中的 `pi` 命令，以及 pi 官方安装程序的默认位置（`~/.pi/agent/install`，或 `PI_CODING_AGENT_DIR` 下的 `install`）查找；npm、bun、pnpm 的全局安装、pi 官方安装程序（`https://pi.dev/install.sh` / `install.ps1`）的托管安装和 Nix 包装脚本都能识别，pi 官方的单文件二进制不能被加载。Host 需要 pi 1.5.2 或更新的版本，更旧的 pi、找不到 pi 或加载失败时 `runtime.list` 中 pi 的 `available` 为 `false`，`reason` 说明原因和安装方法；此时 pi 会话、`provider.*`、`model.setDefault` 与 `extension.*`（`extension.search` 除外）返回 `CONFLICT`，pi 的会话不出现在 `session.list` 中，`settings.*` 仍可编辑 pi 的设置文件。Host 运行期间新安装的 pi 在下次使用时（例如客户端刷新 Agent 列表）自动加载并广播 `runtime.changed` 与 `provider.changed`；已加载的 pi 在磁盘上被更新后，Host 继续使用已加载的版本，重启后才使用新版（ES 模块无法卸载）。`runtime.install` 对 pi 的含义：已安装时运行 `pi update --self`，由 pi 按自己的安装方式更新；未安装时从 pi.dev 下载 pi 官方安装程序并在没有终端的环境中运行（采用默认选项，在 `~/.local/bin` 建立 `pi` 命令并配置用户 `PATH`），安装需要 Node.js 22.19 或更新版本及 npm。`source` 可选 `official` 或 `npmmirror`（让 npm 从 registry.npmmirror.com 下载 pi 的包，安装程序和版本信息仍来自 pi.dev）；客户端不能指定命令、地址或路径。安装中 `detail` 为安装程序最近输出的一行，失败时 `error` 带上最后几行输出。1.66 起，每次安装或更新前 Host 先重新读取用户的 `PATH` 并补上新增的目录（Windows 读取注册表中的系统与用户环境变量，与新开的终端相同；macOS / Linux 上不在终端中启动的 Host（桌面端、systemd 服务）重新询问登录 shell），运行期间新装的 Node.js 无需重启 Host 即可找到。运行安装程序前，Host 按 pi 安装程序的规则检查 `PATH` 中的 Node.js（22.19 或更新）与 npm：安装程序没有终端时无法代为安装 Node.js，所以缺少时 Host 不运行它，任务以 `error` 结束，`error` 说明缺少什么及安装方法，`AgentInstallationStatus.nodeRequirement` 给出同样信息：`problem` 为 `missing`（找不到 `node`）、`outdated`（版本过旧或无法运行）或 `npm-missing`，`node` / `nodeVersion` 为找到的 `node` 及其版本，`minimum` 为最低版本，`command` 为适合这台电脑的安装命令（Windows 为 `winget install OpenJS.NodeJS.LTS`，装有 Homebrew 的 macOS 为 `brew install node`，Linux 不提供）。下一次 `runtime.install` 重新检查。设置了 `PIER_PI_PATH` 时返回 `CONFLICT`。后台自动更新（1.73，默认开启，`runtime.setAutoUpdate`）：Host 启动一分钟后及之后每六小时向 `https://pi.dev/api/latest-version`（`pi update` 使用的同一地址）查询最新版本，比磁盘上已安装的 pi 更新的正式版时以上次手动安装的线路运行 `pi update --self`，重启 Host 后生效；找不到可用的 pi 或设置了 `PIER_PI_PATH` 时不检查，也不会自动安装 pi。
 
-`capabilities: AgentRuntimeCapabilities = { steer, followUp, compact, fork, rewind?, rename, setModel, thinking, fastMode?, contextLimit?, reload, images, piExtensions, progress? }`：客户端据此隐藏会失败的操作。不支持的方法返回 `UNSUPPORTED`（例如 Claude Code / Codex 会话的 `session.reload`）。`rewind`（1.72）表示支持 `session.rewind`，pi、Claude Code 与 Codex 提供，省略时视为不支持。`fastMode`（1.43）只由 Codex 提供，省略时视为不支持。`contextLimit`（1.64）为 `{ min, enforcement }`，表示支持 `contextLimit.set`，省略时视为不支持，见下文「上下文上限」。`piExtensions` 为 `false` 的运行时不加载 pi 的扩展、技能、提示词模板与 `settings.json`，扩展或设置变更后 Host 也不会重新加载这些会话。`progress`（1.78）表示会话会写进展（见 §4.2 `session.progress`），pi、Claude Code、Codex 与 OpenCode 提供，省略时视为不支持。
+`capabilities: AgentRuntimeCapabilities = { steer, followUp, compact, fork, rewind?, rename, setModel, thinking, fastMode?, contextLimit?, sessionContextWindow?, reload, images, piExtensions, progress? }`：客户端据此隐藏会失败的操作。不支持的方法返回 `UNSUPPORTED`（例如 Claude Code / Codex 会话的 `session.reload`）。`rewind`（1.72）表示支持 `session.rewind`，pi、Claude Code 与 Codex 提供，省略时视为不支持。`fastMode`（1.43）只由 Codex 提供，省略时视为不支持。`contextLimit`（1.64）为 `{ min, enforcement }`，表示支持 `contextLimit.set`，省略时视为不支持，见下文「上下文上限」。`piExtensions` 为 `false` 的运行时不加载 pi 的扩展、技能、提示词模板与 `settings.json`，扩展或设置变更后 Host 也不会重新加载这些会话。`progress`（1.78）表示会话会写进展（见 §4.2 `session.progress`），pi、Claude Code、Codex 与 OpenCode 提供，省略时视为不支持。
 
 各运行时的差异：
 
@@ -234,6 +234,16 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 
 从 1.79 起，pi 使用服务商模型窗口计算上下文用量和压缩阈值，忽略旧版 pi 会话上限和默认上限。虚拟模型使用实际路由模型的窗口。
 
+### 会话模型窗口（1.80）
+
+`session.setContextWindow { sessionId, contextWindow: number | null, asDefault?: boolean }` 返回 `{ contextInfo, defaultWindow?: number }`，并发送 `session.model`。正整数以 token 为单位，最大为 `MAX_CONTEXT_LIMIT`。传 `null` 恢复模型设置。`capabilities.sessionContextWindow` 为 `true` 时接受自定义数值，数组列出运行时允许的档位。请求值在 `contextInfo.requestedContextWindow`，最近可用窗口在 `contextInfo.contextWindow`，新会话默认值在 `runtime.list` 的 `contextWindowDefault`。Host 持久化会话选择，在重新打开和分叉时沿用。
+
+- Codex 在加载线程时接收 `model_context_window`。Host 确认旧线程已卸载，在原线程 ID 上恢复，排队消息等待配置加载。可用窗口以原生 token 用量通知为准。
+- Claude Code 的标准模式使用 `CLAUDE_CODE_DISABLE_1M_CONTEXT`，长上下文使用 SDK 的 `context-1m-2025-08-07`。进行中的回合及后台任务结束后恢复原会话。
+- OpenCode 在当前会话下一轮的私有服务进程中通过 `OPENCODE_CONFIG_CONTENT` 设置原生 `provider.*.models.*.limit.context`，启动后读取模型列表确认生效。其他会话使用各自的窗口。
+
+首次设置原生窗口也会清除同一会话旧的 `contextLimit`，勾选默认时也清除该运行时的旧默认上限。旧客户端仍可使用以下方法。
+
 ### 上下文上限（1.64）
 
 会话可以设一个比模型窗口小的上下文上限：Agent 在上下文超过上限前自动压缩对话。上限不会缩小模型窗口，也不改动 Agent 自己的配置文件与会话文件。
@@ -247,7 +257,7 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 各运行时的做法：
 
 - **Claude Code**（`min` 100,000，`request`）：以设置 `autoCompactWindow` 启动 CLI（不超过模型窗口，由 Claude Code 决定压缩时机）。CLI 只在启动时读取它，因此修改时 Host 在会话空闲后停止 CLI，下一条消息以新上限恢复会话；运行中修改在这一轮结束后生效。
-- **Codex**（`min` 64,000，`request`）：`thread/start`、`thread/resume`、`thread/fork` 带上 `config: { model_auto_compact_token_limit }`，Codex 在上下文达到上限时压缩；`contextInfo.autoCompaction` 为 `configured`，`compactionThreshold` 为上限。Codex 只在加载线程时读取它，因此修改时 Host 先 `thread/unsubscribe` 卸载线程（等待 `notLoaded`，最多 5 秒），再带新配置 `thread/resume`；运行中修改在这一轮结束后进行，排队的 followUp、新的 `session.prompt` 与 `session.compact` 等待它完成。重新加载失败时以原配置恢复线程并返回 `CONFLICT`。
+- **Codex**（`min` 64,000，`request`）：`thread/start`、`thread/resume`、`thread/fork` 带上 `config: { model_auto_compact_token_limit }`，Codex 在上下文达到上限时压缩；`contextInfo.autoCompaction` 为 `configured`，`compactionThreshold` 为上限。Codex 只在加载线程时读取它，因此修改时 Host 先 `thread/unsubscribe` 卸载线程（检查 `thread/loaded/list`，最多 5 秒），再带新配置 `thread/resume`；运行中修改在这一轮结束后进行，排队的 followUp、新的 `session.prompt` 与 `session.compact` 等待它完成。重新加载失败时以原配置恢复线程并返回 `CONFLICT`。
 - **OpenCode**（`min` 64,000，`turn`）：OpenCode 没有按会话的设置。Host 记录最后一次回复的上下文大小（`tokens.total`，没有时为输入、输出与缓存读写之和，与 OpenCode 自己判断溢出的算法一致），一轮正常结束后超过上限时用这次回复的模型调用 `session.summarize`（`auto: false`），期间发送 `compaction_start` / `compaction_end`（`reason: "threshold"`），状态为 `compacting`，`session.abort` 可以中止。
 - **Hermes Agent**（`min` 64,000，`turn`）：Hermes 的压缩阈值是全局配置。Host 用 Hermes 每轮之后发送的 `usage_update.used`（Hermes 估算的请求大小）判断，一轮正常结束后达到上限时以 `session/prompt` 发送 `/compress`（不显示在对话中），Hermes 回复「Context compressed: …」即为成功，否则以它的回复作为 `compaction_end.errorMessage`。压缩一旦开始，Hermes 无法中止。
 
@@ -720,7 +730,7 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 
 `ModelInfo = { provider, providerName?, id, name, description?, reasoning, input: string[], contextWindow?, thinkingLevels?, supportsUltrafast? }`。Codex 的模型目录列出 `ultrafast` 时返回 `supportsUltrafast: true`（1.77）。`providerName`（1.60）是服务商的显示名称，只在与 `provider` 不同时返回（例如 pi 自定义服务商 `yunlian-claude-11r9sb4` 的名称「云链API · claude企业级」），客户端分组和显示服务商时优先用它，旧版 Host 不返回时回退到 `provider`。`description`（1.71）是运行时自己对模型的说明，只有运行时提供时才返回：Claude Code 为它 `/model` 选择器中的说明（例如 `default` 的「Use the default model (currently Opus 5.5) · $4/$20 per Mtok」），Codex 为其模型目录中的说明（自定义服务商列出的模型没有）；客户端在模型列表中显示它，没有时显示 `id`。`thinkingLevels`（1.19）是模型支持的思考等级，从低到高（`off`、`minimal`、`low`、`medium`、`high`，模型支持时还有 `xhigh`、`max`、`ultra`），不支持推理的模型为 `["off"]`；`thinking.set` 会把不支持的等级钳制到其中之一。`ultra` 自协议 1.34 起支持，只在运行时明确报告模型支持它时显示，并作为原生等级传给运行时。
 
-`SessionContextInfo = { canSetModelWindow?, contextWindow?, contextTokens?, autoCompaction, compactionThreshold?, reserveTokens?, keepRecentTokens?, contextLimit? }`（1.45）。`contextLimit`（1.64）是会话的上下文上限（见 §3「上下文上限」），客户端用它与 `contextWindow` 中较小的一个计算上下文占比；没有上限时省略。`contextTokens`（1.58）是最近一次模型请求后的上下文 token 数，由不在每条回复上报告用量的运行时提供：Codex 在一轮中的每次请求（包括工具调用之间）之后更新，重新打开或分叉会话时也会从 Codex 回放的用量中恢复；客户端优先用它，没有时再用最近一次压缩（`compactionSummary`，按时间戳）之后最近一条带用量的回复：压缩前的回复量的是被替换掉的对话。`autoCompaction` 为 `configured` 时，`compactionThreshold` 是自动压缩触发的上下文 token 数，`reserveTokens` 是为回复预留的 token 数，`keepRecentTokens` 是压缩后原样保留的最近内容；`disabled` 表示自动压缩关闭；`runtime` 表示由 Claude Code / Codex 等运行时决定。字段是可选的，旧版 Host 不返回时客户端应隐藏或显示未知状态。
+`SessionContextInfo = { canSetModelWindow?, requestedContextWindow?, contextWindow?, contextTokens?, autoCompaction, compactionThreshold?, reserveTokens?, keepRecentTokens?, contextLimit? }`（1.45）。`contextLimit`（1.64）是会话的上下文上限（见 §3「上下文上限」），客户端用它与 `contextWindow` 中较小的一个计算上下文占比；没有上限时省略。`contextTokens`（1.58）是最近一次模型请求后的上下文 token 数，由不在每条回复上报告用量的运行时提供：Codex 在一轮中的每次请求（包括工具调用之间）之后更新，重新打开或分叉会话时也会从 Codex 回放的用量中恢复；客户端优先用它，没有时再用最近一次压缩（`compactionSummary`，按时间戳）之后最近一条带用量的回复：压缩前的回复量的是被替换掉的对话。`autoCompaction` 为 `configured` 时，`compactionThreshold` 是自动压缩触发的上下文 token 数，`reserveTokens` 是为回复预留的 token 数，`keepRecentTokens` 是压缩后原样保留的最近内容；`disabled` 表示自动压缩关闭；`runtime` 表示由 Claude Code / Codex 等运行时决定。字段是可选的，旧版 Host 不返回时客户端应隐藏或显示未知状态。
 
 ## 6. UI 请求与审批
 

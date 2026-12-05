@@ -679,6 +679,11 @@ export const MethodParamsSchemas = {
 		limit: z.number().int().positive().max(MAX_CONTEXT_LIMIT).nullable(),
 		asDefault: z.boolean().optional(),
 	}),
+	"session.setContextWindow": z.object({
+		...SessionRef,
+		contextWindow: z.number().int().positive().max(MAX_CONTEXT_LIMIT).nullable(),
+		asDefault: z.boolean().optional(),
+	}),
 	"model.setContextWindow": z.object({
 		provider: Id,
 		modelId: Id,
@@ -1253,6 +1258,7 @@ export interface MethodResults {
 	"speed.set": { speed: CodexSpeed };
 	/** The session's context state after the change, and the runtime's default for new sessions. */
 	"contextLimit.set": { contextInfo: SessionContextInfo; defaultLimit?: number };
+	"session.setContextWindow": { contextInfo: SessionContextInfo; defaultWindow?: number };
 	"model.setContextWindow": { model: ModelInfo };
 	"model.setDefault": { defaultModel: DefaultModelRef };
 	"provider.list": ProviderListResult;

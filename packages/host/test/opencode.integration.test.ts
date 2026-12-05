@@ -6,9 +6,11 @@ import type { PierClient } from "@pier/client";
 import type { WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenCodeRuntime } from "../src/opencode/opencode-runtime.ts";
+import { OpenCodeServer } from "../src/opencode/server.ts";
 import { Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
 let host: TestHost;
+let makeSdk: (window?: number) => ReturnType<typeof createOpencodeClient>;
 let client: PierClient;
 let workspace: WorkspaceInfo;
 let controller: ReadableStreamDefaultController<Uint8Array>;
@@ -50,9 +52,9 @@ beforeEach(async () => {
 	summaries = [];
 	configBody = {};
 	scratch = { created: [], prompts: [], deleted: 0 };
-	const sdk = createOpencodeClient({
+	const sdkOptions = {
 		baseUrl: "http://opencode.test",
-		fetch: async (input) => {
+		fetch: async (input: RequestInfo | URL) => {
 			const request = input instanceof Request ? input : new Request(input);
 			const path = new URL(request.url).pathname;
 			if (path === "/event") {
@@ -81,7 +83,12 @@ beforeEach(async () => {
 				scratch.prompts.push(await request.json());
 				const time = Date.now();
 				return Response.json({
-					info: { id: "msg_s", sessionID: "ses_scratch", role: "assistant", time: { created: time, completed: time } },
+					info: {
+						id: "msg_s",
+						sessionID: "ses_scratch",
+						role: "assistant",
+						time: { created: time, completed: time },
+					},
 					parts: [{ id: "prt_s", sessionID: "ses_scratch", messageID: "msg_s", type: "text", text: "Run the tests" }],
 				});
 			}
@@ -106,6 +113,22 @@ beforeEach(async () => {
 					{ name: "build", permission: [{ permission: "read", pattern: ".env", action: "deny" }] },
 				]);
 			if (path === "/config") return Response.json(configBody);
+			if (path === "/config/providers")
+				return Response.json({
+					providers: [
+						{
+							id: "prov",
+							models: {
+								"model-a": {
+									name: "Local",
+									capabilities: { reasoning: false, input: { image: false } },
+									limit: { context: Number(request.headers.get("x-test-model-window")), output: 4096 },
+								},
+							},
+						},
+					],
+					default: { prov: "model-a" },
+				});
 			if (path === `/session/${id}/summarize`) {
 				summaries.push(await request.json());
 				return Response.json(true);
@@ -165,9 +188,14 @@ beforeEach(async () => {
 			}
 			throw new Error(`Unexpected OpenCode request: ${request.method} ${path}`);
 		},
-	});
+	};
+	makeSdk = (window = 128_000) =>
+		createOpencodeClient({
+			...sdkOptions,
+			headers: { "x-test-model-window": String(window) },
+		});
 	const runtime = host.host.pool.runtime("opencode") as OpenCodeRuntime;
-	vi.spyOn(runtime.server, "client").mockResolvedValue(sdk);
+	vi.spyOn(runtime.server, "client").mockResolvedValue(makeSdk());
 });
 afterEach(async () => {
 	await host.close();
@@ -278,6 +306,39 @@ it("restarts the OpenCode server after its configuration changes, once no turn r
 	});
 	await rec.waitForType("agent_settled");
 	await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(2));
+});
+
+it("uses the session window for prompts and compaction and restores the shared OpenCode server on reset", async () => {
+	const runtime = host.host.pool.runtime("opencode") as OpenCodeRuntime;
+	const scoped = vi.spyOn(runtime.server, "withModelWindows").mockImplementation((_targets, size) => {
+		const server = new OpenCodeServer(() => undefined);
+		vi.spyOn(server, "client").mockResolvedValue(makeSdk(size));
+		return server;
+	});
+	await client.request("session.create", { workspaceId: workspace.id, runtime: "opencode" });
+	await client.request("model.set", { sessionId: id, provider: "prov", modelId: "model-a" });
+	const rec = new Recorder();
+	await client.subscribe(id, rec.handler);
+	flow = { mode: "reply", input: 1000 };
+	for (const size of [1_000_000, 80_000, null]) {
+		await client.request("session.setContextWindow", { sessionId: id, contextWindow: size });
+		const from = rec.mark();
+		await client.request("session.prompt", { sessionId: id, text: "hello" });
+		await rec.waitForType("agent_settled", from);
+		expect((await client.request("session.snapshot", { sessionId: id })).contextInfo?.contextWindow).toBe(
+			size ?? 128_000,
+		);
+		if (size !== null) {
+			expect(scoped).toHaveBeenLastCalledWith(
+				[{ provider: "prov", id: "model-a", limit: { context: 128_000, output: 4096 } }],
+				size,
+			);
+			await client.request("session.compact", { sessionId: id });
+		}
+	}
+	expect(scoped).toHaveBeenCalledTimes(4);
+	expect(summaries).toHaveLength(2);
+	expect((await runtime.listModels(workspace.path))[0]?.contextWindow).toBe(128_000);
 });
 
 it("compacts with OpenCode's summary once a turn ends past the context limit (1.64)", async () => {

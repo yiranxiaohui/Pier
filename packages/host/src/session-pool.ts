@@ -44,6 +44,7 @@ export interface SessionPoolOptions {
 	archive: SessionArchiveStore;
 	/** Context limits of sessions and the defaults of each runtime (1.64). */
 	contextLimits?: ContextLimitStore;
+	contextWindows?: ContextLimitStore;
 	/** Progress updates of sessions (1.78). */
 	progress?: ProgressStore;
 	uiTimeoutMs?: number;
@@ -108,7 +109,14 @@ export class SessionPool {
 			this.options.runtimes.map(async (r) => {
 				const info = await r.info();
 				const limit = info.capabilities.contextLimit ? limits?.defaultFor(r.id) : undefined;
-				return limit === undefined ? info : { ...info, contextLimitDefault: limit };
+				const window = info.capabilities.sessionContextWindow
+					? this.options.contextWindows?.defaultFor(r.id)
+					: undefined;
+				return {
+					...info,
+					...(limit === undefined ? {} : { contextLimitDefault: limit }),
+					...(window === undefined ? {} : { contextWindowDefault: window }),
+				};
 			}),
 		);
 	}
@@ -177,13 +185,18 @@ export class SessionPool {
 		};
 	}
 
-	private sessionOptions(workspace: WorkspaceInfo, contextLimit?: number): ManagedSessionOptions {
+	private sessionOptions(
+		workspace: WorkspaceInfo,
+		contextLimit?: number,
+		contextWindow?: number,
+	): ManagedSessionOptions {
 		return {
 			workspace: this.workspaceAccessor(workspace),
 			locksDir: this.options.locksDir,
 			...(this.options.uiTimeoutMs === undefined ? {} : { uiTimeoutMs: this.options.uiTimeoutMs }),
 			...(this.options.eventLogCapacity === undefined ? {} : { eventLogCapacity: this.options.eventLogCapacity }),
 			...(contextLimit === undefined ? {} : { contextLimit }),
+			...(contextWindow === undefined ? {} : { contextWindow }),
 			onReplaced: (session, previousId) => {
 				this.sessions.delete(previousId);
 				this.sessions.set(session.id, session);
@@ -221,6 +234,8 @@ export class SessionPool {
 	/** Store the session's context limit under its (possibly new) id. */
 	private rememberLimit(session: ManagedSession): void {
 		if (session.limit !== undefined) this.options.contextLimits?.set(session.runtimeId, session.id, session.limit);
+		if (session.windowOverride !== undefined)
+			this.options.contextWindows?.set(session.runtimeId, session.id, session.windowOverride);
 	}
 
 	/** The context limit a stored session of `runtime` has (1.64). */
@@ -247,6 +262,20 @@ export class SessionPool {
 		return defaultLimit === undefined ? { contextInfo } : { contextInfo, defaultLimit };
 	}
 
+	async setContextWindow(sessionId: string, window: number | undefined, asDefault = false) {
+		const session = this.require(sessionId);
+		const contextInfo = await session.setContextWindow(window);
+		const { contextLimits, contextWindows } = this.options;
+		contextWindows?.set(session.runtimeId, session.id, window);
+		contextLimits?.set(session.runtimeId, session.id, undefined);
+		if (asDefault) {
+			contextWindows?.setDefault(session.runtimeId, window);
+			contextLimits?.setDefault(session.runtimeId, undefined);
+		}
+		const defaultWindow = contextWindows?.defaultFor(session.runtimeId);
+		return { contextInfo, ...(defaultWindow === undefined ? {} : { defaultWindow }) };
+	}
+
 	async create(workspace: WorkspaceInfo, name?: string, runtimeId?: AgentRuntimeId): Promise<ManagedSession> {
 		const runtime = this.runtime(runtimeId);
 		const info = await runtime.info();
@@ -254,7 +283,10 @@ export class SessionPool {
 			throw new PierProtocolError("CONFLICT", info.reason ?? `${runtime.name} is not available on this computer`);
 		}
 		const limit = runtime.capabilities.contextLimit ? this.options.contextLimits?.defaultFor(runtime.id) : undefined;
-		const session = this.add(await runtime.create(this.sessionOptions(workspace, limit)));
+		const window = runtime.capabilities.sessionContextWindow
+			? this.options.contextWindows?.defaultFor(runtime.id)
+			: undefined;
+		const session = this.add(await runtime.create(this.sessionOptions(workspace, limit, window)));
 		this.rememberLimit(session);
 		if (name) {
 			try {
@@ -311,7 +343,10 @@ export class SessionPool {
 		const pending = this.opening.get(key);
 		if (pending) return pending;
 		const limit = this.storedLimit(runtime, stored.id);
-		const promise = (async () => this.add(await runtime.open(this.sessionOptions(workspace, limit), stored)))();
+		const window = runtime.capabilities.sessionContextWindow
+			? this.options.contextWindows?.get(runtime.id, stored.id)
+			: undefined;
+		const promise = (async () => this.add(await runtime.open(this.sessionOptions(workspace, limit, window), stored)))();
 		this.opening.set(key, promise);
 		try {
 			return await promise;
@@ -330,7 +365,12 @@ export class SessionPool {
 		if (!source.capabilities.fork) throw new PierProtocolError("UNSUPPORTED", "This session cannot be forked");
 		const runtime = this.runtime(source.runtimeId);
 		// A fork continues the same conversation, so it keeps the limit.
-		const forked = await runtime.fork(source, entryId, position, this.sessionOptions(workspace, source.limit));
+		const forked = await runtime.fork(
+			source,
+			entryId,
+			position,
+			this.sessionOptions(workspace, source.limit, source.windowOverride),
+		);
 		this.add(forked.session);
 		this.rememberLimit(forked.session);
 		return forked;
@@ -389,6 +429,7 @@ export class SessionPool {
 		const forget = () => {
 			this.options.archive.set([sessionId], false);
 			this.options.contextLimits?.set(runtimeId, sessionId, undefined);
+			this.options.contextWindows?.set(runtimeId, sessionId, undefined);
 			this.options.progress?.delete(sessionId);
 		};
 		if (key) this.deleting.add(key);

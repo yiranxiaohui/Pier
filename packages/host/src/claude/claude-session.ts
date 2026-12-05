@@ -74,6 +74,7 @@ export const CLAUDE_CAPABILITIES: AgentRuntimeCapabilities = {
 	images: true,
 	piExtensions: false,
 	contextLimit: { min: 100_000, enforcement: "request" },
+	sessionContextWindow: [200_000, 1_000_000],
 	progress: true,
 };
 
@@ -332,7 +333,14 @@ export class ClaudeCodeSession extends ManagedSession {
 			// Claude Code compacts before the context reaches this window (1.64; `autoCompactWindow`
 			// takes 100k and more, and at most the model's own window).
 			...(this.contextLimit !== undefined ? { settings: { autoCompactWindow: this.contextLimit } } : {}),
-			env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pier" },
+			...(this.requestedWindow === 1_000_000 ? { betas: ["context-1m-2025-08-07"] } : {}),
+			env: {
+				...process.env,
+				CLAUDE_AGENT_SDK_CLIENT_APP: "pier",
+				...(this.requestedWindow !== undefined
+					? { CLAUDE_CODE_DISABLE_1M_CONTEXT: this.requestedWindow === 200_000 ? "1" : "0" }
+					: {}),
+			},
 			stderr: (data: string) => {
 				const line = data.trim();
 				if (line) this.host.log(`claude ${this.sessionId.slice(0, 8)}: ${line.slice(0, 500)}`);

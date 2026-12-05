@@ -398,6 +398,18 @@ export class ChatController {
 		);
 	}
 
+	/** Apply the context editor's value through the method supported by this host and runtime. */
+	setContextSize(size: number | null, asDefault = false) {
+		const state = this.chat;
+		if (state.contextInfo?.canSetModelWindow && state.model && size !== null)
+			return this.setModelContextWindow(state.model, size);
+		if (!state.capabilities?.sessionContextWindow) return this.setContextLimit(size, asDefault);
+		const sessionId = this.sessionId;
+		return this.run("设置模型上下文窗口", () =>
+			this.client.request("session.setContextWindow", { sessionId, contextWindow: size, asDefault }),
+		);
+	}
+
 	/**
 	 * Limit the session's context (1.64): the agent compacts before the context grows past `limit`
 	 * tokens; `null` follows the model's window. `asDefault` also applies it to new sessions of the

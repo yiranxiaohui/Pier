@@ -179,6 +179,8 @@ function contextUsageTitle(info: SessionContextInfo | undefined, context: Contex
 	const { share } = context;
 	const used = share === undefined ? "" : share < 0.01 ? "，已用不到 1%" : `，已用 ${Math.round(share * 100)}%`;
 	const lines = [context.used ? `最近一次请求的上下文大小${used}` : "还没有回复，回复后显示上下文大小"];
+	if (info?.requestedContextWindow !== undefined)
+		lines.push(`请求的模型窗口：${formatTokens(info.requestedContextWindow)}`);
 	if (context.limit !== undefined) lines.push(`上下文上限：${formatTokens(context.limit)}（本会话设置）`);
 	lines.push(context.window ? `模型窗口：${formatTokens(context.window)}` : "模型窗口：运行时未报告");
 	if (!info) {

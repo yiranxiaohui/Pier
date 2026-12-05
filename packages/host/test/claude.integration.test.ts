@@ -500,6 +500,28 @@ describe("Claude Code runtime", () => {
 		expect(state().contextInfo).not.toHaveProperty("contextLimit");
 	});
 
+	it("resumes the same Claude conversation with its native standard and long context modes", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "claude-code" });
+		const { rec } = await open(session);
+		const sessionId = session.id;
+		await expect(
+			client.request("session.setContextWindow", { sessionId, contextWindow: 350_000 }),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		for (const window of [200_000, 1_000_000, null]) {
+			await client.request("session.setContextWindow", { sessionId, contextWindow: window });
+			const from = rec.mark();
+			await client.request("session.prompt", { sessionId, text: "hello" });
+			await rec.waitForType("agent_settled", from);
+			const options = fake.options.at(-1);
+			const env = options?.env as NodeJS.ProcessEnv | undefined;
+			expect(env?.CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe(
+				window === null ? process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT : window === 200_000 ? "1" : "0",
+			);
+			expect(options?.betas).toEqual(window === 1_000_000 ? ["context-1m-2025-08-07"] : undefined);
+			expect(options?.settings).toBeUndefined();
+			expect(options?.resume ?? options?.sessionId).toBe(sessionId);
+		}
+	});
 	it("lets Claude Code predict the next prompt and restarts it when the setting changes (1.76)", async () => {
 		fake.responder = async function* (ctx) {
 			yield* streamText(`msg_${ctx.text}`, `reply to ${ctx.text}`);

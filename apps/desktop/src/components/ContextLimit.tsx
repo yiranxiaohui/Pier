@@ -4,6 +4,7 @@ import {
 	type ChatState,
 	contextEditor,
 	parseContextLimit,
+	sessionWindowNote,
 } from "@pier/chat-state";
 import type { AgentRuntimeInfo, ContextLimitSupport } from "@pier/protocol";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
@@ -48,7 +49,7 @@ export function ContextLimitControl({
 			<button
 				ref={anchor}
 				type="button"
-				className={`context-limit-trigger${open ? " open" : ""}${chat.contextInfo?.contextLimit !== undefined ? " limited" : ""}`}
+				className={`context-limit-trigger${open ? " open" : ""}${chat.contextInfo?.contextLimit !== undefined || chat.contextInfo?.requestedContextWindow !== undefined ? " limited" : ""}`}
 				title={`${title}\n\n点击设置${editor.title}`}
 				aria-haspopup="menu"
 				aria-expanded={open}
@@ -91,7 +92,11 @@ function ContextLimitMenu({
 	const [saving, setSaving] = useState(false);
 	const { model, current, presets, min, window: modelWindow, support } = editor;
 	const agent = runtime?.name ?? agentRuntimeLabel(runtimeId);
-	const defaultLimit = model ? undefined : runtime?.contextLimitDefault;
+	const defaultLimit = editor.sessionWindow
+		? runtime?.contextWindowDefault
+		: model
+			? undefined
+			: runtime?.contextLimitDefault;
 
 	useEffect(() => {
 		if (model) return;
@@ -113,10 +118,7 @@ function ContextLimitMenu({
 			return;
 		}
 		setSaving(true);
-		const result =
-			model && limit !== null
-				? await controller.setModelContextWindow(model, limit)
-				: await controller.setContextLimit(limit, asDefault);
+		const result = await controller.setContextSize(limit, asDefault);
 		setSaving(false);
 		if (result) onClose();
 	};
@@ -163,26 +165,28 @@ function ContextLimitMenu({
 	return (
 		<AnchoredMenu anchor={anchor} onClose={onClose} className="context-limit-menu" label={editor.title}>
 			<div className="dropdown-group-title no-caps">{editor.title}</div>
-			{!model && item(null, "跟随模型", modelWindow ? `窗口 ${formatTokens(modelWindow)}` : "使用模型的上下文窗口")}
+			{!model && item(null, "跟随模型", modelWindow ? `最近可用 ${formatTokens(modelWindow)}` : "使用模型的上下文窗口")}
 			{presets.map((limit) =>
 				item(limit, formatTokens(limit), defaultLimit === limit ? `${agent} 新会话默认` : undefined),
 			)}
-			<div className="context-limit-custom">
-				<input
-					value={custom}
-					placeholder={`自定义，如 ${formatTokens(Math.max(min, 150_000))}`}
-					aria-label={`自定义${editor.title}`}
-					disabled={saving}
-					onChange={(e) => {
-						setCustom(e.target.value);
-						setError(undefined);
-					}}
-					onKeyDown={onInputKey}
-				/>
-				<button type="button" className="ghost" disabled={saving || !custom.trim()} onClick={submitCustom}>
-					设置
-				</button>
-			</div>
+			{editor.custom && (
+				<div className="context-limit-custom">
+					<input
+						value={custom}
+						placeholder={`自定义，如 ${formatTokens(Math.max(min, 150_000))}`}
+						aria-label={`自定义${editor.title}`}
+						disabled={saving}
+						onChange={(e) => {
+							setCustom(e.target.value);
+							setError(undefined);
+						}}
+						onKeyDown={onInputKey}
+					/>
+					<button type="button" className="ghost" disabled={saving || !custom.trim()} onClick={submitCustom}>
+						设置
+					</button>
+				</div>
+			)}
 			{error ? <div className="context-limit-error">{error}</div> : null}
 			{!model && (
 				<label className="context-limit-default">
@@ -192,14 +196,16 @@ function ContextLimitMenu({
 						disabled={saving}
 						onChange={(e) => setAsDefault(e.target.checked)}
 					/>
-					同时作为 {agent} 新会话的默认上限
+					同时作为 {agent} 新会话的默认{editor.sessionWindow ? "窗口" : "上限"}
 					{defaultLimit !== undefined ? <span className="muted">（当前 {formatTokens(defaultLimit)}）</span> : null}
 				</label>
 			)}
 			<div className="dropdown-note">
 				{model
 					? `保存到 ${model.providerName ?? model.provider} 的 ${model.id} 配置，使用该模型的所有 pi 会话都会生效。`
-					: support && `${enforcementNote(runtimeId, support)}上限不会超过模型窗口，最小 ${formatTokens(min)}。`}
+					: editor.sessionWindow
+						? sessionWindowNote(runtimeId)
+						: support && `${enforcementNote(runtimeId, support)}上限不会超过模型窗口，最小 ${formatTokens(min)}。`}
 			</div>
 		</AnchoredMenu>
 	);

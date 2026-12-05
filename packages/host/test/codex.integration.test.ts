@@ -296,7 +296,7 @@ describe("Codex runtime", () => {
 		});
 		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
 		const { rec, state } = await open(session);
-		expect(await loadedConfig(session.id)).toEqual({ loaded: true, config: null });
+		expect(await loadedConfig(session.id)).toEqual({ loaded: true, config: { thread_unload_delay_secs: 0 } });
 
 		// Idle: the thread is unloaded and resumed with the limit right away.
 		const set = await client.request("contextLimit.set", {
@@ -311,7 +311,7 @@ describe("Codex runtime", () => {
 		});
 		expect(await loadedConfig(session.id)).toEqual({
 			loaded: true,
-			config: { model_auto_compact_token_limit: 80_000 },
+			config: { thread_unload_delay_secs: 0, model_auto_compact_token_limit: 80_000 },
 		});
 		await client.request("session.prompt", { sessionId: session.id, text: "hello" });
 		await rec.waitForType("agent_settled");
@@ -321,7 +321,10 @@ describe("Codex runtime", () => {
 		await client.request("session.prompt", { sessionId: session.id, text: "wait here" });
 		await expect.poll(() => state().runState).toBe("streaming");
 		await client.request("contextLimit.set", { sessionId: session.id, limit: 120_000 });
-		expect((await loadedConfig(session.id)).config).toEqual({ model_auto_compact_token_limit: 80_000 });
+		expect((await loadedConfig(session.id)).config).toEqual({
+			thread_unload_delay_secs: 0,
+			model_auto_compact_token_limit: 80_000,
+		});
 		await client.request("session.followUp", { sessionId: session.id, text: "later" });
 		await client.request("session.steer", { sessionId: session.id, text: "now" });
 		await rec.waitFor(
@@ -330,26 +333,73 @@ describe("Codex runtime", () => {
 		);
 		expect(await loadedConfig(session.id)).toEqual({
 			loaded: true,
-			config: { model_auto_compact_token_limit: 120_000 },
+			config: { thread_unload_delay_secs: 0, model_auto_compact_token_limit: 120_000 },
 		});
 		expect(rec.types(from)).not.toContain("ui.notify");
 
 		// New threads start with the default; reopened ones with their own limit.
 		const { session: fresh } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
-		expect((await loadedConfig(fresh.id)).config).toEqual({ model_auto_compact_token_limit: 80_000 });
+		expect((await loadedConfig(fresh.id)).config).toEqual({
+			thread_unload_delay_secs: 0,
+			model_auto_compact_token_limit: 80_000,
+		});
 		await rec.waitFor((f) => f.event.type === "session.status" && f.event.state === "idle", from);
 		await client.request("session.close", { sessionId: session.id });
 		from = rec.mark();
 		await client.request("session.open", { workspaceId: workspace.id, sessionId: session.id });
 		expect(await loadedConfig(session.id)).toEqual({
 			loaded: true,
-			config: { model_auto_compact_token_limit: 120_000 },
+			config: { thread_unload_delay_secs: 0, model_auto_compact_token_limit: 120_000 },
 		});
 		expect((await client.request("session.snapshot", { sessionId: session.id })).contextInfo?.contextLimit).toBe(
 			120_000,
 		);
 	});
 
+	it("changes the native window on the same Codex thread, independently of its effective size and legacy limit", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		const sessionId = session.id;
+		await client.request("contextLimit.set", { sessionId, limit: 80_000 });
+		const set = await client.request("session.setContextWindow", {
+			sessionId,
+			contextWindow: 1_000_000,
+			asDefault: true,
+		});
+		expect(set.contextInfo.contextLimit).toBeUndefined();
+		expect(set.defaultWindow).toBe(1_000_000);
+		await client.request("session.prompt", { sessionId, text: "hello" });
+		await rec.waitForType("agent_settled");
+		expect(state().contextInfo).toMatchObject({
+			requestedContextWindow: 1_000_000,
+			contextWindow: 828_400,
+			autoCompaction: "runtime",
+		});
+		const { session: fresh } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		expect(
+			(await client.request("session.snapshot", { sessionId: fresh.id })).contextInfo?.requestedContextWindow,
+		).toBe(1_000_000);
+
+		const from = rec.mark();
+		await client.request("session.prompt", { sessionId, text: "wait here" });
+		await expect.poll(() => state().runState).toBe("streaming");
+		await client.request("session.setContextWindow", { sessionId, contextWindow: 128_000 });
+		expect(state().contextInfo?.contextWindow).toBe(828_400);
+		await client.request("session.followUp", { sessionId, text: "later" });
+		await client.request("session.steer", { sessionId, text: "now" });
+		await rec.waitFor(
+			(f) => f.event.type === "message_end" && JSON.stringify(f.event.message).includes("Reply to later"),
+			from,
+		);
+		expect(state().contextInfo?.contextWindow).toBe(121_600);
+		await rec.waitFor((f) => f.event.type === "session.status" && f.event.state === "idle", from);
+		await client.request("session.close", { sessionId });
+		await client.request("session.open", { workspaceId: workspace.id, sessionId });
+		expect((await client.request("session.snapshot", { sessionId })).contextInfo?.requestedContextWindow).toBe(128_000);
+		const reset = await client.request("session.setContextWindow", { sessionId, contextWindow: null, asDefault: true });
+		expect(reset.contextInfo.requestedContextWindow).toBeUndefined();
+		expect(reset.defaultWindow).toBeUndefined();
+	});
 	it("restores the context size when a session is reopened or forked", async () => {
 		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
 		const { rec } = await open(session);
