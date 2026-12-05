@@ -4,7 +4,9 @@ Pier 的所有重要变更都记录在这里。版本号规则：日常发版只
 
 ## Unreleased
 
-- 桌面、手机和 CLI 可在原会话调整 pi、Claude Code、Codex 和 OpenCode 的模型上下文窗口。Codex 和 OpenCode 支持自定义窗口，Claude Code 提供 200k 和 1M 两档。底栏展示运行时的可用窗口。需要更新客户端和会话所在电脑的 Host（协议 1.80）。
+## v0.3.23 — 2026-12-05
+
+- 桌面、手机和 CLI 可在原会话调整 pi、Claude Code、Codex 和 OpenCode 的模型上下文窗口。Codex 和 OpenCode 支持自定义窗口，Claude Code 提供 200k 和 1M 两档。底栏展示运行时的可用窗口。请将客户端和会话所在电脑的 Host 一起更新到 v0.3.23。以前设置过压缩上限的会话，在新菜单里重新选择窗口后即可生效。
 
 ## v0.3.22 — 2026-12-03
 
