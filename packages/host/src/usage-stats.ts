@@ -7,7 +7,7 @@ import type {
 	UsageStatsError,
 	WorkspaceInfo,
 } from "@pier/protocol";
-import { PierProtocolError } from "@pier/protocol";
+import { handoffDisplayText, PierProtocolError } from "@pier/protocol";
 import type { AgentRuntime, StoredSession, UsageRecord } from "./runtimes/types.ts";
 
 export type { UsageRecord } from "./runtimes/types.ts";
@@ -209,10 +209,9 @@ export class UsageStatsCollector {
 			});
 			const usage = usageEntries(own, dayOf, since, prices);
 			if (usage.length === 0) continue;
-			const title = (item.stored.name?.trim() || stripTrailingImageHints(item.stored.firstMessage).trim()).slice(
-				0,
-				120,
-			);
+			const title = (
+				item.stored.name?.trim() || handoffDisplayText(stripTrailingImageHints(item.stored.firstMessage)).trim()
+			).slice(0, 120);
 			sessions.push({
 				sessionId: item.stored.id,
 				workspaceId: item.workspace.id,

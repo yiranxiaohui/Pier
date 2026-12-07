@@ -59,6 +59,7 @@ export const BUILTIN_COMMANDS: readonly SlashCommand[] = [
 	{ name: "compact", description: "压缩上下文", argumentHint: "[摘要要点]", source: "builtin", immediate: true },
 	{ name: "fork", description: "从历史消息分叉", source: "builtin", immediate: false },
 	{ name: "name", description: "重命名会话", argumentHint: "<名称>", source: "builtin", immediate: false },
+	{ name: "handoff", description: "用其他 Agent 继续这个会话", source: "builtin", immediate: true },
 	{
 		name: "reload",
 		description: "重新加载扩展、skills、提示词模板与上下文文件",
@@ -91,6 +92,7 @@ const BUILTIN_CAPABILITY: Partial<Record<string, keyof AgentRuntimeCapabilities>
 	fork: "fork",
 	name: "rename",
 	reload: "reload",
+	handoff: "handoff",
 };
 
 /** The built-in commands a session supports (all of them without `capabilities`, as for pi). */
@@ -333,6 +335,8 @@ export function matchModel(models: readonly ModelInfo[], arg: string): ModelInfo
 export interface SlashActions {
 	newSession(): Promise<boolean> | boolean;
 	fork(entryId: string): Promise<boolean> | boolean;
+	/** Let another agent continue the session (`/handoff`, 1.81); clients without it reject the command. */
+	handoff?(): Promise<boolean> | boolean;
 	notify(level: "info" | "warning" | "error", message: string): void;
 }
 
@@ -417,6 +421,16 @@ export async function runBuiltin(
 		case "new":
 		case "clear":
 			return (await actions.newSession()) ? DONE : FAILED;
+		case "handoff":
+			if (!actions.handoff) {
+				actions.notify("warning", "这里还不能把会话交给其他 Agent");
+				return FAILED;
+			}
+			if (!isIdle(target)) {
+				actions.notify("warning", "Agent 正在运行，请等它完成或先停止，再交给其他 Agent 继续");
+				return FAILED;
+			}
+			return (await actions.handoff()) ? DONE : FAILED;
 		case "model": {
 			if (!args) return { kind: "complete", text: "/model " };
 			let models: ModelInfo[];

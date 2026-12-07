@@ -29,6 +29,7 @@ export function Composer({
 	model,
 	thinkingLevel,
 	onModelPress,
+	onHandoff,
 }: {
 	chat: ChatController;
 	runState: string;
@@ -36,6 +37,8 @@ export function Composer({
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	onModelPress?: () => void;
+	/** `/handoff` (1.81): pick the agent that continues the session. */
+	onHandoff?: () => void;
 }) {
 	const store = useStore();
 	const router = useRouter();
@@ -82,6 +85,14 @@ export function Composer({
 	const actions: SlashActions = {
 		newSession: async () => openSession(await store.createSession(chat.workspaceId, chat.chat.session?.runtime)),
 		fork: async (entryId) => openSession(await store.forkSession(chat.sessionId, entryId)),
+		...(onHandoff
+			? {
+					handoff: () => {
+						onHandoff();
+						return true;
+					},
+				}
+			: {}),
 		notify: (level, message) => store.toast(level === "error" ? "error" : "info", message),
 	};
 

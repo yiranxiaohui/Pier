@@ -1,6 +1,13 @@
 import type { ChatController } from "@pier/chat-state";
-import { type ChatState, type ContextBudget, contextBudget, sessionUsage, userText } from "@pier/chat-state";
-import type { SessionContextInfo, SessionSummary } from "@pier/protocol";
+import {
+	agentRuntimeLabel,
+	type ChatState,
+	type ContextBudget,
+	contextBudget,
+	sessionUsage,
+	userText,
+} from "@pier/chat-state";
+import { handoffDisplayText, type SessionContextInfo, type SessionSummary } from "@pier/protocol";
 import { useCallback, useMemo, useState } from "react";
 import { formatCost, formatPercent, formatTokens, RUN_STATE_LABEL, sessionTitle } from "../lib/format.ts";
 import { LOCAL_NODE, useAppState, useChatView, useStore } from "../lib/store.tsx";
@@ -17,6 +24,7 @@ import {
 	IconFolder,
 	IconInfo,
 	IconLoader,
+	IconRefresh,
 	IconX,
 } from "./Icons.tsx";
 import { PendingRequests } from "./PendingRequests.tsx";
@@ -27,7 +35,7 @@ import { type EditMessage, Transcript } from "./Transcript.tsx";
 
 function firstUserText(chat: ChatState): string {
 	const first = chat.messages.find((m) => m.role === "user");
-	return first ? userText((first as { content: unknown }).content) : "";
+	return first ? handoffDisplayText(userText((first as { content: unknown }).content)) : "";
 }
 
 function Title({ chat, fallback }: { chat: ChatState; fallback: SessionSummary }) {
@@ -80,8 +88,26 @@ function Title({ chat, fallback }: { chat: ChatState; fallback: SessionSummary }
 }
 
 function Banners({ chat }: { chat: ChatState }) {
+	const store = useStore();
+	const session = chat.session;
+	// The sidebar list is refreshed after `session.rewind`, which may bring the record back (1.81).
+	const pendingHandoff = useAppState((s) =>
+		session
+			? (s.sessions[session.workspaceId]?.find((x) => x.id === session.id)?.pendingHandoff ?? session.pendingHandoff)
+			: undefined,
+	);
+	const canHandOff = chat.capabilities?.handoff === true && !!session && chat.runState === "idle";
 	return (
 		<>
+			{pendingHandoff && !chat.messages.some((m) => m.role === "user") ? (
+				<div className="banner info">
+					<IconRefresh size={15} />
+					<span>
+						接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话「{pendingHandoff.title || "未命名会话"}
+						」：发送的第一条消息会带上它的交接记录。
+					</span>
+				</div>
+			) : null}
 			{chat.retry ? (
 				<div className="banner warning">
 					<IconLoader size={15} className="spin" />
@@ -98,6 +124,17 @@ function Banners({ chat }: { chat: ChatState }) {
 				<div className="banner error">
 					<IconAlert size={15} />
 					<span>上一次运行出错：{chat.errorMessage}</span>
+					{canHandOff && session ? (
+						<div className="banner-actions">
+							<button
+								type="button"
+								title="把这个会话的记录交给另一个 Agent，在新会话中继续"
+								onClick={() => store.startHandoff(store.findSession(session.id) ?? session)}
+							>
+								用其他 Agent 继续
+							</button>
+						</div>
+					) : null}
 				</div>
 			) : null}
 			{chat.closed ? (

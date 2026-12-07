@@ -1,5 +1,6 @@
 import {
 	type AssistantBlock,
+	agentRuntimeLabel,
 	buildTranscript,
 	type ChatState,
 	formatThinking,
@@ -10,11 +11,11 @@ import {
 	unwrapFileRefs,
 	waitingForModelLabel,
 } from "@pier/chat-state";
-import type { UiRequest } from "@pier/protocol";
+import type { HandoffBlock, UiRequest } from "@pier/protocol";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { splitMessageContexts } from "../lib/browser-context.ts";
 import { clockTime, formatTokens } from "../lib/format.ts";
-import { type Draft, useStore } from "../lib/store.tsx";
+import { type Draft, useAppState, useStore } from "../lib/store.tsx";
 import { DraftAttachments, readImages } from "./Composer.tsx";
 import { FileRefText } from "./FileRefText.tsx";
 import {
@@ -26,6 +27,7 @@ import {
 	IconLayers,
 	IconMousePointer,
 	IconPencil,
+	IconRefresh,
 	IconScan,
 	IconSparkles,
 	IconTerminal,
@@ -403,6 +405,45 @@ function UserText({ text }: { text: string }) {
 	);
 }
 
+/**
+ * The record of another session a message carried (`session.handoff`, 1.81): folded, with a way
+ * back to that session when it is in the list.
+ */
+function HandoffRecord({ handoff }: { handoff: HandoffBlock }) {
+	const store = useStore();
+	const [open, setOpen] = useState(false);
+	const source = useAppState(() => (handoff.sessionId ? store.findSession(handoff.sessionId) : undefined));
+	return (
+		<div className={`user-context handoff-record${open ? " open" : ""}`}>
+			<div className="user-context-summary handoff-record-summary">
+				<button
+					type="button"
+					className="handoff-record-toggle"
+					aria-expanded={open}
+					title={open ? "收起交接记录" : "查看 Pier 交给 Agent 的交接记录"}
+					onClick={() => setOpen(!open)}
+				>
+					<IconRefresh size={13} />
+					<span className="handoff-record-label">
+						接续 {agentRuntimeLabel(handoff.runtime)} 的会话「{handoff.title || "未命名会话"}」
+					</span>
+					<IconChevronRight size={13} className="handoff-record-caret" />
+				</button>
+				{source ? (
+					<button type="button" className="ghost handoff-record-open" onClick={() => store.selectSession(source)}>
+						打开原会话
+					</button>
+				) : null}
+			</div>
+			{open ? (
+				<div className="handoff-record-body">
+					<Markdown text={handoff.body} />
+				</div>
+			) : null}
+		</div>
+	);
+}
+
 function UserMessage({
 	item,
 	fromEnd,
@@ -434,6 +475,7 @@ function UserMessage({
 	}
 	return (
 		<div className="message user">
+			{item.handoff ? <HandoffRecord handoff={item.handoff} /> : null}
 			{item.images.length ? (
 				<div className="message-images">
 					{item.images.map((image, i) => (

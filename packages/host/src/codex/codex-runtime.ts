@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	type AgentRuntimeInfo,
+	handoffDisplayText,
 	type ModelInfo,
 	PierProtocolError,
 	type ThinkingLevel,
@@ -242,7 +243,7 @@ export class CodexRuntime implements AgentRuntime {
 					created: new Date(Number(thread.createdAt ?? 0) * 1000),
 					modified: new Date(Number(thread.updatedAt ?? thread.createdAt ?? 0) * 1000),
 					messageCount: this.messageCount(path),
-					firstMessage: String(thread.preview ?? "").slice(0, 200),
+					firstMessage: handoffDisplayText(String(thread.preview ?? "")).slice(0, 200),
 					...(typeof thread.forkedFromId === "string" ? { parentSessionPath: thread.forkedFromId } : {}),
 				});
 			}

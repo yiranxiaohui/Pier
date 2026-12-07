@@ -13,7 +13,11 @@ import {
 	type EventFrame,
 	type ExtensionReloadSummary,
 	type ExtensionScope,
+	type HandoffBlock,
+	type HandoffInfo,
+	type HandoffSource,
 	type HostInfo,
+	handoffDisplayText,
 	isMethodName,
 	isProtocolCompatible,
 	type KnownMessages,
@@ -27,6 +31,7 @@ import {
 	PierProtocolError,
 	PROTOCOL_VERSION,
 	parseClientFrame,
+	parseHandoffPrompt,
 	type ResourceRuntime,
 	type ResponseFrame,
 	type WorkspaceInfo,
@@ -50,12 +55,13 @@ import {
 import { ContextLimitStore } from "./context-limits.ts";
 import { DiagnosticLog } from "./diagnostic-log.ts";
 import { GitService, samePath } from "./git.ts";
+import { buildHandoffRecord } from "./handoff.ts";
 import { HermesRuntime, type HermesRuntimeOptions } from "./hermes/hermes-runtime.ts";
 import { absoluteHostDirectory, listHostDirectories } from "./host-directories.ts";
 import { hostFileTarget } from "./host-files.ts";
 import { HostProcessManager } from "./host-processes.ts";
 import { HostStatsSampler } from "./host-stats.ts";
-import { errorMessage, type ManagedSession } from "./managed-session.ts";
+import { errorMessage, type ManagedSession, runtimeName } from "./managed-session.ts";
 import { ModelPriceSync } from "./model-price-sync.ts";
 import { LoopbackRelays } from "./oauth-loopback.ts";
 import { OpenCodeRuntime, type OpenCodeRuntimeOptions, opencodeConfigDir } from "./opencode/opencode-runtime.ts";
@@ -163,6 +169,11 @@ export function standaloneUpdateHint(): string | undefined {
 function pierUserAgent(): string {
 	const system = { win32: "Windows", darwin: "Mac OS", linux: "Linux" }[process.platform as string];
 	return `Pier/${PIER_HOST_VERSION}${system ? ` (${system})` : ""}`;
+}
+
+/** The source a handoff record names (1.81). */
+function handoffSourceOf(block: HandoffBlock): HandoffSource {
+	return { sessionId: block.sessionId ?? "", runtime: block.runtime, ...(block.title ? { title: block.title } : {}) };
 }
 
 /** Unauthenticated connections are closed after this long without a successful `host.hello`. */
@@ -275,6 +286,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"session.cleanup",
 	"session.fork",
 	"session.rewind",
+	"session.handoff",
 	"session.rename",
 	"session.prompt",
 	"session.steer",
@@ -446,6 +458,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { workspaceId: params.workspaceId };
 		case "session.archive":
 			return { workspaceId: params.workspaceId, archived: params.archived };
+		case "session.handoff":
+			return { workspaceId: params.workspaceId, source: params.sessionId, runtime: params.runtime ?? "pi" };
 		case "session.cleanup":
 			return {
 				workspaceId: params.workspaceId,
@@ -1115,6 +1129,61 @@ export class PierHost implements RequestHandler {
 		const workspace = this.config.getWorkspace(workspaceId);
 		if (!workspace) throw new PierProtocolError("NOT_FOUND", `Workspace ${workspaceId} not found`);
 		return workspace;
+	}
+
+	/**
+	 * `session.handoff` (1.81): a new session of `runtime` whose first message will carry a record
+	 * of `sessionId` and of the workspace, so another agent continues where that one stopped.
+	 */
+	private async handoffSession(
+		params: ParsedMethodParams<"session.handoff">,
+	): Promise<{ session: ManagedSession; handoff: HandoffInfo }> {
+		const workspace = this.requireWorkspace(params.workspaceId);
+		const source = await this.pool.open(workspace, { sessionId: params.sessionId });
+		if (source.busy) {
+			throw new PierProtocolError(
+				"CONFLICT",
+				"The session is still running or waiting for an answer; let it finish or stop it before handing it off",
+			);
+		}
+		const snapshot = source.snapshot();
+		const title = (snapshot.session.name?.trim() || snapshot.session.firstMessage.trim()).slice(0, 200) || undefined;
+		const [git, commits] = await Promise.all([
+			this.git.status(workspace.path).catch(() => undefined),
+			this.git
+				.log(workspace.path, 5)
+				.then((result) => result.commits)
+				.catch(() => undefined),
+		]);
+		const record = buildHandoffRecord({
+			agent: runtimeName(source.runtimeId),
+			sessionId: source.id,
+			...(title ? { title } : {}),
+			messages: snapshot.messages,
+			...(snapshot.errorMessage ? { errorMessage: snapshot.errorMessage } : {}),
+			workspacePath: workspace.path,
+			...(git ? { git } : {}),
+			...(commits?.length ? { commits } : {}),
+		});
+		const from: HandoffSource = { sessionId: source.id, runtime: source.runtimeId, ...(title ? { title } : {}) };
+		const name = params.name ?? `接续：${(title ?? "未命名会话").replace(/^(?:接续：)+/, "")}`.slice(0, 200);
+		const session = await this.pool.create(workspace, name, params.runtime);
+		session.setPendingHandoff(from, {
+			runtime: source.runtimeId,
+			sessionId: source.id,
+			...(title ? { title } : {}),
+			body: record.body,
+		});
+		return {
+			session,
+			handoff: {
+				source: from,
+				turns: record.turns,
+				shortenedTurns: record.shortenedTurns,
+				omittedTurns: record.omittedTurns,
+				characters: record.body.length,
+			},
+		};
 	}
 
 	/**
@@ -1823,21 +1892,38 @@ export class PierHost implements RequestHandler {
 				return result;
 			},
 			"session.forkPoints": async (_ctx, params) => ({
-				points: await this.pool.require(params.sessionId).forkPoints(),
+				// A handoff record is context, not what the user wrote (1.81).
+				points: (await this.pool.require(params.sessionId).forkPoints()).map((point) => ({
+					...point,
+					text: handoffDisplayText(point.text),
+				})),
 			}),
 			"session.fork": async (_ctx, params) => {
 				const source = this.pool.require(params.sessionId);
 				const { session, selectedText } = await this.pool.fork(source, params.entryId, params.position ?? "before");
+				// Forking before a message that carried a handoff record keeps the record for the fork's
+				// first message (1.81).
+				const parsed = selectedText === undefined ? undefined : parseHandoffPrompt(selectedText);
+				if (parsed?.handoff) session.setPendingHandoff(handoffSourceOf(parsed.handoff), parsed.handoff);
 				this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId });
-				return selectedText === undefined
+				return parsed === undefined
 					? { session: session.summary() }
-					: { session: session.summary(), selectedText };
+					: { session: session.summary(), selectedText: parsed.text };
 			},
 			"session.rewind": async (_ctx, params) => {
 				const session = this.pool.require(params.sessionId);
+				const points = await (async () => session.forkPoints())().catch(() => []);
+				const handoff = parseHandoffPrompt(points.find((p) => p.entryId === params.entryId)?.text ?? "").handoff;
 				await session.rewind(params.entryId);
+				// Going back before the message that carried a handoff record sends it again with the next one.
+				if (handoff) session.setPendingHandoff(handoffSourceOf(handoff), handoff);
 				this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId });
 				return { session: session.summary() };
+			},
+			"session.handoff": async (_ctx, params) => {
+				const { session, handoff } = await this.handoffSession(params);
+				this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId });
+				return { session: session.summary(), handoff };
 			},
 			"session.rename": async (_ctx, params) => {
 				const summary = await this.pool.require(params.sessionId).rename(params.name);
@@ -1885,7 +1971,9 @@ export class PierHost implements RequestHandler {
 			"session.prompt": async (_ctx, params) => {
 				const session = this.pool.require(params.sessionId);
 				const { name, firstMessage } = session.summary();
-				await session.prompt(params.text, params.images, params.streamingBehavior);
+				const prompt = session.withPendingHandoff(params.text);
+				await session.prompt(prompt.text, params.images, params.streamingBehavior);
+				prompt.sent();
 				if (this.sessionTitles && !name && !firstMessage && needsTitle(params.text)) {
 					this.titleSession(session, params.text);
 				}

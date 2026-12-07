@@ -15,7 +15,7 @@ Pier 是编码 Agent 的跨设备工作台：在同一个界面中使用内置�
 
 ## 特性
 
-- **一个界面，五种 Agent**：电脑上的 pi、Claude Code、Codex、OpenCode 和 Hermes Agent，都使用你自己安装、自己管理更新的版本；pi、Claude Code、Codex、OpenCode 可以在 Pier 中一键安装和更新，可选国内镜像或 GitHub 加速线路。原生 CLI 与 Pier 共用会话，可以用 `claude --resume`、`codex resume`、`opencode --session <ID>` 或 `hermes --resume <ID>` 在终端继续。
+- **一个界面，五种 Agent**：电脑上的 pi、Claude Code、Codex、OpenCode 和 Hermes Agent，都使用你自己安装、自己管理更新的版本；pi、Claude Code、Codex、OpenCode 可以在 Pier 中一键安装和更新，可选国内镜像或 GitHub 加速线路。原生 CLI 与 Pier 共用会话，可以用 `claude --resume`、`codex resume`、`opencode --session <ID>` 或 `hermes --resume <ID>` 在终端继续。一个会话做到一半，可以交给另一个 Agent 接着做：Pier 把原会话的对话、改动和工作区状态整理成交接记录交给它。
 - **长任务更省心**：会话底部可调整 pi 服务商的模型窗口或其他 Agent 的会话上限，控制自动压缩的时机；Agent 派出的 Subagent 显示为卡片，可以查看各自的对话并单独停止。
 - **用量一目了然**：「用量统计」汇总所有电脑上 pi、Claude Code、Codex、OpenCode、Hermes（含 Subagent）的 token 用量，按天、Agent、模型、工作区和电脑查看输入、输出、缓存命中与费用，找出最耗 token 的会话；手机上也能看。
 - **多台电脑统一管理**：每台电脑都是一个节点。粘贴配对链接，或通过 SSH 登录 Linux 电脑自动安装 Pier 并配对，那台电脑的工作区和会话与本机的一起列在侧边栏中。

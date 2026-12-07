@@ -12,13 +12,14 @@ import {
 	supportedThinkingLevels,
 	userText,
 } from "@pier/chat-state";
-import type {
-	AgentRuntimeInfo,
-	ApprovalPolicy,
-	ForkPoint,
-	ModelInfo,
-	SessionContextInfo,
-	SessionSummary,
+import {
+	type AgentRuntimeInfo,
+	type ApprovalPolicy,
+	type ForkPoint,
+	handoffDisplayText,
+	type ModelInfo,
+	type SessionContextInfo,
+	type SessionSummary,
 } from "@pier/protocol";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +35,7 @@ import {
 	View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AgentPicker } from "../../../../src/components/AgentPicker.tsx";
 import { Composer } from "../../../../src/components/Composer.tsx";
 import { KeyboardAvoider } from "../../../../src/components/KeyboardAvoider.tsx";
 import { PendingRequests } from "../../../../src/components/PendingRequests.tsx";
@@ -625,7 +627,61 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 	);
 }
 
-type SubSheet = "rename" | "compact" | "fork" | "contextLimit";
+type SubSheet = "rename" | "compact" | "fork" | "contextLimit" | "handoff";
+
+/** What a session continued with another agent starts its composer with (1.81). */
+const HANDOFF_PROMPT = "继续完成上一个会话中未完成的工作。";
+
+/**
+ * Pick the agent that continues the session (`session.handoff`, 1.81). The new session opens
+ * with a first message to edit; the record goes with it when it is sent.
+ */
+function HandoffSheet({ chat, hostId, onClose }: { chat: ChatController; hostId: string; onClose: () => void }) {
+	const store = useStore();
+	const router = useRouter();
+	const p = usePalette();
+	const [runtimes, setRuntimes] = useState<AgentRuntimeInfo[]>();
+	const source = chat.chat.session;
+	useEffect(() => {
+		let alive = true;
+		void store.availableRuntimes().then((list) => {
+			if (alive) setRuntimes(list);
+		});
+		return () => {
+			alive = false;
+		};
+	}, [store]);
+	if (!runtimes) {
+		return (
+			<Sheet onClose={onClose}>
+				<ActivityIndicator style={styles.loading} color={p.accent} />
+			</Sheet>
+		);
+	}
+	const sourceRuntime = source?.runtime ?? "pi";
+	// Other agents first: continuing with the same one is still possible.
+	const sorted = [...runtimes.filter((r) => r.id !== sourceRuntime), ...runtimes.filter((r) => r.id === sourceRuntime)];
+	return (
+		<AgentPicker
+			runtimes={sorted}
+			title="交给哪个 Agent 继续？"
+			subtitle={`新会话会带上“${source ? sessionTitle(source) : "这个会话"}”的对话、改动过的文件和工作区状态，原会话保持不变`}
+			current={sourceRuntime}
+			onPick={async (runtime) => {
+				const summary = store.findSession(chat.sessionId) ?? source;
+				if (!summary) return;
+				const session = await store.handoffSession(summary, runtime, HANDOFF_PROMPT);
+				if (!session) return;
+				onClose();
+				router.push({
+					pathname: "/host/[hostId]/session/[sessionId]",
+					params: { hostId, sessionId: session.id, workspaceId: session.workspaceId },
+				});
+			}}
+			onClose={onClose}
+		/>
+	);
+}
 
 interface ActionItem {
 	key: string;
@@ -677,6 +733,15 @@ function ActionsSheet({
 	}
 	if (caps?.fork !== false) {
 		items.push({ key: "fork", label: "从历史消息分叉", icon: "git-branch-outline", onPress: () => onOpen("fork") });
+	}
+	if (caps?.handoff) {
+		items.push({
+			key: "handoff",
+			label: "用其他 Agent 继续",
+			icon: "swap-horizontal-outline",
+			disabled: running,
+			onPress: () => onOpen("handoff"),
+		});
 	}
 	if (workspace && store.canBrowseFiles()) {
 		items.push({
@@ -827,9 +892,14 @@ export default function SessionScreen() {
 		? sessionTitle({
 				name: state.session.name,
 				firstMessage:
-					state.session.firstMessage || (firstUser && isRole(firstUser, "user") ? userText(firstUser.content) : ""),
+					state.session.firstMessage ||
+					(firstUser && isRole(firstUser, "user") ? handoffDisplayText(userText(firstUser.content)) : ""),
 			})
 		: "会话";
+	// The list is refreshed after `session.rewind`, which may bring the record back (1.81).
+	const pendingHandoff =
+		useMobileState((s) => s.host.sessions[sessionWorkspaceId ?? ""]?.find((x) => x.id === sessionId)?.pendingHandoff) ??
+		state?.session?.pendingHandoff;
 	const running = !!state && isBusy(state.runState);
 	const statusColor = revoked ? p.danger : connection !== "open" ? p.warning : running ? p.accent : p.ok;
 	const levels = supportedThinkingLevels(state?.model);
@@ -923,6 +993,15 @@ export default function SessionScreen() {
 			{chat && state ? (
 				<>
 					<PendingRequests requests={state.pendingUi} respond={(id, response) => void chat.respond(id, response)} />
+					{pendingHandoff && !state.messages.some((m) => m.role === "user") ? (
+						<View style={[styles.queue, { backgroundColor: p.accentSoft }]}>
+							<Icon name="swap-horizontal-outline" size={14} color={p.accentText} />
+							<Text style={[styles.queueText, { color: p.accentText }]} numberOfLines={3}>
+								接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话“{pendingHandoff.title || "未命名会话"}
+								”：发送的第一条消息会带上它的交接记录
+							</Text>
+						</View>
+					) : null}
 					{state.queue.steering.length || state.queue.followUp.length ? (
 						<View style={[styles.queue, { backgroundColor: p.elevated }]}>
 							<Icon name="time-outline" size={14} color={p.muted} />
@@ -939,6 +1018,7 @@ export default function SessionScreen() {
 							model={state.model?.name}
 							thinkingLevel={thinkingLevel}
 							onModelPress={() => setSheet("model")}
+							onHandoff={() => setSheet("handoff")}
 						/>
 					</View>
 				</>
@@ -989,6 +1069,9 @@ export default function SessionScreen() {
 				/>
 			) : null}
 			{chat && sheet === "contextLimit" ? <ContextLimitSheet chat={chat} onClose={() => setSheet(undefined)} /> : null}
+			{chat && sheet === "handoff" ? (
+				<HandoffSheet chat={chat} hostId={hostId} onClose={() => setSheet(undefined)} />
+			) : null}
 			{chat && sheet === "fork" ? (
 				<ForkSheet
 					chat={chat}

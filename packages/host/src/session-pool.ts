@@ -5,6 +5,7 @@ import {
 	type AgentRuntimeId,
 	type AgentRuntimeInfo,
 	DEFAULT_AGENT_RUNTIME,
+	handoffDisplayText,
 	PierProtocolError,
 	type ProgressSettings,
 	type SessionCleanupResult,
@@ -198,6 +199,8 @@ export class SessionPool {
 			...(contextLimit === undefined ? {} : { contextLimit }),
 			...(contextWindow === undefined ? {} : { contextWindow }),
 			onReplaced: (session, previousId) => {
+				// The record of a handoff belongs to the conversation that was replaced.
+				session.setPendingHandoff(undefined);
 				this.sessions.delete(previousId);
 				this.sessions.set(session.id, session);
 				// The new session (pi's `/new`, `/fork`, ...) keeps the limit the old one had.
@@ -389,7 +392,7 @@ export class SessionPool {
 				createdAt: info.created.toISOString(),
 				modifiedAt: info.modified.toISOString(),
 				messageCount: info.messageCount,
-				firstMessage: stripTrailingImageHints(info.firstMessage).slice(0, 200),
+				firstMessage: handoffDisplayText(stripTrailingImageHints(info.firstMessage)).slice(0, 200),
 				...(info.parentSessionPath ? { parentSessionPath: info.parentSessionPath } : {}),
 				active: false,
 				state: "inactive",

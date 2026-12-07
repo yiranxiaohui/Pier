@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { SDKControlInitializeResponse, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
 	type AgentRuntimeInfo,
+	handoffDisplayText,
 	type ModelInfo,
 	PierProtocolError,
 	type SessionCommandInfo,
@@ -279,7 +280,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 				created: new Date(info.createdAt ?? info.lastModified),
 				modified: new Date(info.lastModified),
 				messageCount: existsSync(path) ? this.messageCount(path) : 0,
-				firstMessage: (info.firstPrompt ?? info.summary ?? "").slice(0, 200),
+				firstMessage: handoffDisplayText(info.firstPrompt ?? info.summary ?? "").slice(0, 200),
 			});
 		}
 		return sessions;

@@ -1,5 +1,6 @@
 import {
 	type AssistantBlock,
+	agentRuntimeLabel,
 	buildTranscript,
 	type ChatState,
 	contentText,
@@ -17,7 +18,7 @@ import {
 	toolOutputText,
 	waitingForModelLabel,
 } from "@pier/chat-state";
-import type { SubagentInfo, SubagentStatus } from "@pier/protocol";
+import type { HandoffBlock, SubagentInfo, SubagentStatus } from "@pier/protocol";
 import { memo, useMemo, useState } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { isBusy, truncate } from "../format.ts";
@@ -322,6 +323,33 @@ function Divider({ icon, text }: { icon: IconName; text: string }) {
 	);
 }
 
+/** The record of another session a message carried (`session.handoff`, 1.81), folded. */
+function HandoffRecord({ handoff }: { handoff: HandoffBlock }) {
+	const p = usePalette();
+	const [open, setOpen] = useState(false);
+	return (
+		<View style={[styles.handoff, { borderColor: p.border, backgroundColor: p.card }]}>
+			<Pressable
+				accessibilityRole="button"
+				accessibilityState={{ expanded: open }}
+				onPress={() => setOpen(!open)}
+				style={styles.handoffHeader}
+			>
+				<Icon name="swap-horizontal-outline" size={15} color={p.accentText} />
+				<Text style={[styles.handoffTitle, { color: p.text }]} numberOfLines={2}>
+					接续 {agentRuntimeLabel(handoff.runtime)} 的会话「{handoff.title || "未命名会话"}」
+				</Text>
+				<Icon name={open ? "chevron-up" : "chevron-down"} size={14} color={p.faint} />
+			</Pressable>
+			{open ? (
+				<View style={[styles.handoffBody, { borderColor: p.border }]}>
+					<Markdown text={handoff.body} />
+				</View>
+			) : null}
+		</View>
+	);
+}
+
 /** A user message's text, with the files picked into it on the desktop shown by name. */
 function UserText({ text }: { text: string }) {
 	const p = usePalette();
@@ -344,25 +372,34 @@ function UserText({ text }: { text: string }) {
 const TranscriptRow = memo(function TranscriptRow({ item }: { item: TranscriptItem }) {
 	const p = usePalette();
 	switch (item.kind) {
-		case "user":
+		case "user": {
+			const bubble =
+				item.text || item.images.length ? (
+					<View style={[styles.user, { backgroundColor: p.userBubble }]}>
+						{item.images.map((image, i) => (
+							<Image
+								// biome-ignore lint/suspicious/noArrayIndexKey: images have no id.
+								key={i}
+								source={{ uri: `data:${image.mimeType};base64,${image.data}` }}
+								style={styles.userImage}
+								resizeMode="cover"
+							/>
+						))}
+						{item.text ? (
+							<Text selectable style={[styles.userText, { color: p.text }]}>
+								<UserText text={item.text} />
+							</Text>
+						) : null}
+					</View>
+				) : null;
+			if (!item.handoff) return bubble;
 			return (
-				<View style={[styles.user, { backgroundColor: p.userBubble }]}>
-					{item.images.map((image, i) => (
-						<Image
-							// biome-ignore lint/suspicious/noArrayIndexKey: images have no id.
-							key={i}
-							source={{ uri: `data:${image.mimeType};base64,${image.data}` }}
-							style={styles.userImage}
-							resizeMode="cover"
-						/>
-					))}
-					{item.text ? (
-						<Text selectable style={[styles.userText, { color: p.text }]}>
-							<UserText text={item.text} />
-						</Text>
-					) : null}
+				<View style={styles.handoffWrap}>
+					<HandoffRecord handoff={item.handoff} />
+					{bubble}
 				</View>
 			);
+		}
 		case "assistant":
 			return <AssistantItem blocks={item.blocks} />;
 		case "bash":
@@ -438,6 +475,11 @@ const styles = StyleSheet.create({
 		gap: 6,
 	},
 	userText: { fontSize: 15.5, lineHeight: 22 },
+	handoffWrap: { gap: 8 },
+	handoff: { alignSelf: "stretch", borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.md },
+	handoffHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 9 },
+	handoffTitle: { flex: 1, fontSize: 13.5, lineHeight: 19 },
+	handoffBody: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
 	fileRef: { fontFamily: MONO, fontSize: 13.5 },
 	userImage: { width: 160, height: 120, borderRadius: 12 },
 	assistant: { gap: 10 },

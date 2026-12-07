@@ -143,6 +143,9 @@ describe("completeCliLine", () => {
 		expect(await completeCliLine("/models ", source)).toEqual([["pi", "claude-code", "codex"], ""]);
 		expect(await completeCliLine("/models cl", source)).toEqual([["claude-code"], "cl"]);
 		expect(await completeCliLine("/models codex x", source)).toEqual([[], "x"]);
+		// `/handoff <agent> [message]`: a unique agent is followed by a space for the message.
+		expect(await completeCliLine("/handoff cl", source)).toEqual([["claude-code "], "cl"]);
+		expect(await completeCliLine("/handoff codex fix", source)).toEqual([[], "fix"]);
 		expect(await completeCliLine("/new -a ", source)).toEqual([["pi", "claude-code", "codex"], ""]);
 		expect(await completeCliLine("/new --agent co", source)).toEqual([["codex"], "co"]);
 		expect(await completeCliLine("/new --agent=cl", source)).toEqual([["--agent=claude-code"], "--agent=cl"]);

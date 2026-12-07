@@ -429,6 +429,11 @@ export interface AgentRuntimeCapabilities {
 	fork: boolean;
 	/** `session.rewind` (1.72). Absent from older hosts: unsupported. */
 	rewind?: boolean;
+	/**
+	 * `session.handoff` (1.81): another agent can continue this session in a new session. Absent
+	 * from older hosts: unsupported.
+	 */
+	handoff?: boolean;
 	/** `session.rename`. */
 	rename: boolean;
 	/** `model.set`. */
@@ -510,6 +515,31 @@ export interface SessionSummary {
 	archived?: boolean;
 	/** Agent runtime of the session (1.22). Absent from older hosts, which only run `pi`. */
 	runtime?: AgentRuntimeId;
+	/**
+	 * Set on a session made by `session.handoff` (1.81) until its first message is sent: the host
+	 * puts the record of this source session in front of that message.
+	 */
+	pendingHandoff?: HandoffSource;
+}
+
+/** The session another agent continues (`session.handoff`, 1.81). */
+export interface HandoffSource {
+	sessionId: string;
+	runtime: AgentRuntimeId;
+	/** Name or first message of the source session. */
+	title?: string;
+}
+
+/** What `session.handoff` gives the new session (1.81). */
+export interface HandoffInfo {
+	source: HandoffSource;
+	/** Turns (user messages) of the source session. */
+	turns: number;
+	/** Turns shown only in short, and left out, to keep the record within its size. */
+	shortenedTurns: number;
+	omittedTurns: number;
+	/** Length of the record, in characters. */
+	characters: number;
 }
 
 /** Which sessions `session.cleanup` affects by archive state (1.14). */

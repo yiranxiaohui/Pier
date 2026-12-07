@@ -51,6 +51,7 @@ import {
 	type GitStatus,
 	type GitWorktreeAddResult,
 	type GitWorktreeInfo,
+	type HandoffInfo,
 	type HostDirectoryListing,
 	type HostInfo,
 	type HostStats,
@@ -605,6 +606,17 @@ export const MethodParamsSchemas = {
 	 * the message and everything after it leave the conversation, and the next prompt continues there.
 	 */
 	"session.rewind": z.object({ ...SessionRef, entryId: Id }),
+	/**
+	 * Continue a session with another agent (1.81): create a session of `runtime` (default pi) in the
+	 * workspace, named after the source, whose first message carries a record of the source session
+	 * and the state of the workspace. The source session must not be running.
+	 */
+	"session.handoff": z.object({
+		workspaceId: Id,
+		sessionId: Id,
+		runtime: RuntimeId.optional(),
+		name: z.string().min(1).max(200).optional(),
+	}),
 	"session.rename": z.object({ ...SessionRef, name: z.string().min(1).max(200) }),
 	"session.subscribe": z.object({
 		...SessionRef,
@@ -1222,6 +1234,7 @@ export interface MethodResults {
 	"session.forkPoints": { points: ForkPoint[] };
 	"session.fork": { session: SessionSummary; selectedText?: string };
 	"session.rewind": { session: SessionSummary };
+	"session.handoff": { session: SessionSummary; handoff: HandoffInfo };
 	"session.rename": { session: SessionSummary };
 	"session.subscribe": SubscribeResult;
 	"session.unsubscribe": { unsubscribed: boolean };

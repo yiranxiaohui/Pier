@@ -1,8 +1,16 @@
 import { agentRuntimeLabel, appendDictation, parseSlash } from "@pier/chat-state";
-import type { AgentRuntimeInfo, WorkspaceInfo } from "@pier/protocol";
+import type { AgentRuntimeInfo, HandoffSource, WorkspaceInfo } from "@pier/protocol";
 import { useEffect, useRef, useState } from "react";
 import { draftToPrompt } from "../lib/composer-text.ts";
-import { type Draft, LOCAL_NODE, NEW_CHAT_DRAFT, useAppState, useComputers, useStore } from "../lib/store.tsx";
+import {
+	type Draft,
+	HANDOFF_DRAFT,
+	LOCAL_NODE,
+	NEW_CHAT_DRAFT,
+	useAppState,
+	useComputers,
+	useStore,
+} from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
 import { AgentIcon } from "./AgentIcons.tsx";
 import { composerDropTarget, DraftAttachments, readImages, useComposerInsert } from "./Composer.tsx";
@@ -18,6 +26,7 @@ import {
 	IconImage,
 	IconLoader,
 	IconMonitor,
+	IconRefresh,
 	IconSearch,
 	IconWrench,
 	PierWordmark,
@@ -167,10 +176,13 @@ function AgentPicker({
 	workspace,
 	disabled,
 	runtimes,
+	handoff,
 }: {
 	workspace: WorkspaceInfo;
 	disabled?: boolean;
 	runtimes: AgentRuntimeInfo[];
+	/** The session another agent continues: the picker opens on another agent than its own. */
+	handoff?: HandoffSource | undefined;
 }) {
 	const store = useStore();
 	const node = useAppState((s) => s.workspaceNodes[workspace.id] ?? LOCAL_NODE);
@@ -187,6 +199,18 @@ function AgentPicker({
 		const fallback = pi?.available ? "pi" : runtimes.find((r) => r.available)?.id;
 		if (fallback && fallback !== runtime) store.setNewChatRuntime(workspace.id, fallback);
 	}, [runtime, runtimes, current, pi, store, workspace.id]);
+
+	// Continuing a session starts on another agent than the session's own, when there is one.
+	const handoffFrom = handoff?.sessionId;
+	const handoffRuntime = handoff?.runtime;
+	const picked = useRef<string | undefined>(undefined);
+	useEffect(() => {
+		if (!handoffFrom || !handoffRuntime || picked.current === handoffFrom || !runtimes.length) return;
+		picked.current = handoffFrom;
+		if (runtime !== handoffRuntime) return;
+		const other = runtimes.find((r) => r.available && r.id !== handoffRuntime);
+		if (other) store.setNewChatRuntime(workspace.id, other.id);
+	}, [handoffFrom, handoffRuntime, runtime, runtimes, store, workspace.id]);
 
 	// Only pi: nothing to choose. Without pi the chip stays, to offer installing it.
 	if (pi?.available !== false && !runtimes.some((r) => r.id !== "pi" && r.available)) return null;
@@ -205,7 +229,9 @@ function AgentPicker({
 			</button>
 			{open ? (
 				<div className="dropdown-menu up agents">
-					<div className="dropdown-group-title no-caps">由哪个 Agent 来做？</div>
+					<div className="dropdown-group-title no-caps">
+						{handoff ? "交给哪个 Agent 继续？" : "由哪个 Agent 来做？"}
+					</div>
 					{runtimes.map((r) => {
 						const selected = r.id === runtime;
 						return (
@@ -232,6 +258,7 @@ function AgentPicker({
 										<AgentIcon runtime={r.id} size={14} />
 										{r.name}
 										{r.version ? <span className="mini-tag">{r.version}</span> : null}
+										{handoff && r.id === handoff.runtime ? <span className="mini-tag">原会话</span> : null}
 										{!r.available && installable(r.id) ? <span className="mini-tag">安装</span> : null}
 									</span>
 									<span className="muted">{r.available ? agentDescription(r.id) : (r.reason ?? "不可用")}</span>
@@ -268,17 +295,37 @@ function agentDescription(id: string): string {
 	}
 }
 
+/** What the "continue with another agent" screen says about the session it continues (1.81). */
+function HandoffBanner({ handoff }: { handoff: HandoffSource }) {
+	const store = useStore();
+	return (
+		<div className="handoff-banner">
+			<IconRefresh size={15} />
+			<span className="handoff-banner-text">
+				接续 {agentRuntimeLabel(handoff.runtime)} 的会话
+				<strong>「{handoff.title || "未命名会话"}」</strong>
+				。发送后，Pier 会把它的对话、改动过的文件和工作区的 Git 状态整理成交接记录，放在第一条消息前面交给所选的 Agent。
+			</span>
+			<button type="button" className="ghost" onClick={() => store.cancelHandoff()}>
+				取消
+			</button>
+		</div>
+	);
+}
+
 /**
  * The blank screen opened by "新建会话": pick a workspace, write the first message, and send it.
- * Only then is the session created, after which the view switches to that session.
+ * Only then is the session created, after which the view switches to that session. With
+ * `handoff` it continues that session with another agent (`session.handoff`, 1.81).
  */
-export function NewChatView({ workspaceId }: { workspaceId?: string }) {
+export function NewChatView({ workspaceId, handoff }: { workspaceId?: string; handoff?: HandoffSource | undefined }) {
 	const store = useStore();
 	const workspaces = useAppState((s) => s.workspaces);
 	const workspace = workspaces.find((w) => w.id === workspaceId);
 	const node = useAppState((s) => (workspaceId ? s.workspaceNodes[workspaceId] : undefined));
 	const online = useNodeStatus().online;
-	const [draft, setDraft] = useState<Draft>(() => store.draft(NEW_CHAT_DRAFT));
+	const draftKey = handoff ? HANDOFF_DRAFT : NEW_CHAT_DRAFT;
+	const [draft, setDraft] = useState<Draft>(() => store.draft(draftKey));
 	const [sending, setSending] = useState(false);
 	const [dragging, setDragging] = useState(false);
 	const voice = useVoiceInput(
@@ -295,8 +342,8 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 	}, [workspaceId]);
 
 	useEffect(() => {
-		store.saveDraft(NEW_CHAT_DRAFT, draft);
-	}, [store, draft]);
+		store.saveDraft(draftKey, draft);
+	}, [store, draftKey, draft]);
 
 	useComposerInsert(NEW_CHAT_DRAFT, input, setDraft);
 
@@ -343,11 +390,15 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 
 	return (
 		<div className="workbench-page-shell">
-			<WorkbenchHeader workspace={workspace} title="新建会话" />
+			<WorkbenchHeader workspace={workspace} title={handoff ? "用其他 Agent 继续" : "新建会话"} />
 			<div className="new-chat">
 				<div className="new-chat-hero">
 					<PierWordmark height={48} className="new-chat-symbol" />
-					{workspace ? (
+					{handoff ? (
+						<h1>
+							换一个 Agent，<span className="new-chat-title-secondary">接着做下去。</span>
+						</h1>
+					) : workspace ? (
 						<h1>
 							让想法，<span className="new-chat-title-secondary">从这里开始。</span>
 						</h1>
@@ -357,15 +408,18 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 						</h1>
 					)}
 					<p className="muted">
-						{workspace
-							? node && node !== LOCAL_NODE
-								? `在 ${store.nodeName(node)} 的 ${workspace.name} 中，与 Agent 一起推进工作。`
-								: `在 ${workspace.name} 中，把想法交给 Agent，一起推进工作。`
-							: workspaces.length
-								? "在输入框下方选择对话所在的工作区。"
-								: "先添加一个项目目录作为工作区。"}
+						{handoff
+							? "选择接手的 Agent 和模型，告诉它接下来做什么。原会话保持不变。"
+							: workspace
+								? node && node !== LOCAL_NODE
+									? `在 ${store.nodeName(node)} 的 ${workspace.name} 中，与 Agent 一起推进工作。`
+									: `在 ${workspace.name} 中，把想法交给 Agent，一起推进工作。`
+								: workspaces.length
+									? "在输入框下方选择对话所在的工作区。"
+									: "先添加一个项目目录作为工作区。"}
 					</p>
 					<div className="new-chat-banner">
+						{handoff ? <HandoffBanner handoff={handoff} /> : null}
 						<NoModelsBanner />
 					</div>
 				</div>
@@ -381,7 +435,11 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 							value={draft.text}
 							disabled={sending}
 							placeholder={
-								workspace ? "描述你的任务，也可以粘贴图片或输入 / 使用命令…" : "先选择工作区，再描述你的任务…"
+								handoff
+									? "告诉接手的 Agent 接下来做什么…"
+									: workspace
+										? "描述你的任务，也可以粘贴图片或输入 / 使用命令…"
+										: "先选择工作区，再描述你的任务…"
 							}
 							onChange={(text) => setDraft((d) => ({ ...d, text }))}
 							onOpenFile={(path) => {
@@ -446,9 +504,14 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 										void addFiles(files);
 									}}
 								/>
-								<WorkspacePicker workspace={workspace} disabled={sending} />
+								<WorkspacePicker workspace={workspace} disabled={sending || !!handoff} />
 								{workspace ? (
-									<AgentPicker workspace={workspace} disabled={sending || !online} runtimes={runtimes} />
+									<AgentPicker
+										workspace={workspace}
+										disabled={sending || !online}
+										runtimes={runtimes}
+										handoff={handoff}
+									/>
 								) : null}
 								{workspace ? <PolicyPicker workspace={workspace} /> : null}
 							</div>
@@ -461,14 +524,20 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 									className="round-button send"
 									disabled={!canSend}
 									onClick={() => void send()}
-									title={workspace ? "发送并创建会话（Enter）" : "请先选择工作区"}
+									title={
+										handoff
+											? "交给所选的 Agent 继续（Enter）"
+											: workspace
+												? "发送并创建会话（Enter）"
+												: "请先选择工作区"
+									}
 								>
 									{sending ? <IconLoader size={16} className="spin" /> : <IconArrowUp size={17} />}
 								</button>
 							</div>
 						</div>
 					</div>
-					{workspace ? (
+					{workspace && !handoff ? (
 						<section className="prompt-starters" aria-label="任务灵感">
 							{STARTERS.map((starter) => (
 								<button

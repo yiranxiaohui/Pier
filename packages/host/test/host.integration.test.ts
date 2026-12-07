@@ -524,6 +524,106 @@ describe("sessions end to end", () => {
 		await expectError(client.request("session.rewind", { sessionId: session.id, entryId: "missing" }), "BAD_REQUEST");
 	});
 
+	it("hands a session off to a new session with a record of it (1.81)", async () => {
+		const seen: string[] = [];
+		const lastUserText = (context: { messages: unknown[] }) => {
+			const message = (context.messages as Array<{ role: string; content: unknown }>)
+				.filter((m) => m.role === "user")
+				.at(-1);
+			return typeof message?.content === "string"
+				? message.content
+				: ((message?.content ?? []) as Array<{ text?: string }>).map((part) => part.text ?? "").join("");
+		};
+		t.faux.setResponses([
+			fauxAssistantMessage("I added the remember-me checkbox; tests still fail."),
+			(context) => {
+				seen.push(lastUserText(context));
+				return fauxAssistantMessage("continuing");
+			},
+			(context) => {
+				seen.push(lastUserText(context));
+				return fauxAssistantMessage("edited");
+			},
+		]);
+		const { session: source, rec } = await newSession();
+		await client.request("session.rename", { sessionId: source.id, name: "Remember me" });
+		await client.request("session.prompt", {
+			sessionId: source.id,
+			text: "add a remember-me option to the login page",
+		});
+		await rec.waitForType("agent_settled");
+
+		const { session, handoff } = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: source.id,
+		});
+		expect(session.id).not.toBe(source.id);
+		expect(session).toMatchObject({
+			name: "接续：Remember me",
+			runtime: "pi",
+			pendingHandoff: { sessionId: source.id, runtime: "pi", title: "Remember me" },
+		});
+		expect(handoff).toMatchObject({
+			source: { sessionId: source.id, runtime: "pi", title: "Remember me" },
+			turns: 1,
+			shortenedTurns: 0,
+			omittedTurns: 0,
+		});
+		expect(handoff.characters).toBeGreaterThan(100);
+		const listed = (await client.request("session.list", { workspaceId: workspace.id })).sessions;
+		expect(listed.find((s) => s.id === session.id)?.pendingHandoff?.sessionId).toBe(source.id);
+
+		const rec2 = new Recorder();
+		await client.subscribe(session.id, rec2.handler, { workspaceId: workspace.id });
+		await rec2.waitForType("session.snapshot");
+		await client.request("session.prompt", { sessionId: session.id, text: "继续完成" });
+		await rec2.waitForType("agent_settled");
+		const sent = seen[0] ?? "";
+		expect(sent).toMatch(/^<pier-handoff from="pi" session="[^"]+" title="Remember me">\n/);
+		expect(sent).toContain("**用户**：add a remember-me option to the login page");
+		expect(sent).toContain("I added the remember-me checkbox; tests still fail.");
+		expect(sent).toContain("## 工作区现状（交接时）");
+		expect(sent.endsWith("</pier-handoff>\n\n继续完成")).toBe(true);
+		const snapshot = await client.request("session.snapshot", { sessionId: session.id });
+		expect(snapshot.session.pendingHandoff).toBeUndefined();
+		expect(snapshot.session.firstMessage).toBe("继续完成");
+		const { points } = await client.request("session.forkPoints", { sessionId: session.id });
+		expect(points.map((p) => p.text)).toEqual(["继续完成"]);
+
+		// Editing the first message goes back before it; the record goes with the edit.
+		await client.request("session.rewind", { sessionId: session.id, entryId: points[0]?.entryId ?? "" });
+		expect((await client.request("session.snapshot", { sessionId: session.id })).session.pendingHandoff).toMatchObject({
+			sessionId: source.id,
+			runtime: "pi",
+		});
+		const from = rec2.mark();
+		await client.request("session.prompt", { sessionId: session.id, text: "只修测试" });
+		await rec2.waitForType("agent_settled", from);
+		expect(seen[1]).toMatch(/^<pier-handoff from="pi"[^>]*>\n[\s\S]*<\/pier-handoff>\n\n只修测试$/);
+
+		// A running session cannot be handed off.
+		const release = deferred<void>();
+		t.faux.setResponses([
+			async () => {
+				await release.promise;
+				return fauxAssistantMessage("late");
+			},
+		]);
+		const busyFrom = rec.mark();
+		await client.request("session.prompt", { sessionId: source.id, text: "one more" });
+		await rec.waitFor((f) => f.event.type === "session.status" && f.event.state === "streaming", busyFrom);
+		await expectError(
+			client.request("session.handoff", { workspaceId: workspace.id, sessionId: source.id, runtime: "pi" }),
+			"CONFLICT",
+		);
+		release.resolve();
+		await rec.waitForType("agent_settled", busyFrom);
+		await expectError(
+			client.request("session.handoff", { workspaceId: workspace.id, sessionId: "missing" }),
+			"NOT_FOUND",
+		);
+	});
+
 	it("closes, reopens from the list, and refuses paths outside the workspace", async () => {
 		t.faux.setResponses([fauxAssistantMessage("persisted")]);
 		const { session, rec } = await newSession();

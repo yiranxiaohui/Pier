@@ -41,6 +41,7 @@ export const HERMES_CAPABILITIES: AgentRuntimeCapabilities = {
 	followUp: false,
 	compact: true,
 	fork: false,
+	handoff: true,
 	rename: true,
 	setModel: true,
 	thinking: true,

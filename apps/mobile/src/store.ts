@@ -847,6 +847,33 @@ export class MobileStore {
 		}
 	}
 
+	/**
+	 * Let another agent continue a session (`session.handoff`, 1.81): a new session of `runtime`
+	 * whose first message carries a record of this one. Its composer starts with `text`.
+	 */
+	async handoffSession(
+		source: SessionSummary,
+		runtime: AgentRuntimeId,
+		text: string,
+	): Promise<SessionSummary | undefined> {
+		const conn = this.active;
+		const client = conn?.client;
+		if (!conn || !client) return undefined;
+		try {
+			const { session } = await client.request("session.handoff", {
+				workspaceId: source.workspaceId,
+				sessionId: source.id,
+				...(runtime !== "pi" ? { runtime } : {}),
+			});
+			if (text) this.saveDraft(session.id, text);
+			this.addSession(conn, session);
+			return session;
+		} catch (error) {
+			this.toast("error", `交给其他 Agent 失败：${errorText(error)}`);
+			return undefined;
+		}
+	}
+
 	/** Whether the connected computer can archive sessions (`session.archive`, protocol 1.14). */
 	canArchive(): boolean {
 		return this.hostSpeaks(14);

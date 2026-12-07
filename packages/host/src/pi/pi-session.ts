@@ -4,6 +4,7 @@ import { stripImageHints, userText } from "@pier/chat-state";
 import {
 	type AgentRuntimeCapabilities,
 	type ApprovalDetails,
+	handoffDisplayText,
 	type ImageInput,
 	type ModelInfo,
 	PierProtocolError,
@@ -43,6 +44,7 @@ export const PI_CAPABILITIES: AgentRuntimeCapabilities = {
 	compact: true,
 	fork: true,
 	rewind: true,
+	handoff: true,
 	rename: true,
 	setModel: true,
 	thinking: true,
@@ -340,7 +342,7 @@ export class PiManagedSession extends ManagedSession {
 			cwd: manager.getCwd(),
 			createdAt: header?.timestamp ?? new Date().toISOString(),
 			messageCount: messages.length,
-			firstMessage: firstUser ? stripImageHints(textOf(firstUser.content)).slice(0, 200) : "",
+			firstMessage: firstUser ? handoffDisplayText(stripImageHints(textOf(firstUser.content))).slice(0, 200) : "",
 			...(header?.parentSession ? { parentSessionPath: header.parentSession } : {}),
 		};
 	}

@@ -1,5 +1,5 @@
 import { stripImageHints } from "@pier/chat-state";
-import type { WireEvent } from "@pier/protocol";
+import { handoffDisplayText, type WireEvent } from "@pier/protocol";
 
 /**
  * Pi-shaped transcript for runtimes that are not pi (Claude Code, Codex). Pier's clients render
@@ -386,7 +386,8 @@ export function userContentText(content: UserMessage["content"]): string {
 /** First user prompt of a transcript, for session lists. */
 export function firstPromptOf(messages: TranscriptMessage[]): string {
 	const first = messages.find((m): m is UserMessage => m.role === "user");
-	return first ? stripImageHints(userContentText(first.content)).slice(0, 200) : "";
+	// A handoff record (1.81) is context, not what the user wrote.
+	return first ? handoffDisplayText(stripImageHints(userContentText(first.content))).slice(0, 200) : "";
 }
 
 /** A message without host-only fields. */

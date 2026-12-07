@@ -1,4 +1,10 @@
-import { hasVisibleText, type SubagentInfo, splitThinkingTags } from "@pier/protocol";
+import {
+	type HandoffBlock,
+	hasVisibleText,
+	parseHandoffPrompt,
+	type SubagentInfo,
+	splitThinkingTags,
+} from "@pier/protocol";
 import {
 	type AnyMessage,
 	type AssistantMessage,
@@ -40,7 +46,16 @@ export type AssistantBlock =
 	| ToolBlock;
 
 export type TranscriptItem =
-	| { kind: "user"; key: string; text: string; images: ImagePart[]; timestamp: number }
+	| {
+			kind: "user";
+			key: string;
+			/** What the user wrote, without a handoff record. */
+			text: string;
+			images: ImagePart[];
+			timestamp: number;
+			/** The record of another session this message carried (`session.handoff`, 1.81). */
+			handoff?: HandoffBlock;
+	  }
 	| {
 			kind: "assistant";
 			key: string;
@@ -131,15 +146,18 @@ export function buildTranscript(state: ChatState): TranscriptItem[] {
 	for (const [i, message] of state.messages.entries()) {
 		const key = `m${i}`;
 		switch (message.role) {
-			case "user":
+			case "user": {
+				const { handoff, text } = parseHandoffPrompt(userText((message as { content: unknown }).content));
 				items.push({
 					kind: "user",
 					key,
-					text: userText((message as { content: unknown }).content),
+					text,
 					images: contentImages((message as { content: unknown }).content),
 					timestamp: Number(message.timestamp ?? 0),
+					...(handoff ? { handoff } : {}),
 				});
 				break;
+			}
 			case "assistant": {
 				const assistant = message as AssistantMessage;
 				items.push({

@@ -767,6 +767,69 @@ button.browser-port .muted {
 	white-space: nowrap;
 }
 
+/* The record of another session a first message carried (1.81). */
+.handoff-record {
+	margin-bottom: 8px;
+}
+
+.handoff-record-summary {
+	cursor: default;
+	padding: 3px 6px 3px 4px;
+}
+
+.handoff-record-toggle {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 6px;
+	min-width: 0;
+	padding: 2px 6px;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.handoff-record-toggle > svg:first-child {
+	flex: none;
+	color: var(--info);
+}
+
+.handoff-record-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text);
+}
+
+.handoff-record-caret {
+	flex: none;
+	transition: transform 0.15s var(--ease);
+}
+
+.handoff-record.open .handoff-record-caret {
+	transform: rotate(90deg);
+}
+
+.handoff-record-open {
+	flex: none;
+	padding: 2px 8px;
+	font-size: 12px;
+}
+
+.handoff-record-body {
+	max-height: 420px;
+	text-align: start;
+	padding: 4px 12px 8px;
+	overflow: auto;
+	border-top: 1px solid var(--border);
+	font-size: 12.5px;
+}
+
 .user-context pre {
 	max-height: 260px;
 	margin: 0;

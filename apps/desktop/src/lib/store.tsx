@@ -5,6 +5,7 @@ import {
 	cacheableChatState,
 	localTimeZone,
 	requestCodexSpeed,
+	sessionTitle,
 	stripImageHints,
 	usageSince,
 } from "@pier/chat-state";
@@ -48,6 +49,7 @@ import type {
 	ExtensionResourceType,
 	ExtensionScope,
 	ExtensionUpdateInfo,
+	HandoffSource,
 	HostDirectoryListing,
 	HostInfo,
 	HostStats,
@@ -479,9 +481,10 @@ export interface AppState {
 	selectedSessionId?: string;
 	/**
 	 * The blank "new chat" screen is open. No session exists yet: sending the first message
-	 * creates one in `workspaceId` and switches to it.
+	 * creates one in `workspaceId` and switches to it. With `handoff` (1.81) the new session
+	 * continues that session with another agent (`session.handoff`).
 	 */
-	newChat?: { workspaceId?: string };
+	newChat?: { workspaceId?: string; handoff?: HandoffSource };
 	/**
 	 * The model, thinking level and Codex speed picked on the new-chat screen, per computer (`LOCAL_NODE` or a
 	 * paired computer's id). Unset fields use what the host would pick for a new session. Kept
@@ -626,6 +629,10 @@ const PAIRING_RESULT_TEXT: Record<PairingResolution, string> = {
 const SELECTION_KEY = "pier.selection";
 /** Draft key of the new-chat composer (session ids are UUIDs, so no clash). */
 export const NEW_CHAT_DRAFT = "#new-chat";
+/** The draft of the "continue with another agent" screen (`AppState.newChat.handoff`). */
+export const HANDOFF_DRAFT = "#handoff";
+/** What the "continue with another agent" screen starts with. */
+export const HANDOFF_PROMPT = "继续完成上一个会话中未完成的工作。";
 const FILES_PANEL_KEY = "pier.filesPanel";
 /** The views of the right-hand panel that open as tabs. */
 export type RightPanelTab = "files" | "git" | "browser" | "terminal" | "subagent" | "progress";
@@ -3146,7 +3153,31 @@ export class PierStore {
 	}
 
 	setNewChatWorkspace(workspaceId: string): void {
-		if (this.state.newChat) this.set({ newChat: { workspaceId } });
+		if (this.state.newChat && !this.state.newChat.handoff) this.set({ newChat: { workspaceId } });
+	}
+
+	/**
+	 * Open the "continue with another agent" screen for `session` (`session.handoff`, 1.81): the
+	 * new-chat screen in the session's workspace, where the agent, the model and the first message
+	 * are picked. Sending creates the session.
+	 */
+	startHandoff(session: SessionSummary): void {
+		const title = sessionTitle(session, { full: true });
+		const handoff: HandoffSource = { sessionId: session.id, runtime: session.runtime ?? "pi", title };
+		if (this.state.newChat?.handoff?.sessionId !== session.id) {
+			this.drafts.set(HANDOFF_DRAFT, { text: HANDOFF_PROMPT, images: [] });
+		}
+		this.set({ newChat: { workspaceId: session.workspaceId, handoff }, selectedSessionId: undefined });
+	}
+
+	/** Leave the "continue with another agent" screen for the session it was opened from. */
+	cancelHandoff(): void {
+		const handoff = this.state.newChat?.handoff;
+		if (!handoff) return;
+		this.drafts.delete(HANDOFF_DRAFT);
+		const source = this.findSession(handoff.sessionId);
+		if (source) this.selectSession(source);
+		else this.startNewChat(this.state.newChat?.workspaceId);
 	}
 
 	/** Remember model, thinking level and Codex speed for new chats on the computer of `workspaceId`. */
@@ -3210,9 +3241,19 @@ export class PierStore {
 		const runtime = this.newChatRuntime(workspaceId);
 		const choice = this.state.newChatModel[this.nodeOf(workspaceId)];
 		const speed = runtime === "codex" ? choice?.speed : undefined;
-		const result = await this.callWith(client, "新建会话", (c) =>
-			c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
-		);
+		const handoff = this.state.newChat?.handoff;
+		const draftKey = handoff ? HANDOFF_DRAFT : NEW_CHAT_DRAFT;
+		const result = handoff
+			? await this.callWith(client, "交给其他 Agent", (c) =>
+					c.request("session.handoff", {
+						workspaceId,
+						sessionId: handoff.sessionId,
+						...(runtime !== "pi" ? { runtime } : {}),
+					}),
+				)
+			: await this.callWith(client, "新建会话", (c) =>
+					c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
+				);
 		if (!result) return false;
 		const session = result.session;
 		if (client && choice && (choice.model || choice.thinkingLevel || speed !== undefined)) {
@@ -3229,14 +3270,14 @@ export class PierStore {
 			// The session exists either way; open it but keep the draft unsent so nothing runs
 			// with settings the user did not pick.
 			if (!applied) {
-				this.drafts.delete(NEW_CHAT_DRAFT);
+				this.drafts.delete(draftKey);
 				this.saveDraft(session.id, draft);
 				this.upsertSession(session);
 				this.selectSession(session);
 				return true;
 			}
 		}
-		this.drafts.delete(NEW_CHAT_DRAFT);
+		this.drafts.delete(draftKey);
 		this.saveDraft(session.id, draft);
 		this.autoSend.add(session.id);
 		this.upsertSession(session);

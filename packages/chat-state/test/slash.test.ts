@@ -299,6 +299,7 @@ describe("runtime capabilities", () => {
 				"compact",
 				...(caps ? [] : ["fork"]),
 				"rename",
+				...(caps ? [] : ["handoff"]),
 			]);
 			expect(claude.map((c) => c.name)).toEqual([
 				"clear",
@@ -307,12 +308,27 @@ describe("runtime capabilities", () => {
 				"compact",
 				...(caps ? [] : ["fork"]),
 				"rename",
+				...(caps ? [] : ["handoff"]),
 			]);
 			expect(slashMenu("/clear", codex)).toMatchObject({ kind: "commands", items: [{ name: "clear" }] });
 			expect(resolveSlash("/clear", codex)).toEqual({ kind: "builtin", name: "clear", args: "" });
 			expect(resolveSlash("/thinking high", codex)).toEqual({ kind: "unknown", name: "thinking" });
 			expect(slashMenu("/effort ", claude)).toEqual({ kind: "arguments", command: "effort", query: "" });
 		}
+	});
+
+	it("hands the session to another agent only where the host supports it (1.81)", async () => {
+		expect(builtinCommands(capabilities).some((c) => c.name === "handoff")).toBe(false);
+		expect(builtinCommands({ ...capabilities, handoff: true }, "claude-code").map((c) => c.name)).toContain("handoff");
+		const a = actions();
+		expect(await runBuiltin(target(), "handoff", "", a)).toEqual({ kind: "failed" });
+		expect(a.notes).toEqual(["warning: 这里还不能把会话交给其他 Agent"]);
+		const handoff = vi.fn(() => true);
+		expect(await runBuiltin(target(), "handoff", "", { ...a, handoff })).toEqual({ kind: "done" });
+		expect(handoff).toHaveBeenCalledOnce();
+		const busy = target({ chat: { thinkingLevel: "medium", runState: "streaming" } });
+		expect(await runBuiltin(busy, "handoff", "", { ...a, handoff })).toEqual({ kind: "failed" });
+		expect(handoff).toHaveBeenCalledOnce();
 	});
 
 	it("passes agent commands through even when their names are pi built-ins", () => {

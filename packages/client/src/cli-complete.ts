@@ -51,6 +51,7 @@ export const CLI_COMMANDS: ReadonlyArray<{ name: string; args: boolean }> = [
 	{ name: "status", args: false },
 	{ name: "rename", args: true },
 	{ name: "fork", args: true },
+	{ name: "handoff", args: true },
 	{ name: "steer", args: true },
 	{ name: "follow", args: true },
 	{ name: "abort", args: false },
@@ -179,8 +180,13 @@ export async function completeCliLine(line: string, source: CliCompletionSource)
 			if (before.length) return [[], partial];
 			return complete(modelCandidates(await source.models(), partial), partial);
 		case "models":
+		case "handoff":
 			if (before.length) return [[], partial];
-			return complete(await source.agents(), partial);
+			return complete(
+				await source.agents(),
+				partial,
+				command === "handoff" ? new Set(await source.agents()) : undefined,
+			);
 		case "new": {
 			// `/new [-a|--agent <agent>|--agent=<agent>] [name]`: only the agent completes.
 			const previous = before.at(-1);

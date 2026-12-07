@@ -41,11 +41,19 @@ function agentDescription(id: AgentRuntimeId): string {
 export function AgentPicker({
 	runtimes,
 	workspaceName,
+	title = "由哪个 Agent 来做？",
+	subtitle,
+	current,
 	onPick,
 	onClose,
 }: {
 	runtimes: AgentRuntimeInfo[];
 	workspaceName?: string;
+	title?: string;
+	/** Instead of the workspace line. */
+	subtitle?: string;
+	/** The agent of the session another agent continues (`session.handoff`, 1.81), tagged as such. */
+	current?: AgentRuntimeId;
 	/** Resolves once the session was created (or failed). */
 	onPick: (runtime: AgentRuntimeId) => Promise<void>;
 	onClose: () => void;
@@ -59,8 +67,8 @@ export function AgentPicker({
 		<Sheet onClose={close}>
 			<ScrollView contentContainerStyle={styles.content}>
 				<View style={styles.head}>
-					<Text style={[styles.title, { color: p.text }]}>由哪个 Agent 来做？</Text>
-					{workspaceName ? <Muted>在“{workspaceName}”中新建会话</Muted> : null}
+					<Text style={[styles.title, { color: p.text }]}>{title}</Text>
+					{subtitle ? <Muted>{subtitle}</Muted> : workspaceName ? <Muted>在“{workspaceName}”中新建会话</Muted> : null}
 				</View>
 				<View style={styles.options}>
 					{runtimes.map((r) => {
@@ -98,6 +106,11 @@ export function AgentPicker({
 										{r.version ? (
 											<Text style={[styles.tag, { color: p.muted, backgroundColor: p.elevated }]} numberOfLines={1}>
 												{r.version}
+											</Text>
+										) : null}
+										{current === r.id ? (
+											<Text style={[styles.tag, { color: p.muted, backgroundColor: p.elevated }]} numberOfLines={1}>
+												原会话
 											</Text>
 										) : null}
 									</View>

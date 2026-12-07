@@ -11,6 +11,7 @@ import {
 	IconGitBranch,
 	IconMinimize,
 	IconMore,
+	IconRefresh,
 	IconShield,
 	IconShieldAlert,
 	IconTrash,
@@ -216,6 +217,27 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 								</span>
 							</button>
 						)}
+						{chat.capabilities?.handoff ? (
+							<button
+								type="button"
+								className="dropdown-item"
+								disabled={!session || !(idle || chat.runState === "inactive")}
+								title={
+									idle || chat.runState === "inactive"
+										? "把这个会话的记录交给另一个 Agent，在新会话中继续"
+										: "等 Agent 完成或停止后，才能交给其他 Agent"
+								}
+								onClick={() => {
+									setOpen(false);
+									if (session) store.startHandoff(store.findSession(session.id) ?? session);
+								}}
+							>
+								<span className="menu-label">
+									<IconRefresh size={14} />
+									用其他 Agent 继续…
+								</span>
+							</button>
+						) : null}
 						<button
 							type="button"
 							className={`dropdown-item${confirmClose ? " danger" : ""}`}

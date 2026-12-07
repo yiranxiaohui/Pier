@@ -23,7 +23,7 @@ import type { PierClient } from "@pier/client";
 import type { SessionSummary, WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CodexRuntime } from "../src/codex/codex-runtime.ts";
-import { Recorder, startTestHost, type TestHost } from "./helpers.ts";
+import { fauxAssistantMessage, Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
 const FAKE_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-codex-app-server.mjs");
 
@@ -228,6 +228,76 @@ describe("Codex runtime", () => {
 	it("rejects Fast mode for other runtimes", async () => {
 		const { session } = await client.request("session.create", { workspaceId: workspace.id });
 		await expect(client.request("fast.set", { sessionId: session.id })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+	});
+
+	it("hands sessions off between pi and Codex (1.81)", async () => {
+		const piTexts: string[] = [];
+		const userText = (context: { messages: unknown[] }) => {
+			const message = (context.messages as Array<{ role: string; content: unknown }>)
+				.filter((m) => m.role === "user")
+				.at(-1);
+			return typeof message?.content === "string"
+				? message.content
+				: ((message?.content ?? []) as Array<{ text?: string }>).map((part) => part.text ?? "").join("");
+		};
+		t.faux.setResponses([
+			fauxAssistantMessage("The parser draft is in src/parse.ts."),
+			(context) => {
+				piTexts.push(userText(context));
+				return fauxAssistantMessage("back on pi");
+			},
+		]);
+		const { session: piSession } = await client.request("session.create", { workspaceId: workspace.id });
+		const piOpen = await open(piSession);
+		await client.request("session.prompt", { sessionId: piSession.id, text: "draft the parser" });
+		await piOpen.rec.waitForType("agent_settled");
+
+		// pi → Codex: Codex gets the record in front of the first message.
+		const toCodex = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: piSession.id,
+			runtime: "codex",
+		});
+		expect(toCodex.session).toMatchObject({ runtime: "codex", name: "接续：draft the parser" });
+		const codexOpen = await open(toCodex.session);
+		await client.request("session.prompt", { sessionId: toCodex.session.id, text: "finish it" });
+		await codexOpen.rec.waitForType("agent_settled");
+		const turn = (await runtime().server().request("fake/lastTurn", { threadId: toCodex.session.id })) as {
+			input: Array<{ type: string; text?: string }>;
+		};
+		const sent = turn.input.find((i) => i.type === "text")?.text ?? "";
+		expect(sent).toMatch(/^<pier-handoff from="pi" session="[^"]+" title="draft the parser">\n/);
+		expect(sent).toContain("你将接手 pi 在这个工作区中的工作");
+		expect(sent).toContain("**pi**：The parser draft is in src/parse.ts.");
+		expect(sent.endsWith("\n\nfinish it")).toBe(true);
+		// Clients show what the user wrote, with the record folded.
+		const items = buildTranscript(codexOpen.state());
+		const first = items.find((item) => item.kind === "user");
+		expect(first).toMatchObject({
+			kind: "user",
+			text: "finish it",
+			handoff: { runtime: "pi", title: "draft the parser" },
+		});
+		const listed = (await client.request("session.list", { workspaceId: workspace.id })).sessions;
+		expect(listed.find((s) => s.id === toCodex.session.id)).toMatchObject({ name: "接续：draft the parser" });
+		expect(listed.find((s) => s.id === toCodex.session.id)?.firstMessage).not.toContain("pier-handoff");
+
+		// Codex → pi: the earlier record comes along.
+		const toPi = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: toCodex.session.id,
+			runtime: "pi",
+		});
+		expect(toPi.session.name).toBe("接续：draft the parser");
+		const back = await open(toPi.session);
+		await client.request("session.prompt", { sessionId: toPi.session.id, text: "wrap up" });
+		await back.rec.waitForType("agent_settled");
+		const piText = piTexts[0] ?? "";
+		expect(piText).toMatch(/^<pier-handoff from="codex"/);
+		expect(piText).toContain("你将接手 Codex 在这个工作区中的工作");
+		expect(piText).toContain("更早一次交接的记录（来自 PI 的会话「draft the parser」）");
+		expect(piText).toContain("**用户**：finish it");
+		expect(piText.endsWith("\n\nwrap up")).toBe(true);
 	});
 
 	it("serializes Fast toggles from multiple clients", async () => {

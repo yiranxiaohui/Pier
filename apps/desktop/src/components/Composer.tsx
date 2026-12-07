@@ -214,6 +214,12 @@ export function Composer({
 			return true;
 		},
 		fork: (entryId) => (chat.session ? store.forkSession(chat.session, entryId) : false),
+		handoff: () => {
+			const session = chat.session;
+			if (!session) return false;
+			store.startHandoff(store.findSession(session.id) ?? session);
+			return true;
+		},
 		notify: (level, message) => store.toast(level, message),
 	};
 

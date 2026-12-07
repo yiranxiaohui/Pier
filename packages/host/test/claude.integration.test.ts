@@ -16,7 +16,7 @@ import type { SessionSummary, WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { claudeProjectKey } from "../src/claude/claude-runtime.ts";
 import { FakeClaude, streamText } from "./fake-claude.ts";
-import { Recorder, startTestHost, type TestHost } from "./helpers.ts";
+import { fauxAssistantMessage, Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
 const MODELS = [
 	{
@@ -124,6 +124,68 @@ describe("Claude Code runtime", () => {
 		const models = await client.request("model.list", { workspaceId: workspace.id, runtime: "claude-code" });
 		expect(models.models.map((m) => m.id)).toEqual(["default", "haiku"]);
 		expect(models.current?.id).toBe("default");
+	});
+
+	it("hands sessions off between pi and Claude Code (1.81)", async () => {
+		const claudeTexts: string[] = [];
+		fake.responder = async function* (ctx) {
+			claudeTexts.push(ctx.text);
+			yield {
+				type: "assistant",
+				message: { id: "msg_handoff", content: [{ type: "text", text: "Login form updated; tests left." }] },
+			};
+		};
+		const piTexts: string[] = [];
+		t.faux.setResponses([
+			fauxAssistantMessage("Started the login form."),
+			(context) => {
+				const user = (context.messages as Array<{ role: string; content: unknown }>).filter((m) => m.role === "user");
+				const content = user.at(-1)?.content;
+				piTexts.push(
+					typeof content === "string"
+						? content
+						: ((content ?? []) as Array<{ text?: string }>).map((part) => part.text ?? "").join(""),
+				);
+				return fauxAssistantMessage("done");
+			},
+		]);
+		const { session: piSession } = await client.request("session.create", { workspaceId: workspace.id });
+		const pi = await open(piSession);
+		await client.request("session.prompt", { sessionId: piSession.id, text: "build the login form" });
+		await pi.rec.waitForType("agent_settled");
+
+		const toClaude = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: piSession.id,
+			runtime: "claude-code",
+		});
+		expect(toClaude.session).toMatchObject({ runtime: "claude-code", name: "接续：build the login form" });
+		const claude = await open(toClaude.session);
+		await client.request("session.prompt", { sessionId: toClaude.session.id, text: "add the tests" });
+		await claude.rec.waitForType("agent_settled");
+		expect(claudeTexts[0]).toMatch(/^<pier-handoff from="pi" session="[^"]+" title="build the login form">\n/);
+		expect(claudeTexts[0]).toContain("**pi**：Started the login form.");
+		expect(claudeTexts[0]?.endsWith("\n\nadd the tests")).toBe(true);
+		const first = buildTranscript(claude.state()).find((item) => item.kind === "user");
+		expect(first).toMatchObject({ text: "add the tests", handoff: { runtime: "pi" } });
+
+		// Reopened from Claude Code's own file, the record is still there and the title is the name.
+		await client.request("session.close", { sessionId: toClaude.session.id });
+		const listed = (await client.request("session.list", { workspaceId: workspace.id })).sessions.find(
+			(s) => s.id === toClaude.session.id,
+		);
+		expect(listed?.firstMessage).toBe("add the tests");
+		const toPi = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: toClaude.session.id,
+		});
+		expect(toPi.session.runtime).toBe("pi");
+		const back = await open(toPi.session);
+		await client.request("session.prompt", { sessionId: toPi.session.id, text: "review it" });
+		await back.rec.waitForType("agent_settled");
+		expect(piTexts[0]).toMatch(/^<pier-handoff from="claude-code"/);
+		expect(piTexts[0]).toContain("**Claude Code**：Login form updated; tests left.");
+		expect(piTexts[0]).toContain("更早一次交接的记录（来自 PI 的会话「build the login form」）");
 	});
 
 	it("streams a reply, asks for approval, and stores the session", async () => {

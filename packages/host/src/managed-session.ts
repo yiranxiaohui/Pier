@@ -4,6 +4,10 @@ import {
 	type AgentRuntimeId,
 	type CodexSpeed,
 	type EventFrame,
+	formatHandoffPrompt,
+	type HandoffBlock,
+	type HandoffSource,
+	handoffDisplayText,
 	type ImageInput,
 	type KnownMessages,
 	knownPrefix,
@@ -170,6 +174,8 @@ export abstract class ManagedSession {
 	private progressWriting: AbortController | undefined;
 	/** Why the last progress update could not be written. */
 	private progressError: string | undefined;
+	/** The record `session.handoff` (1.81) puts in front of the first message, until it is sent. */
+	private handoff: { source: HandoffSource; block: HandoffBlock } | undefined;
 	lastActivity = Date.now();
 
 	protected constructor(protected readonly options: ManagedSessionOptions) {
@@ -222,6 +228,33 @@ export abstract class ManagedSession {
 	/** Whether the session must stay loaded (running work or waiting for a UI answer). */
 	get busy(): boolean {
 		return this.runState !== "idle" || this.bridge.pendingRequests.length > 0;
+	}
+
+	/** The session whose record waits for this session's next message (`session.handoff`, 1.81). */
+	get pendingHandoff(): HandoffSource | undefined {
+		return this.handoff?.source;
+	}
+
+	/** Put `block` in front of the next message (`session.handoff`, 1.81); undefined drops it. */
+	setPendingHandoff(source: HandoffSource, block: HandoffBlock): void;
+	setPendingHandoff(source: undefined): void;
+	setPendingHandoff(source: HandoffSource | undefined, block?: HandoffBlock): void {
+		this.handoff = source && block ? { source, block } : undefined;
+	}
+
+	/**
+	 * The text to send for a prompt: with the pending handoff record in front (1.81), which `sent`
+	 * then drops. Slash commands go as they are and leave the record for the next message.
+	 */
+	withPendingHandoff(text: string): { text: string; sent: () => void } {
+		const pending = this.handoff;
+		if (!pending || text.trimStart().startsWith("/")) return { text, sent: () => {} };
+		return {
+			text: formatHandoffPrompt(pending.block, text),
+			sent: () => {
+				if (this.handoff === pending) this.handoff = undefined;
+			},
+		};
 	}
 
 	protected acquireLock(file: string | undefined): void {
@@ -489,13 +522,14 @@ export abstract class ManagedSession {
 			createdAt: d.createdAt,
 			modifiedAt: new Date(this.lastActivity).toISOString(),
 			messageCount: d.messageCount,
-			firstMessage: d.firstMessage,
+			firstMessage: handoffDisplayText(d.firstMessage),
 			...(d.parentSessionPath ? { parentSessionPath: d.parentSessionPath } : {}),
 			active: true,
 			state: this.runState,
 			pendingUi: this.bridge.pendingRequests.length,
 			...(this.options.isArchived?.(this.id) ? { archived: true } : {}),
 			runtime: this.runtimeId,
+			...(this.handoff ? { pendingHandoff: this.handoff.source } : {}),
 		};
 	}
 

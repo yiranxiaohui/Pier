@@ -59,6 +59,44 @@
 	margin: 16px 0 0;
 }
 
+/* The session another agent continues, above the composer of the handoff screen (1.81). */
+.handoff-banner {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	margin: 18px auto 0;
+	padding: 10px 12px;
+	max-width: var(--content-width);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--info-soft);
+	color: var(--text);
+	font-size: 13px;
+	line-height: 1.7;
+}
+
+.handoff-banner > .icon-svg {
+	flex: none;
+	margin-top: 4px;
+	color: var(--info);
+}
+
+.handoff-banner-text {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.handoff-banner-text strong {
+	font-weight: 600;
+}
+
+.handoff-banner button {
+	flex: none;
+	font-size: 12px;
+	padding: 2px 10px;
+}
+
 .new-chat-bottom {
 	flex: none;
 	margin-bottom: auto;
