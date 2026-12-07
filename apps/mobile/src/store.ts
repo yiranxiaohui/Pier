@@ -4,9 +4,12 @@ import {
 	type ClientState,
 	type ConnectionRoute,
 	createSecureSocketFactory,
+	type DirectoryPage,
+	type DirectoryTarget,
 	type PairingPhase,
 	PierClient,
 	pairWithHost,
+	readDirectoryPage,
 	resourceRequestTimeoutMs,
 } from "@pier/client";
 import { ChannelError, fromBase64Url, type KeyPair, PairingUriError, parsePairingUri, toBase64Url } from "@pier/crypto";
@@ -19,7 +22,6 @@ import {
 	type ExtensionResourceInfo,
 	type ExtensionScope,
 	type ExtensionUpdateInfo,
-	type HostDirectoryListing,
 	type HostInfo,
 	type HostProcesses,
 	type HostStats,
@@ -654,11 +656,11 @@ export class MobileStore {
 		return this.hostSpeaks(10);
 	}
 
-	/** Subdirectories of a directory on the connected computer (its home directory by default). */
-	async listDirectories(path?: string): Promise<HostDirectoryListing> {
+	/** A page of the directory picker on the connected computer. */
+	async listDirectories(target?: DirectoryTarget): Promise<DirectoryPage> {
 		const client = this.client;
 		if (!client) throw new Error("尚未连接到电脑");
-		return client.request("host.listDirectories", path ? { path } : {});
+		return readDirectoryPage(client, target);
 	}
 
 	/** Add a directory of the connected computer as a workspace. Resolves to it, or `undefined` on failure. */

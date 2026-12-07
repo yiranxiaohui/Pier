@@ -57,7 +57,7 @@ import { DiagnosticLog } from "./diagnostic-log.ts";
 import { GitService, samePath } from "./git.ts";
 import { buildHandoffRecord } from "./handoff.ts";
 import { HermesRuntime, type HermesRuntimeOptions } from "./hermes/hermes-runtime.ts";
-import { absoluteHostDirectory, listHostDirectories } from "./host-directories.ts";
+import { absoluteHostDirectory, listHostDirectories, listHostDrives } from "./host-directories.ts";
 import { hostFileTarget } from "./host-files.ts";
 import { HostProcessManager } from "./host-processes.ts";
 import { HostStatsSampler } from "./host-stats.ts";
@@ -1505,6 +1505,7 @@ export class PierHost implements RequestHandler {
 			"host.info": () => this.info(),
 			"host.logs": () => ({ lines: this.diagnostics.read() }),
 			"host.listDirectories": (_ctx, params) => listHostDirectories(params?.path),
+			"host.listDrives": () => listHostDrives(),
 			"host.files": async (_ctx, params) => {
 				const target = hostFileTarget(params.directory);
 				const { directory } = target;

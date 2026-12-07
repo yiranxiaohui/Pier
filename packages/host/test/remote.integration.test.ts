@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import {
 	CLOSE_DEVICE_REVOKED,
 	createSecureSocketFactory,
@@ -236,6 +236,16 @@ describe("remote access", () => {
 		mkdirSync(extraDir);
 		const listing = await phone.request("host.listDirectories", { path: t.root });
 		expect(listing.entries.map((e) => e.name)).toContain("phone-project");
+		const { drives } = await phone.request("host.listDrives");
+		if (process.platform === "win32") {
+			expect(drives).toContain(parse(process.env.SystemRoot ?? "C:\\Windows").root.toUpperCase());
+			const tempDrive = parse(t.root).root.toUpperCase();
+			if (/^[A-Z]:\\$/.test(tempDrive)) expect(drives).toContain(tempDrive);
+			expect(drives).toEqual([...new Set(drives)].sort());
+			for (const drive of drives) expect(drive).toMatch(/^[A-Z]:\\$/);
+		} else {
+			expect(drives).toEqual([]);
+		}
 		const added = (await phone.request("workspace.add", { path: extraDir })).workspace;
 		expect((await desktop.request("workspace.list")).workspaces.map((w) => w.id)).toContain(added.id);
 		expect(

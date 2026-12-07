@@ -251,6 +251,8 @@ export const MethodParamsSchemas = {
 	 * a workspace on another computer. Omit `path` for the user's home directory.
 	 */
 	"host.listDirectories": z.object({ path: z.string().min(1).max(4096).optional() }).optional(),
+	/** Logical drive roots visible to the Windows host user (1.82). */
+	"host.listDrives": z.object({}).optional(),
 	/** Host file transfers outside registered workspaces (1.57). File paths are relative to directory. */
 	"host.files": z.object({ directory: z.string().min(1).max(4096).optional() }),
 	"host.readBytes": z.object({
@@ -1161,6 +1163,7 @@ export interface MethodResults {
 	"host.info": HostInfo;
 	"host.logs": { lines: string[] };
 	"host.listDirectories": HostDirectoryListing;
+	"host.listDrives": { drives: string[] };
 	"host.files": WorkspaceFilesResult & { directory: string; parent?: string; separator: string };
 	"host.readBytes": WorkspaceFileBytes;
 	"host.uploadStart": WorkspaceUploadStart;

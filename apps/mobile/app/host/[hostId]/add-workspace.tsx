@@ -1,4 +1,5 @@
-import type { HostDirectoryEntry, HostDirectoryListing } from "@pier/protocol";
+import { canListDrives, type DirectoryPage, type DirectoryTarget, WINDOWS_DRIVES } from "@pier/client";
+import type { HostDirectoryEntry } from "@pier/protocol";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
@@ -20,14 +21,21 @@ function directoryBaseName(path: string, separator: string): string {
 
 /** Browse the connected computer's directories and add one as a workspace. */
 export default function AddWorkspace() {
+	const { hostId } = useLocalSearchParams<{ hostId: string }>();
+	return <HostDirectoryPicker key={hostId} hostId={hostId} />;
+}
+
+function HostDirectoryPicker({ hostId }: { hostId: string }) {
 	const store = useStore();
 	const router = useRouter();
 	const p = usePalette();
 	const insets = useSafeAreaInsets();
-	const { hostId } = useLocalSearchParams<{ hostId: string }>();
 	const hostName = useMobileState((s) => s.hosts.find((h) => h.hostId === hostId)?.hostName ?? "电脑");
 	const online = useMobileState((s) => s.host.hostId === hostId && s.host.connection === "open");
-	const [listing, setListing] = useState<HostDirectoryListing>();
+	const hasDrives = useMobileState((s) => s.host.hostId === hostId && canListDrives(s.host.info));
+	const [page, setPage] = useState<DirectoryPage>();
+	const listing = page?.directory;
+	const showingDrives = !!page && !listing;
 	const [input, setInput] = useState("");
 	const [error, setError] = useState<string>();
 	const [loading, setLoading] = useState(false);
@@ -36,32 +44,36 @@ export default function AddWorkspace() {
 	const request = useRef(0);
 
 	const load = useCallback(
-		async (path?: string) => {
+		async (target?: DirectoryTarget) => {
+			if (!online) return;
 			const id = ++request.current;
 			setLoading(true);
 			setError(undefined);
+			if (target === WINDOWS_DRIVES) {
+				setPage({ entries: [] });
+				setInput("");
+			}
 			try {
-				const result = await store.listDirectories(path);
+				const result = await store.listDirectories(target);
 				if (request.current !== id) return;
-				setListing(result);
-				setInput(result.path);
+				setPage(result);
+				setInput(result.directory?.path ?? "");
 			} catch (e) {
 				if (request.current === id) setError(errorText(e));
 			} finally {
 				if (request.current === id) setLoading(false);
 			}
 		},
-		[store],
+		[store, online],
 	);
 
 	// Start in the computer's home directory once connected.
 	useEffect(() => {
-		if (online && !listing && !loading && !error) void load();
-	}, [online, listing, loading, error, load]);
+		if (online && !page && !loading && !error) void load();
+	}, [online, page, loading, error, load]);
 
-	const entries = (listing?.entries ?? []).filter((e) => showHidden || !e.name.startsWith("."));
-	const hiddenCount = (listing?.entries.length ?? 0) - entries.length;
-	const name = listing ? directoryBaseName(listing.path, listing.separator) : "…";
+	const entries = (page?.entries ?? []).filter((e) => showHidden || !e.name.startsWith("."));
+	const hiddenCount = (page?.entries.length ?? 0) - entries.length;
 
 	const add = async () => {
 		if (!listing || adding) return;
@@ -80,12 +92,12 @@ export default function AddWorkspace() {
 	const renderItem = ({ item }: { item: HostDirectoryEntry }) => (
 		<Pressable
 			testID={`directory-${item.name}`}
-			disabled={loading}
+			disabled={!online || adding || (loading && !showingDrives)}
 			onPress={() => void load(item.path)}
 			style={({ pressed }) => [styles.item, { borderColor: p.border, backgroundColor: pressed ? p.elevated : p.card }]}
 		>
 			<View style={[styles.folder, { backgroundColor: p.accentSoft }]}>
-				<Icon name={item.symlink ? "link" : "folder"} size={17} color={p.accent} />
+				<Icon name={showingDrives ? "server-outline" : item.symlink ? "link" : "folder"} size={17} color={p.accent} />
 			</View>
 			<Text style={[styles.itemName, { color: p.text }]} numberOfLines={1}>
 				{item.name}
@@ -106,18 +118,27 @@ export default function AddWorkspace() {
 							icon="arrow-up"
 							label="上一级目录"
 							tone="elevated"
-							disabled={!listing?.parent || loading}
-							onPress={() => listing?.parent && void load(listing.parent)}
+							disabled={!page?.parent || loading || adding || !online}
+							onPress={() => void load(page?.parent)}
 							testID="directory-up"
 						/>
 						<IconButton
 							icon="home-outline"
 							label="主目录"
 							tone="elevated"
-							disabled={loading || !online}
+							disabled={loading || adding || !online}
 							onPress={() => void load(listing?.home)}
 							testID="directory-home"
 						/>
+						{hasDrives ? (
+							<Button
+								title="此电脑"
+								small
+								disabled={!online || adding || (showingDrives && loading)}
+								onPress={() => void load(WINDOWS_DRIVES)}
+								testID="directory-drives"
+							/>
+						) : null}
 						<TextInput
 							testID="directory-path-input"
 							value={input}
@@ -127,7 +148,7 @@ export default function AddWorkspace() {
 								if (path) void load(path);
 							}}
 							returnKeyType="go"
-							placeholder="输入绝对路径后前往"
+							placeholder={showingDrives ? "此电脑" : "输入绝对路径后前往"}
 							placeholderTextColor={p.faint}
 							autoCapitalize="none"
 							autoCorrect={false}
@@ -139,25 +160,30 @@ export default function AddWorkspace() {
 				<FlatList
 					style={styles.flex}
 					contentContainerStyle={styles.list}
-					data={error ? [] : entries}
+					data={error && !showingDrives ? [] : entries}
 					keyExtractor={(e) => e.path}
 					renderItem={renderItem}
 					keyboardShouldPersistTaps="handled"
+					ListHeaderComponent={
+						error ? (
+							<View style={styles.errorBox}>
+								<Icon name="alert-circle-outline" size={26} color={p.danger} />
+								<Text style={[styles.errorText, { color: p.danger }]}>{error}</Text>
+							</View>
+						) : null
+					}
 					ListEmptyComponent={
-						<View style={styles.empty}>
-							{error ? (
-								<View style={styles.errorBox}>
-									<Icon name="alert-circle-outline" size={26} color={p.danger} />
-									<Text style={[styles.errorText, { color: p.danger }]}>{error}</Text>
-								</View>
-							) : !online && !listing ? (
-								<Muted>等待连接到电脑…</Muted>
-							) : !listing || loading ? (
-								<ActivityIndicator color={p.accent} />
-							) : (
-								<Muted>没有子目录</Muted>
-							)}
-						</View>
+						error ? null : (
+							<View style={styles.empty}>
+								{!online && !page ? (
+									<Muted>等待连接到电脑…</Muted>
+								) : !page || loading ? (
+									<ActivityIndicator color={p.accent} />
+								) : (
+									<Muted>{showingDrives ? "没有可用的驱动器" : "没有子目录"}</Muted>
+								)}
+							</View>
+						)
 					}
 					ListFooterComponent={
 						listing?.truncated ? (
@@ -173,17 +199,19 @@ export default function AddWorkspace() {
 						{ borderColor: p.border, backgroundColor: p.bg, paddingBottom: Math.max(insets.bottom, 12) },
 					]}
 				>
-					<View style={styles.hiddenRow}>
-						<Muted style={styles.flex}>显示隐藏目录{hiddenCount > 0 ? `（${hiddenCount}）` : ""}</Muted>
-						<Switch value={showHidden} onValueChange={setShowHidden} testID="directory-show-hidden" />
-					</View>
+					{!showingDrives && (
+						<View style={styles.hiddenRow}>
+							<Muted style={styles.flex}>显示隐藏目录{hiddenCount > 0 ? `（${hiddenCount}）` : ""}</Muted>
+							<Switch value={showHidden} onValueChange={setShowHidden} testID="directory-show-hidden" />
+						</View>
+					)}
 					{listing ? (
 						<Text style={[styles.selected, { color: p.faint }]} numberOfLines={1} ellipsizeMode="head">
 							{listing.path}
 						</Text>
 					) : null}
 					<Button
-						title={`添加「${name}」为工作区`}
+						title={listing ? `添加「${directoryBaseName(listing.path, listing.separator)}」为工作区` : "添加工作区"}
 						icon="add"
 						variant="primary"
 						loading={adding}

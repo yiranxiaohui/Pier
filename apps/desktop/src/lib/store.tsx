@@ -11,8 +11,11 @@ import {
 import {
 	CLOSE_DEVICE_REVOKED,
 	type ClientState,
+	type DirectoryPage,
+	type DirectoryTarget,
 	isConnectionLost,
 	PierClient,
+	readDirectoryPage,
 	resourceRequestTimeoutMs,
 } from "@pier/client";
 import type {
@@ -48,7 +51,6 @@ import type {
 	ExtensionResourceType,
 	ExtensionScope,
 	ExtensionUpdateInfo,
-	HostDirectoryListing,
 	HostInfo,
 	HostStats,
 	MethodName,
@@ -3081,14 +3083,14 @@ export class PierStore {
 		return this.canManage(this.state.node);
 	}
 
-	/** Subdirectories of a directory on a computer (its home directory by default). */
+	/** A page of the directory picker on the selected computer. */
 	async listDirectories(
-		path?: string,
+		target?: DirectoryTarget,
 		node = this.state.directoryPicker?.node ?? LOCAL_NODE,
-	): Promise<HostDirectoryListing> {
+	): Promise<DirectoryPage> {
 		const client = this.clients.get(node);
 		if (!client) throw new Error("尚未连接到 Pier Host");
-		return client.request("host.listDirectories", path ? { path } : {});
+		return readDirectoryPage(client, target);
 	}
 
 	/**
