@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "pier-desktop"
-version = "0.3.24"
+version = "0.3.25"
 dependencies = [
  "base64 0.22.1",
  "cc",
