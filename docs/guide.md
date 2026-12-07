@@ -95,6 +95,8 @@ Linux 单文件统一以 `pier-v<版本>-linux-<架构>` 发布。v0.2.57 是最
 
 **Linux NVIDIA 显卡兼容**：桌面端启动时检测 NVIDIA 显卡，自动设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`，避免 WebKitGTK 在 DGX Spark（GB10）等设备上因 `Failed to create GBM buffer` / `DRM_IOCTL_MODE_CREATE_DUMB failed` 显示白屏。已显式设置该环境变量时保留原值。旧版 AppImage 可用 `WEBKIT_DISABLE_DMABUF_RENDERER=1 ./pier-desktop-*.AppImage` 启动（请将文件名替换为实际下载的文件），`.deb` 安装后可用 `WEBKIT_DISABLE_DMABUF_RENDERER=1 pier` 启动。使用当前桌面用户运行，无需 `sudo`。
 
+**Windows 上启动较慢**：pi 由一千多个小文件组成，Microsoft Defender 会在读取时逐个扫描还没扫描过的文件，扫描结果也不会一直保留，所以开机后（或隔一段时间）第一次打开 Pier 时加载 pi 可能要好几秒到十几秒，紧接着再打开会快很多。加载期间窗口照常显示工作区，pi 的会话列表稍后出现；「设置 → 日志」中的 `listening on … after … ms` 和 `loaded pi … in … ms` 两行分别记录 Host 自身启动和加载 pi 的耗时。开启「设置 → 常规 → 开机自启」后，Pier 在登录时就在托盘中启动并加载 pi，打开窗口时无需再等。也可以把 pi 所在的目录（日志中 `loaded pi … from` 之后的路径所在的 `node_modules`）加入 Defender 的排除项，但这样 Defender 也不再检查这些文件，请自行权衡。
+
 **Windows 安装程序语言**：NSIS 安装 / 卸载程序内置英文、简体中文和繁体中文（`bundle.windows.nsis.languages`），按 Windows 的界面语言自动选择，不弹出语言选择框；系统语言不在列表中时使用英文。
 
 **macOS 文件对话框语言**：文件与目录选择窗口的系统按钮、搜索框和侧栏按 macOS 首选语言显示，支持英文、简体中文和繁体中文；如果在「系统设置 → 通用 → 语言与地区 → 应用程序」中为 Pier 单独指定了语言，则以该设置为准。更改语言后，需要从托盘或「设置 → 常规 → 退出 Pier」完整退出并重新打开；关闭窗口只会隐藏到托盘。
@@ -148,7 +150,7 @@ Linux 单文件统一以 `pier-v<版本>-linux-<架构>` 发布。v0.2.57 是最
 
 ### pi
 
-pi 不再内置在 Pier 中，也不再由 Pier 固定版本：和 Claude Code、Codex 一样，Pier 使用这台电脑上你自己安装的 pi，版本由你管理。Pier Host 启动时从这份安装加载 pi，与终端里的 `pi` 共用会话、模型与凭据、扩展、技能和 `~/.pi/agent/settings.json`。Pier 需要 pi 1.5.2 或更新的版本。
+pi 不再内置在 Pier 中，也不再由 Pier 固定版本：和 Claude Code、Codex 一样，Pier 使用这台电脑上你自己安装的 pi，版本由你管理。Pier Host 启动后从这份安装加载 pi，与终端里的 `pi` 共用会话、模型与凭据、扩展、技能和 `~/.pi/agent/settings.json`。Pier 需要 pi 1.5.2 或更新的版本。Host 不等 pi 加载完就开始工作：窗口先显示工作区，侧边栏状态显示「正在加载 pi…」，pi 的会话列表在加载完成后出现。
 
 - **安装**：在「设置 → Agent 配置 → pi → 安装与更新」点击「安装」，Pier 会在所选电脑上运行 pi 的官方安装程序（从 pi.dev 下载），在 `~/.local/bin`（Windows 为 `%USERPROFILE%\.pi\agent\bin`）建立 `pi` 命令并把该目录加入用户 `PATH`，重新打开终端即可运行 `pi`；安装完成后无需重启 Pier，pi 会话立即可用。也可以自己在终端安装：`curl -fsSL https://pi.dev/install.sh | sh`（Windows：`powershell -c "irm https://pi.dev/install.ps1 | iex"`）或 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`，Pier 会自动找到它。pi 需要 Node.js 22.19 或更新版本及 npm；Pier 的安装程序在没有终端的环境中运行，不会代为安装 Node.js。点击「安装」时 Pier 先检查所选电脑上的 Node.js 与 npm，缺少或版本过旧时不运行安装程序，而是说明缺什么，并提供「复制安装命令」（Windows 为 `winget install OpenJS.NodeJS.LTS`，装有 Homebrew 的 macOS 为 `brew install node`）和 nodejs.org 下载页。装好 Node.js 后直接再点「安装」即可：每次安装前 Pier 都会重新读取用户的 `PATH`（Windows 读取系统与用户环境变量，macOS / Linux 的桌面端和远程电脑上的 Pier 服务重新询问登录 shell，所以用 nvm、fnm 等装的 Node.js 也能找到），无需重启 Pier。「下载线路」可选官方或 npmmirror 国内镜像（npm 从 registry.npmmirror.com 下载 pi 的包）。
 - **更新**：pi 自己管理更新，在终端运行 `pi update`，或在同一页面点击「更新到最新版本」（Pier 会运行 `pi update`）。Pier Host 继续使用启动时加载的 pi，重启 Host 后才使用新版本；页面会提示已安装的新版本，本机可直接点「重启 Host」。同一页面的「后台自动更新」默认开启：Pier 运行时每六小时向 pi.dev 查询一次，有新的正式版时用上次手动安装的下载线路运行 `pi update`，同样在重启 Host 后生效；关闭开关会取消正在进行的检查，已开始的 `pi update` 会运行完。没有安装 pi 时不会自动安装。pi 在 Windows 上只能自己更新官方安装程序、npm 和 pnpm 装的 pi：用 bun 全局安装的 pi 不在后台更新，点「更新到最新版本」失败时 Pier 会给出 `bun add -g @earendil-works/pi-coding-agent@latest` 命令，或者卸载后改用官方安装程序。

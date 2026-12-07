@@ -668,8 +668,9 @@ class Cli {
 		const hostParts = [
 			host?.hostName ?? "host",
 			host?.version ? `Pier ${host.version}` : "",
-			// "" since 1.61: pi is the user's own installation and this host has none (see /agents).
-			host?.piVersion === "" ? "no pi" : `pi ${host?.piVersion ?? "?"}`,
+			// "" since 1.61: pi is the user's own installation and this host has none (see /agents),
+			// or (1.83) has not finished loading it.
+			host?.piVersion === "" ? (host.piLoading ? "loading pi" : "no pi") : `pi ${host?.piVersion ?? "?"}`,
 		];
 		const pairs: Array<[string, string]> = [
 			[

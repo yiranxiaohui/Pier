@@ -122,10 +122,26 @@ async function main() {
 		client: { name: "smoke", version: "0" },
 		token: ready.token,
 	});
-	if (hello.host.piVersion !== piVersion) fail(`loaded pi ${hello.host.piVersion || "(none)"}, expected ${piVersion}`);
+	// The host listens before pi has loaded (1.83): hello reports piLoading, requests that need pi
+	// wait for it, and runtime.changed follows once it has loaded.
+	if (!hello.host.piVersion && !hello.host.piLoading) fail("host.hello reported neither pi nor piLoading");
 	const { runtimes } = await request("runtime.list", {});
 	const pi = runtimes.find((r) => r.id === "pi");
 	if (!pi?.available) fail(`pi runtime unavailable: ${pi?.reason ?? "missing"}`);
+	if (hello.host.piLoading) {
+		await withTimeout(
+			(async () => {
+				while (!events.some((e) => e.event.type === "runtime.changed" && e.event.runtime === "pi")) {
+					await new Promise((r) => setTimeout(r, 20));
+				}
+			})(),
+			10_000,
+			"runtime.changed after pi loaded",
+		);
+	}
+	const info = await request("host.info", {});
+	if (info.piVersion !== piVersion) fail(`loaded pi ${info.piVersion || "(none)"}, expected ${piVersion}`);
+	if (info.piLoading) fail("host.info still reports piLoading after pi loaded");
 	const { workspace: ws } = await request("workspace.add", { path: workspace });
 	const { session } = await request("session.create", { workspaceId: ws.id, name: "smoke" });
 	await request("session.subscribe", { sessionId: session.id });
@@ -149,7 +165,7 @@ async function main() {
 	checkWithoutPi();
 	const p2p = checkP2P();
 	console.log(
-		`smoke OK: pier-host ${ready.version} (protocol ${ready.protocolVersion}, pi ${hello.host.piVersion} from ${checked.pi.packageDir}, ${hello.host.platform}; p2p data channel in ${p2p.ms} ms)`,
+		`smoke OK: pier-host ${ready.version} (protocol ${ready.protocolVersion}, pi ${info.piVersion} from ${checked.pi.packageDir}, ${hello.host.platform}; p2p data channel in ${p2p.ms} ms)`,
 	);
 }
 

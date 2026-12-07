@@ -1470,6 +1470,12 @@ export class PierStore {
 		} else if (event.type === "runtime.changed") {
 			// New-chat pickers may target a different computer than the settings page.
 			this.set((s) => ({ agentConfigVersion: s.agentConfigVersion + 1 }));
+			if (event.runtime === "pi") {
+				// pi loaded after the host started listening (1.83), failed to, or was installed: the
+				// host's pi version changed, and its sessions now list (a slow load may have timed out).
+				void this.refreshHostInfo(node);
+				this.scheduleRefresh(`#workspaces:${node}`);
+			}
 		} else if (!managed) {
 			return;
 		} else if (event.type === "extension.changed") {
@@ -1484,6 +1490,18 @@ export class PierStore {
 		} else if (event.type === "extension.progress") {
 			const { type: _type, ...progress } = event as unknown as ExtensionProgressState & { type: string };
 			this.set({ extensionProgress: progress });
+		}
+	}
+
+	/** Read a computer's `host.info` again (its pi version changes while it runs). */
+	private async refreshHostInfo(node: string): Promise<void> {
+		const client = this.openClient(node);
+		if (!client) return;
+		try {
+			const info = await client.request("host.info");
+			if (this.clients.get(node) === client) this.patchNode(node, { hostInfo: info });
+		} catch {
+			// The next connection's `host.hello` brings it.
 		}
 	}
 

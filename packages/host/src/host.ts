@@ -129,6 +129,13 @@ import { WorkspaceUploads } from "./workspace-uploads.ts";
 
 export const PIER_HOST_VERSION = "0.3.24";
 
+/**
+ * With `deferPiLoad`, how long the Host waits for a request that needs pi before loading it
+ * unasked. Clients ask right after connecting (the desktop app with `provider.list`), so this
+ * mostly matters to hosts nobody uses yet; it leaves a slow desktop window time to connect.
+ */
+const PI_LOAD_DELAY_MS = 5000;
+
 /** Methods that need the pi SDK: model providers, the default model and pi packages. */
 const PI_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
 	"provider.list",
@@ -183,6 +190,12 @@ export interface PierHostOptions {
 	pierDir?: string;
 	/** A ready environment, or options to create one. */
 	env?: PiEnvironment | PiEnvironmentOptions;
+	/**
+	 * Do not wait for pi in `create` (the sidecar): load it when a request needs it, or
+	 * `PI_LOAD_DELAY_MS` later, so the Host listens and answers what needs no pi first.
+	 * Requests that need pi wait for it (see `PiEnvironment.deferLoad`).
+	 */
+	deferPiLoad?: boolean;
 	/** Token local clients must present in `host.hello`. Required for local connections. */
 	localToken: string;
 	uiTimeoutMs?: number;
@@ -835,6 +848,10 @@ export class PierHost implements RequestHandler {
 					this.broadcast({ type: "provider.changed" });
 				});
 		});
+		// Clients that connected meanwhile saw `piLoading`: tell them it failed too (`host.info`).
+		env.onDeferredLoadEnded((loaded) => {
+			if (!loaded && !this.shuttingDown) this.broadcast({ type: "runtime.changed", runtime: "pi" });
+		});
 		this.packageCatalog = new PackageCatalog({ userAgent: pierUserAgent(), log, ...options.packageCatalog });
 		this.settings = new PiSettingsFiles(env.agentDir);
 		this.agentConfig = new AgentConfigFiles({
@@ -937,9 +954,13 @@ export class PierHost implements RequestHandler {
 		const env =
 			options.env instanceof PiEnvironment
 				? options.env
-				: await PiEnvironment.create({ loader: new PiLoader({ log: options.log }), ...options.env });
+				: options.deferPiLoad
+					? PiEnvironment.unloaded({ loader: new PiLoader({ log: options.log }), ...options.env })
+					: await PiEnvironment.create({ loader: new PiLoader({ log: options.log }), ...options.env });
 		const host = new PierHost(options, env);
-		await host.providers.fillCapabilities().catch(() => 0);
+		// A pi loaded later fills them in when it loads (`env.onLoaded`).
+		if (env.loaded) await host.providers.fillCapabilities().catch(() => 0);
+		if (options.deferPiLoad) host.loadPiSoon();
 		host.pool.startSweeper();
 		await host.remote.apply();
 		host.tasks.start();
@@ -947,6 +968,14 @@ export class PierHost implements RequestHandler {
 		host.piInstaller.startAutoUpdates();
 		if (options.agents?.codex !== false) void host.agentInstaller.repairInstallations();
 		return host;
+	}
+
+	/**
+	 * Load pi when a request needs it, or `PI_LOAD_DELAY_MS` from now (see `deferPiLoad`); no-op
+	 * when it is loaded, loading or not installed. Also after the PATH changed: pi may be in it now.
+	 */
+	loadPiSoon(): void {
+		if (!this.shuttingDown) this.env.deferLoad(PI_LOAD_DELAY_MS);
 	}
 
 	info(): HostInfo {
@@ -957,6 +986,7 @@ export class PierHost implements RequestHandler {
 			protocolVersion: PROTOCOL_VERSION,
 			platform: platform(),
 			piVersion: this.env.version ?? "",
+			...(this.env.loading ? { piLoading: true } : {}),
 			agentDir: this.env.agentDir,
 			...(this.terminals.supported ? { terminals: true } : {}),
 		};
@@ -2305,6 +2335,7 @@ export class PierHost implements RequestHandler {
 	async shutdown(): Promise<void> {
 		if (this.shuttingDown) return;
 		this.shuttingDown = true;
+		this.env.cancelDeferredLoad();
 		this.speech.shutdown();
 		this.portForwards.shutdown();
 		await this.browsers.shutdown();

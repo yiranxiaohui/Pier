@@ -97,7 +97,7 @@ export async function startTestHost(
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));
 	}
-	const env = await PiEnvironment.create({
+	const envOptions: PiEnvironmentOptions = {
 		loader: options.piLoader ?? testPiLoader(),
 		agentDir,
 		modelRuntime,
@@ -109,7 +109,9 @@ export async function startTestHost(
 				}),
 		sessionDir: join(root, "sessions"),
 		...(options.extraResources ? { extraResources: options.extraResources } : {}),
-	});
+	};
+	// `deferPiLoad`: the Host loads pi itself, later (as the sidecar does).
+	const env = options.deferPiLoad ? PiEnvironment.unloaded(envOptions) : await PiEnvironment.create(envOptions);
 	const {
 		tokensPerSecond: _ignored,
 		extraResources: _extra,

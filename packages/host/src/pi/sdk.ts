@@ -516,8 +516,10 @@ export class PiLoader {
 			if (dropped) this.options.log?.(`ignoring PI_PACKAGE_DIR=${dropped}: it is not pi ${installation.version}`);
 		}
 		try {
+			const started = performance.now();
 			this.sdk = await (this.options.load ?? loadPiSdk)(installation);
-			this.options.log?.(`loaded pi ${this.sdk.version} from ${this.sdk.packageDir}`);
+			const ms = Math.round(performance.now() - started);
+			this.options.log?.(`loaded pi ${this.sdk.version} from ${this.sdk.packageDir} in ${ms} ms`);
 			return this.sdk;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);

@@ -700,6 +700,13 @@ export interface HostInfo {
 	 * part of Pier: `""` when it is not installed (or too old to load); see `runtime.list`.
 	 */
 	piVersion: string;
+	/**
+	 * The host has found pi and not finished loading it yet (1.83): it starts listening first and
+	 * loads pi when a request needs it, or a few seconds later. `piVersion` is `""` meanwhile;
+	 * requests that need pi wait for it. Once loading ends, loaded or not, the host broadcasts
+	 * `runtime.changed` with `runtime: "pi"`, and `host.info` tells the result. Absent otherwise.
+	 */
+	piLoading?: boolean;
 	agentDir: string;
 	/**
 	 * The host can run shells for its clients (`terminal.*`, 1.18): it runs inside a desktop app

@@ -18,6 +18,13 @@ import { PiLoader, type PiSdk, type PiState, piAgentDir } from "./sdk.ts";
 /** pi's default thinking level when settings name none (`DEFAULT_THINKING_LEVEL`). */
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 
+/**
+ * How long a deferred load (see `PiEnvironment.deferLoad`) lets other requests go first once
+ * something needs pi: importing pi blocks the event loop until it is done, so requests that
+ * arrived together with that one (a client's first burst) are answered before it starts.
+ */
+const DEFERRED_LOAD_YIELD_MS = 50;
+
 export interface PiEnvironmentOptions {
 	/** pi agent directory. Defaults to pi's own resolution (`~/.pi/agent` or `PI_CODING_AGENT_DIR`). */
 	agentDir?: string;
@@ -73,6 +80,9 @@ export class PiEnvironment {
 	/** Why pi's model runtime could not be created, after pi itself loaded. */
 	private runtimeError: string | undefined;
 	private readonly loadedListeners = new Set<(sdk: PiSdk) => void>();
+	/** A load waiting to start (see `deferLoad`); `timer` loads pi unasked. */
+	private deferral: { timer: ReturnType<typeof setTimeout> | undefined; cancelled?: boolean } | undefined;
+	private readonly deferralListeners = new Set<(loaded: boolean) => void>();
 
 	setMcpConfig(load: (cwd: string) => LoadedMcpConfig): void {
 		this.mcpConfig = load;
@@ -87,9 +97,55 @@ export class PiEnvironment {
 
 	/** An environment; pi is loaded right away when it is installed (failures are reported later). */
 	static async create(options: PiEnvironmentOptions = {}): Promise<PiEnvironment> {
-		const env = new PiEnvironment(options, options.agentDir ?? piAgentDir(), options.loader ?? new PiLoader());
+		const env = PiEnvironment.unloaded(options);
 		await env.ready().catch(() => undefined);
 		return env;
+	}
+
+	/** An environment that has not loaded pi yet: `ready()` or `deferLoad()` loads it. */
+	static unloaded(options: PiEnvironmentOptions = {}): PiEnvironment {
+		return new PiEnvironment(options, options.agentDir ?? piAgentDir(), options.loader ?? new PiLoader());
+	}
+
+	/**
+	 * Load pi in `delayMs`, or as soon as something needs it (`ready()`), instead of now. Importing
+	 * pi reads its ~1,500 files and blocks the event loop meanwhile: seconds on Windows when the
+	 * virus scanner has not seen them yet. The Host starts listening first and answers what needs no
+	 * pi. No-op when pi is loaded, loading or not installed.
+	 */
+	deferLoad(delayMs: number): void {
+		if (this.loaded || this.readying || this.deferral) return;
+		const state = this.loader.state();
+		if (state.location.state !== "found" || state.reason) return;
+		const deferral: NonNullable<PiEnvironment["deferral"]> = { timer: undefined };
+		deferral.timer = setTimeout(() => {
+			// Nothing is waiting for it: no need to let requests go first.
+			deferral.timer = undefined;
+			void this.ready().catch(() => undefined);
+		}, delayMs);
+		deferral.timer.unref?.();
+		this.deferral = deferral;
+	}
+
+	/** Drop a load that has not started yet (see `deferLoad`), e.g. when the Host shuts down. */
+	cancelDeferredLoad(): void {
+		const deferral = this.deferral;
+		if (!deferral) return;
+		if (deferral.timer) clearTimeout(deferral.timer);
+		deferral.timer = undefined;
+		deferral.cancelled = true;
+		if (!this.readying) this.deferral = undefined;
+	}
+
+	/** Call `listener` when a deferred load (see `deferLoad`) ends, with whether pi loaded. */
+	onDeferredLoadEnded(listener: (loaded: boolean) => void): () => void {
+		this.deferralListeners.add(listener);
+		return () => this.deferralListeners.delete(listener);
+	}
+
+	/** pi is installed and being loaded, or waits to be (see `deferLoad`). */
+	get loading(): boolean {
+		return !this.loaded && (this.deferral !== undefined || this.readying !== undefined);
 	}
 
 	/** Call `listener` when pi gets loaded after start-up (e.g. installed while the Host runs). */
@@ -103,6 +159,13 @@ export class PiEnvironment {
 		const sdk = this.loader.loaded;
 		if (sdk && this.runtime) return Promise.resolve(sdk);
 		this.readying ??= (async () => {
+			const deferral = this.deferral;
+			if (deferral?.timer) {
+				clearTimeout(deferral.timer);
+				deferral.timer = undefined;
+				await new Promise((resolve) => setTimeout(resolve, DEFERRED_LOAD_YIELD_MS));
+			}
+			if (deferral?.cancelled) throw new PierProtocolError("CONFLICT", "Pier Host 正在退出");
 			const loaded = await this.loader.load();
 			if (!this.runtime) {
 				try {
@@ -128,6 +191,15 @@ export class PiEnvironment {
 			return loaded;
 		})().finally(() => {
 			this.readying = undefined;
+			if (!this.deferral) return;
+			this.deferral = undefined;
+			for (const listener of this.deferralListeners) {
+				try {
+					listener(this.loaded);
+				} catch {
+					// Listeners must not break loading.
+				}
+			}
 		});
 		return this.readying;
 	}
