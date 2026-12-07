@@ -872,6 +872,48 @@ describe("Codex runtime", () => {
 		expect(state().errorMessage).toBeUndefined();
 	});
 
+	it("stays idle when a failed turn reports a tool call and an error after it ended", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "stale-tail" });
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		// The late events come right after `turn/completed`; give them time to arrive.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		const snapshot = await client.request("session.snapshot", { sessionId: session.id });
+		expect(rec.types().filter((type) => type === "agent_start")).toHaveLength(1);
+		expect(state().runState).toBe("idle");
+		expect(state().errorMessage).toContain("429");
+		expect(JSON.stringify(snapshot.messages)).not.toContain("ping -c 20");
+		// The late error does not end the next turn with it.
+		const from = rec.mark();
+		await client.request("session.prompt", { sessionId: session.id, text: "again" });
+		await rec.waitForType("agent_settled", from);
+		expect(state().errorMessage).toBeUndefined();
+		expect(state().messages.at(-1)).toMatchObject({ role: "assistant", content: [{}, { text: "Reply to again" }] });
+	});
+
+	it("ends a turn Codex reports idle without completing it", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "vanish report" });
+		await rec.waitForType("agent_settled");
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		expect(state().runState).toBe("idle");
+		expect(state().errorMessage).toBeUndefined();
+	});
+
+	it("stops a turn that already ended in Codex without telling", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "vanish" });
+		await expect.poll(() => rec.text()).toContain("Reply to vanish");
+		expect(state().runState).not.toBe("idle");
+		await client.request("session.abort", { sessionId: session.id });
+		await rec.waitForType("agent_settled");
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		expect(state().runState).toBe("idle");
+	});
+
 	describe("with a custom provider", () => {
 		let provider: Server;
 		let requests: Array<{ url: string | undefined; authorization: string | undefined }>;

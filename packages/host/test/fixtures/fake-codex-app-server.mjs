@@ -425,7 +425,32 @@ async function runTurn(thread, turn, text) {
 	}
 	active.delete(threadId);
 	thread.updatedAt = now();
+	if (text.includes("vanish")) {
+		// The turn ends without `turn/completed`; with "report" Codex still reports the thread idle.
+		if (text.includes("report")) notify("thread/status/changed", { threadId, status: { type: "idle" } });
+		return;
+	}
+	if (text.includes("stale-tail")) {
+		turn.status = "failed";
+		turn.error = { message: "exceeded retry limit, last status: 429 Too Many Requests" };
+	}
 	notify("turn/completed", { threadId, turn });
+	if (text.includes("stale-tail")) {
+		// A tool call of the failed turn completes after `turn/completed`, without a start event.
+		const item = {
+			type: "commandExecution",
+			id: id("cmd"),
+			command: "ping -c 20 1.1.1.1",
+			cwd: thread.cwd,
+			status: "completed",
+			commandActions: [],
+			aggregatedOutput: "pong\n",
+			exitCode: 0,
+			durationMs: 5,
+		};
+		notify("item/completed", { threadId, turnId, item, completedAtMs: Date.now() });
+		notify("error", { threadId, turnId, willRetry: false, error: { message: "late error" } });
+	}
 }
 
 const handlers = {
