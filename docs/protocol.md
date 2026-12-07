@@ -244,7 +244,7 @@ Host 在新会话收到第一条不以 `/` 开头的 `session.prompt` 时把记�
 
 `HandoffSource = { sessionId, runtime, title? }`；`HandoffInfo = { source: HandoffSource, turns, shortenedTurns, omittedTurns, characters }`：`turns` 是源会话的用户消息数，`shortenedTurns` / `omittedTurns` 是只保留摘要和被省略的轮数，`characters` 是记录的长度。
 
-客户端：桌面端在会话「⋯」菜单、出错提示条或 `/handoff` 打开「用其他 Agent 继续」页（新建会话页的交接模式，工作区固定为源会话的工作区，默认选中另一个可用的 Agent），选择 Agent、模型与思考等级、修改第一条消息后发送；手机端在会话选项或 `/handoff` 中选择 Agent，新会话打开时输入框里预填第一条消息；`pier-cli` 使用 `/handoff [agent] [消息]`。三端都把带记录的消息显示为可展开的「接续 … 的会话」卡片和用户写的内容。
+客户端：桌面端和手机端的会话输入框中有 Agent 标签（显示会话的 Agent，旧版 Host 上不可切换），在其中选择另一个 Agent 即切换：有对话的会话用 `session.handoff` 交给它，切到新会话，输入框中的草稿随之带过去（没有草稿时预填「继续完成上一个会话中未完成的工作。」），新会话的模型与思考等级在发送前仍可修改；还没有内容的会话直接被替换（`session.create` 新建所选 Agent 的会话，或对它等待发送的交接记录的来源重新 `session.handoff`，选回来源的 Agent 时回到来源会话），被替换的空会话用 `session.delete` 删除。会话菜单、出错提示条和 `/handoff` 打开这个 Agent 菜单。`pier-cli` 使用 `/handoff [agent] [消息]`。三端都把带记录的消息显示为可展开的「接续 … 的会话」卡片和用户写的内容。
 
 ### pi 模型上下文窗口（1.79）
 

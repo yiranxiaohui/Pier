@@ -5,7 +5,6 @@ import {
 	cacheableChatState,
 	localTimeZone,
 	requestCodexSpeed,
-	sessionTitle,
 	stripImageHints,
 	usageSince,
 } from "@pier/chat-state";
@@ -49,7 +48,6 @@ import type {
 	ExtensionResourceType,
 	ExtensionScope,
 	ExtensionUpdateInfo,
-	HandoffSource,
 	HostDirectoryListing,
 	HostInfo,
 	HostStats,
@@ -481,10 +479,9 @@ export interface AppState {
 	selectedSessionId?: string;
 	/**
 	 * The blank "new chat" screen is open. No session exists yet: sending the first message
-	 * creates one in `workspaceId` and switches to it. With `handoff` (1.81) the new session
-	 * continues that session with another agent (`session.handoff`).
+	 * creates one in `workspaceId` and switches to it.
 	 */
-	newChat?: { workspaceId?: string; handoff?: HandoffSource };
+	newChat?: { workspaceId?: string };
 	/**
 	 * The model, thinking level and Codex speed picked on the new-chat screen, per computer (`LOCAL_NODE` or a
 	 * paired computer's id). Unset fields use what the host would pick for a new session. Kept
@@ -493,6 +490,8 @@ export interface AppState {
 	newChatModel: Record<string, NewChatModelChoice | undefined>;
 	/** The agent runtime picked on the new-chat screen, per computer (unset: pi). */
 	newChatRuntime: Record<string, AgentRuntimeId | undefined>;
+	/** A session whose composer should open its agent menu (`/handoff`, the session menu, 1.81). */
+	agentMenu?: string;
 	toasts: Toast[];
 	/** Bumped whenever a live chat changes, so the sidebar can show running / approval badges. */
 	chatsVersion: number;
@@ -629,9 +628,7 @@ const PAIRING_RESULT_TEXT: Record<PairingResolution, string> = {
 const SELECTION_KEY = "pier.selection";
 /** Draft key of the new-chat composer (session ids are UUIDs, so no clash). */
 export const NEW_CHAT_DRAFT = "#new-chat";
-/** The draft of the "continue with another agent" screen (`AppState.newChat.handoff`). */
-export const HANDOFF_DRAFT = "#handoff";
-/** What the "continue with another agent" screen starts with. */
+/** The first message of a session that continues another one with another agent (1.81). */
 export const HANDOFF_PROMPT = "继续完成上一个会话中未完成的工作。";
 const FILES_PANEL_KEY = "pier.filesPanel";
 /** The views of the right-hand panel that open as tabs. */
@@ -3153,31 +3150,7 @@ export class PierStore {
 	}
 
 	setNewChatWorkspace(workspaceId: string): void {
-		if (this.state.newChat && !this.state.newChat.handoff) this.set({ newChat: { workspaceId } });
-	}
-
-	/**
-	 * Open the "continue with another agent" screen for `session` (`session.handoff`, 1.81): the
-	 * new-chat screen in the session's workspace, where the agent, the model and the first message
-	 * are picked. Sending creates the session.
-	 */
-	startHandoff(session: SessionSummary): void {
-		const title = sessionTitle(session, { full: true });
-		const handoff: HandoffSource = { sessionId: session.id, runtime: session.runtime ?? "pi", title };
-		if (this.state.newChat?.handoff?.sessionId !== session.id) {
-			this.drafts.set(HANDOFF_DRAFT, { text: HANDOFF_PROMPT, images: [] });
-		}
-		this.set({ newChat: { workspaceId: session.workspaceId, handoff }, selectedSessionId: undefined });
-	}
-
-	/** Leave the "continue with another agent" screen for the session it was opened from. */
-	cancelHandoff(): void {
-		const handoff = this.state.newChat?.handoff;
-		if (!handoff) return;
-		this.drafts.delete(HANDOFF_DRAFT);
-		const source = this.findSession(handoff.sessionId);
-		if (source) this.selectSession(source);
-		else this.startNewChat(this.state.newChat?.workspaceId);
+		if (this.state.newChat) this.set({ newChat: { workspaceId } });
 	}
 
 	/** Remember model, thinking level and Codex speed for new chats on the computer of `workspaceId`. */
@@ -3241,19 +3214,9 @@ export class PierStore {
 		const runtime = this.newChatRuntime(workspaceId);
 		const choice = this.state.newChatModel[this.nodeOf(workspaceId)];
 		const speed = runtime === "codex" ? choice?.speed : undefined;
-		const handoff = this.state.newChat?.handoff;
-		const draftKey = handoff ? HANDOFF_DRAFT : NEW_CHAT_DRAFT;
-		const result = handoff
-			? await this.callWith(client, "交给其他 Agent", (c) =>
-					c.request("session.handoff", {
-						workspaceId,
-						sessionId: handoff.sessionId,
-						...(runtime !== "pi" ? { runtime } : {}),
-					}),
-				)
-			: await this.callWith(client, "新建会话", (c) =>
-					c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
-				);
+		const result = await this.callWith(client, "新建会话", (c) =>
+			c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
+		);
 		if (!result) return false;
 		const session = result.session;
 		if (client && choice && (choice.model || choice.thinkingLevel || speed !== undefined)) {
@@ -3270,14 +3233,14 @@ export class PierStore {
 			// The session exists either way; open it but keep the draft unsent so nothing runs
 			// with settings the user did not pick.
 			if (!applied) {
-				this.drafts.delete(draftKey);
+				this.drafts.delete(NEW_CHAT_DRAFT);
 				this.saveDraft(session.id, draft);
 				this.upsertSession(session);
 				this.selectSession(session);
 				return true;
 			}
 		}
-		this.drafts.delete(draftKey);
+		this.drafts.delete(NEW_CHAT_DRAFT);
 		this.saveDraft(session.id, draft);
 		this.autoSend.add(session.id);
 		this.upsertSession(session);
@@ -3288,6 +3251,79 @@ export class PierStore {
 	/** Whether the session's draft should be sent right away (asked once, by its composer). */
 	takeAutoSend(sessionId: string): boolean {
 		return this.autoSend.delete(sessionId);
+	}
+
+	// ---- switching agents (1.81) -------------------------------------------------------
+
+	/** Open the agent menu of the session's composer (the session menu, the error banner, `/handoff`). */
+	openAgentMenu(sessionId: string): void {
+		this.set({ agentMenu: sessionId });
+	}
+
+	/** Whether the session's composer should open its agent menu now (asked once, by that composer). */
+	takeAgentMenu(sessionId: string): boolean {
+		if (this.state.agentMenu !== sessionId) return false;
+		this.set({ agentMenu: undefined });
+		return true;
+	}
+
+	/**
+	 * Let `runtime` take over the conversation of `session`, keeping `draft` for the first message.
+	 * A conversation goes to a new session of that agent with a record of it (`session.handoff`);
+	 * the original stays as it is. A session with nothing in it yet is replaced instead: by a new
+	 * one of that agent, by its handoff source when switching back to the source's agent, or by
+	 * another handoff of the same source. Resolves to whether the switch happened.
+	 */
+	async switchAgent(session: SessionSummary, runtime: AgentRuntimeId, draft: Draft): Promise<boolean> {
+		const workspaceId = session.workspaceId;
+		const chat = this.chats.get(session.id)?.chat;
+		const empty = !!chat?.loaded && !chat.messages.some((m) => m.role === "user" || m.role === "assistant");
+		const pending = empty
+			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
+			: undefined;
+		const typed =
+			!!draft.images.length || !!draft.contexts?.length || (!!draft.text.trim() && draft.text !== HANDOFF_PROMPT);
+		const result = await this.callWith(this.clientFor(workspaceId), "切换 Agent", async (c) => {
+			if (pending?.sessionId && pending.runtime === runtime) {
+				return { ...(await c.request("session.open", { workspaceId, sessionId: pending.sessionId })), back: true };
+			}
+			const target = runtime !== "pi" ? { runtime } : {};
+			if (empty && !pending) return { ...(await c.request("session.create", { workspaceId, ...target })), back: false };
+			const sessionId = pending?.sessionId || session.id;
+			return { ...(await c.request("session.handoff", { workspaceId, sessionId, ...target })), back: false };
+		});
+		if (!result) return false;
+		const next = result.session;
+		const handoff = !result.back && !(empty && !pending);
+		this.drafts.delete(session.id);
+		if (typed) this.saveDraft(next.id, draft);
+		else if (handoff) this.saveDraft(next.id, { text: HANDOFF_PROMPT, images: [] });
+		this.upsertSession(next);
+		this.selectSession(next);
+		// The session that was replaced had nothing in it.
+		if (empty) void this.discardEmptySession(session);
+		else void this.refreshSessions(workspaceId);
+		return true;
+	}
+
+	/** Delete a session without messages that another one replaced, quietly. */
+	private async discardEmptySession(session: SessionSummary): Promise<void> {
+		const client = this.clientFor(session.workspaceId);
+		try {
+			await client?.request("session.delete", { workspaceId: session.workspaceId, sessionId: session.id });
+		} catch {
+			// It stays in the list; the user can delete it.
+		}
+		this.dropChat(session.id, false);
+		this.drafts.delete(session.id);
+		this.autoSend.delete(session.id);
+		this.set((s) => ({
+			sessions: {
+				...s.sessions,
+				[session.workspaceId]: (s.sessions[session.workspaceId] ?? []).filter((x) => x.id !== session.id),
+			},
+		}));
+		await this.refreshSessions(session.workspaceId);
 	}
 
 	// ---- sessions ----------------------------------------------------------------------

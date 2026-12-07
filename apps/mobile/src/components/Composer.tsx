@@ -1,4 +1,5 @@
 import {
+	agentRuntimeLabel,
 	appendDictation,
 	type ChatController,
 	CODEX_SPEED_LABELS,
@@ -8,7 +9,7 @@ import {
 	thinkingLabel,
 	VOICE_LABELS,
 } from "@pier/chat-state";
-import type { ImageInput, ThinkingLevel } from "@pier/protocol";
+import type { AgentRuntimeId, ImageInput, ThinkingLevel } from "@pier/protocol";
 import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
@@ -17,6 +18,7 @@ import { isBusy } from "../format.ts";
 import { useStore } from "../store.ts";
 import { FLOAT_SHADOW, PAGE, RADIUS, THINKING_COLOR, usePalette } from "../theme.ts";
 import { useVoiceInput } from "../use-voice-input.ts";
+import { agentIcon } from "./AgentPicker.tsx";
 import { type SlashEntry, SlashMenu, useSlashMenu } from "./SlashMenu.tsx";
 import { SpeechSettings } from "./SpeechSettings.tsx";
 import { Icon, IconButton } from "./ui.tsx";
@@ -29,6 +31,7 @@ export function Composer({
 	model,
 	thinkingLevel,
 	onModelPress,
+	agent,
 	onHandoff,
 }: {
 	chat: ChatController;
@@ -37,7 +40,9 @@ export function Composer({
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	onModelPress?: () => void;
-	/** `/handoff` (1.81): pick the agent that continues the session. */
+	/** The session's agent, shown as a chip that switches it (with `onHandoff`, 1.81). */
+	agent?: AgentRuntimeId;
+	/** The agent chip and `/handoff` (1.81): pick the agent that takes over the session. */
 	onHandoff?: () => void;
 }) {
 	const store = useStore();
@@ -234,6 +239,26 @@ export function Composer({
 						tone="elevated"
 						onPress={() => void pickImages()}
 					/>
+					{agent ? (
+						<Pressable
+							onPress={onHandoff}
+							disabled={!onHandoff || busy}
+							accessibilityRole="button"
+							accessibilityLabel={`Agent：${agentRuntimeLabel(agent)}，点按切换`}
+							testID="agent-chip"
+							style={({ pressed }) => [
+								styles.agentChip,
+								{ backgroundColor: p.elevated, borderColor: p.border },
+								(!onHandoff || busy) && styles.dimmed,
+								pressed && styles.pressed,
+							]}
+						>
+							<Icon name={agentIcon(agent)} size={13} color={p.muted} />
+							<Text style={[styles.agentText, { color: p.text }]} numberOfLines={1}>
+								{agentRuntimeLabel(agent)}
+							</Text>
+						</Pressable>
+					) : null}
 					{model ? (
 						<Pressable
 							onPress={onModelPress}
@@ -356,6 +381,19 @@ const styles = StyleSheet.create({
 		borderWidth: StyleSheet.hairlineWidth,
 	},
 	modelText: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
+	agentChip: {
+		flexShrink: 0,
+		flexDirection: "row",
+		alignItems: "center",
+		alignSelf: "center",
+		gap: 4,
+		minHeight: 44,
+		paddingHorizontal: 10,
+		borderRadius: RADIUS.pill,
+		borderWidth: StyleSheet.hairlineWidth,
+	},
+	agentText: { fontSize: 13, fontWeight: "600", maxWidth: 96 },
+	dimmed: { opacity: 0.5 },
 	thinkingText: { fontSize: 13, fontWeight: "500", flexShrink: 0 },
 	send: {
 		width: 44,

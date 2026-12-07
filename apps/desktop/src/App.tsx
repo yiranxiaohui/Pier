@@ -62,15 +62,7 @@ function Main() {
 			</div>
 		);
 	}
-	if (newChat) {
-		return (
-			<NewChatView
-				key={newChat.handoff?.sessionId ?? "new-chat"}
-				workspaceId={newChat.workspaceId}
-				handoff={newChat.handoff}
-			/>
-		);
-	}
+	if (newChat) return <NewChatView workspaceId={newChat.workspaceId} />;
 	if (!workspaces.length) return <Welcome />;
 	if (selectedWorkspaceId) return <WorkspaceHome workspaceId={selectedWorkspaceId} />;
 	return (

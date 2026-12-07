@@ -21,6 +21,7 @@ import { draftToMessage, draftToPrompt } from "../lib/composer-text.ts";
 import { hasFileRefs, readFileRefs } from "../lib/file-drag.ts";
 import { attachToDraft, type Draft, restoreToDraft, useStore } from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
+import { SessionAgentPicker } from "./AgentDropdown.tsx";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput.tsx";
 import { IconArrowUp, IconImage, IconMousePointer, IconScan, IconStop, IconX } from "./Icons.tsx";
 import { SessionModelPicker } from "./ModelPicker.tsx";
@@ -215,9 +216,7 @@ export function Composer({
 		},
 		fork: (entryId) => (chat.session ? store.forkSession(chat.session, entryId) : false),
 		handoff: () => {
-			const session = chat.session;
-			if (!session) return false;
-			store.startHandoff(store.findSession(session.id) ?? session);
+			store.openAgentMenu(sessionId);
 			return true;
 		},
 		notify: (level, message) => store.toast(level, message),
@@ -386,6 +385,12 @@ export function Composer({
 					{workspace ? <PolicyPicker workspace={workspace} /> : null}
 				</div>
 				<div className="composer-actions">
+					<SessionAgentPicker
+						chat={chat}
+						workspaceId={controller.workspaceId}
+						draft={draft}
+						onSwitched={() => setDraft({ text: "", images: [] })}
+					/>
 					<SessionModelPicker chat={chat} controller={controller} />
 					{suggestion ? <span className="composer-hint">Tab 填入建议 · Esc 忽略</span> : null}
 					{running ? (

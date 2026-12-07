@@ -55,6 +55,9 @@ import { peerConnectionFactory } from "./webrtc.ts";
 export const APP_VERSION = "0.3.23";
 
 /** Live session subscriptions kept for quick back-and-forth navigation. */
+/** The first message of a session that continues another one with another agent (1.81). */
+export const HANDOFF_PROMPT = "继续完成上一个会话中未完成的工作。";
+
 const MAX_LIVE_CHATS = 4;
 /** Largest piece of a file sent or fetched per request. */
 const TRANSFER_CHUNK = 512 * 1024;
@@ -848,30 +851,69 @@ export class MobileStore {
 	}
 
 	/**
-	 * Let another agent continue a session (`session.handoff`, 1.81): a new session of `runtime`
-	 * whose first message carries a record of this one. Its composer starts with `text`.
+	 * Let `runtime` take over the conversation of `session` (1.81), keeping `text` for the first
+	 * message. A conversation goes to a new session of that agent with a record of it
+	 * (`session.handoff`); the original stays as it is. A session with nothing in it yet is replaced:
+	 * by a new one of that agent, by its handoff source when switching back to the source's agent, or
+	 * by another handoff of the same source. Resolves to the session to show.
 	 */
-	async handoffSession(
-		source: SessionSummary,
+	async switchAgent(
+		session: SessionSummary,
 		runtime: AgentRuntimeId,
 		text: string,
 	): Promise<SessionSummary | undefined> {
 		const conn = this.active;
 		const client = conn?.client;
 		if (!conn || !client) return undefined;
+		const workspaceId = session.workspaceId;
+		const chat = conn.chats.get(session.id)?.chat;
+		const empty = !!chat?.loaded && !chat.messages.some((m) => m.role === "user" || m.role === "assistant");
+		const pending = empty
+			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
+			: undefined;
+		const typed = !!text.trim() && text !== HANDOFF_PROMPT;
+		const target = runtime !== "pi" ? { runtime } : {};
+		let next: SessionSummary;
+		let kind: "back" | "new" | "handoff";
 		try {
-			const { session } = await client.request("session.handoff", {
-				workspaceId: source.workspaceId,
-				sessionId: source.id,
-				...(runtime !== "pi" ? { runtime } : {}),
-			});
-			if (text) this.saveDraft(session.id, text);
-			this.addSession(conn, session);
-			return session;
+			if (pending?.sessionId && pending.runtime === runtime) {
+				next = (await client.request("session.open", { workspaceId, sessionId: pending.sessionId })).session;
+				kind = "back";
+			} else if (empty && !pending) {
+				next = (await client.request("session.create", { workspaceId, ...target })).session;
+				kind = "new";
+			} else {
+				const sessionId = pending?.sessionId || session.id;
+				next = (await client.request("session.handoff", { workspaceId, sessionId, ...target })).session;
+				kind = "handoff";
+			}
 		} catch (error) {
-			this.toast("error", `交给其他 Agent 失败：${errorText(error)}`);
+			this.toast("error", `切换 Agent 失败：${errorText(error)}`);
 			return undefined;
 		}
+		this.saveDraft(session.id, "");
+		if (typed) this.saveDraft(next.id, text);
+		else if (kind === "handoff") this.saveDraft(next.id, HANDOFF_PROMPT);
+		if (kind !== "back") this.addSession(conn, next);
+		// The session that was replaced had nothing in it.
+		if (empty) void this.discardEmptySession(conn, session);
+		else this.scheduleRefresh(conn, workspaceId);
+		return next;
+	}
+
+	/** Delete a session without messages that another one replaced, quietly. */
+	private async discardEmptySession(conn: HostConnection, session: SessionSummary): Promise<void> {
+		try {
+			await conn.client?.request("session.delete", { workspaceId: session.workspaceId, sessionId: session.id });
+		} catch {
+			// It stays in the list; the user can delete it.
+		}
+		this.dropChat(conn, session.id, true);
+		const workspaceId = session.workspaceId;
+		this.setView(conn.hostId, (h) => ({
+			sessions: { ...h.sessions, [workspaceId]: (h.sessions[workspaceId] ?? []).filter((s) => s.id !== session.id) },
+		}));
+		this.scheduleRefresh(conn, workspaceId);
 	}
 
 	/** Whether the connected computer can archive sessions (`session.archive`, protocol 1.14). */
