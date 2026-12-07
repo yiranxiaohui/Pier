@@ -3,7 +3,6 @@ import {
 	type ConnectionRouteKind,
 	DEFAULT_PIER_PORT,
 	type DeviceInfo,
-	type PairingRequest,
 	type PeerInfo,
 	parsePeerAddresses,
 } from "@pier/protocol";
@@ -11,14 +10,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { encode } from "uqr";
 import { relativeTime } from "../lib/format.ts";
 
-import { useAppState, useStore } from "../lib/store.tsx";
+import { LOCAL_NODE, type NodePairingRequest, type PairingCode, useAppState, useStore } from "../lib/store.tsx";
 import { IconLoader, IconMonitor, IconPencil, IconSmartphone } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
 import { Modal } from "./Modal.tsx";
 import { SettingRow, SettingsCard, SettingsGroup, Switch } from "./SettingsUi.tsx";
 import { SshAddPeerForm } from "./SshAddPeer.tsx";
 
-function useNow(intervalMs = 1000): number {
+export function useNow(intervalMs = 1000): number {
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
 		const timer = setInterval(() => setNow(Date.now()), intervalMs);
@@ -27,7 +26,7 @@ function useNow(intervalMs = 1000): number {
 	return now;
 }
 
-function countdown(expiresAt: string, now: number): string {
+export function countdown(expiresAt: string, now: number): string {
 	const seconds = Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 1000));
 	return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
@@ -93,8 +92,60 @@ const ROUTE_TEXT: Record<ConnectionRouteKind, string> = {
 };
 
 /** Whether devices can reach this computer right now (LAN listener or relay). */
-function remoteReachable(remote: { running: boolean; relay?: { state: string } } | undefined): boolean {
+export function remoteReachable(remote: { running: boolean; relay?: { state: string } } | undefined): boolean {
 	return Boolean(remote?.running || remote?.relay?.state === "online");
+}
+
+/**
+ * A pairing code as QR code and link, with what to do next: for this computer, or for a paired
+ * one this computer generated it on (1.84).
+ */
+export function PairingCodeView({
+	pairing,
+	steps,
+	onRegenerate,
+	onCancel,
+}: {
+	pairing: PairingCode;
+	steps: string[];
+	onRegenerate(): void;
+	onCancel(): void;
+}) {
+	const now = useNow();
+	const expired = Date.parse(pairing.expiresAt) <= now;
+	return (
+		<div className="setting-row">
+			<div className="pairing">
+				<div className={`qr-frame${expired ? " expired" : ""}`}>
+					<QrCode text={pairing.uri} />
+				</div>
+				<div className="pairing-help">
+					<ol>
+						{steps.map((step) => (
+							<li key={step}>{step}</li>
+						))}
+					</ol>
+					<p className="muted small">
+						{expired ? "二维码已过期。" : `二维码 ${countdown(pairing.expiresAt, now)} 后过期。`}
+						对方会依次尝试：
+						{[...pairing.addresses, ...(pairing.relays ?? []).map((relay) => `中继 ${relay}`)].join("、")}
+					</p>
+					<div className="row-actions">
+						{expired ? (
+							<button type="button" className="primary" onClick={onRegenerate}>
+								重新生成
+							</button>
+						) : (
+							<CopyButton text={pairing.uri} label="复制配对链接" />
+						)}
+						<button type="button" className="ghost" onClick={onCancel}>
+							取消
+						</button>
+					</div>
+				</div>
+			</div>
+		</div>
+	);
 }
 
 function PairingSection() {
@@ -104,6 +155,24 @@ function PairingSection() {
 	const now = useNow();
 	if (!remoteReachable(remote)) return null;
 	if (!pairing) {
+		// A paired computer generated the code that is valid now (1.84).
+		const initiator = remote?.pairingActive ? remote.pairingInitiator : undefined;
+		if (initiator) {
+			const left = remote?.pairingExpiresAt ? `，配对码 ${countdown(remote.pairingExpiresAt, now)} 后过期` : "";
+			return (
+				<SettingRow
+					title={`${initiator.name} 正在为这台电脑配对新设备`}
+					description={`配对码由已配对的设备 ${initiator.name} 生成${left}。新设备出示配对码后，${initiator.name} 和这里都会询问是否允许；如果不是你安排的，请取消。`}
+				>
+					<button type="button" className="ghost" onClick={() => void store.cancelPairing()}>
+						取消配对码
+					</button>
+					<button type="button" className="primary" onClick={() => void store.startPairing()}>
+						显示配对二维码
+					</button>
+				</SettingRow>
+			);
+		}
 		return (
 			<SettingRow
 				title="配对手机或电脑"
@@ -115,39 +184,17 @@ function PairingSection() {
 			</SettingRow>
 		);
 	}
-	const expired = Date.parse(pairing.expiresAt) <= now;
 	return (
-		<div className="setting-row">
-			<div className="pairing">
-				<div className={`qr-frame${expired ? " expired" : ""}`}>
-					<QrCode text={pairing.uri} />
-				</div>
-				<div className="pairing-help">
-					<ol>
-						<li>手机：打开 Pier，点“添加电脑”，扫描左侧二维码。</li>
-						<li>电脑：复制配对链接，在那台电脑的 Pier 中点“添加电脑”并粘贴。</li>
-						<li>在这台电脑上确认允许该设备连接。</li>
-					</ol>
-					<p className="muted small">
-						{expired ? "二维码已过期。" : `二维码 ${countdown(pairing.expiresAt, now)} 后过期。`}
-						对方会依次尝试：
-						{[...pairing.addresses, ...(pairing.relays ?? []).map((relay) => `中继 ${relay}`)].join("、")}
-					</p>
-					<div className="row-actions">
-						{expired ? (
-							<button type="button" className="primary" onClick={() => void store.startPairing()}>
-								重新生成
-							</button>
-						) : (
-							<CopyButton text={pairing.uri} label="复制配对链接" />
-						)}
-						<button type="button" className="ghost" onClick={() => void store.cancelPairing()}>
-							取消
-						</button>
-					</div>
-				</div>
-			</div>
-		</div>
+		<PairingCodeView
+			pairing={pairing}
+			steps={[
+				"手机：打开 Pier，点“添加电脑”，扫描左侧二维码。",
+				"电脑：复制配对链接，在那台电脑的 Pier 中点“添加电脑”并粘贴。",
+				"在这台电脑上确认允许该设备连接。",
+			]}
+			onRegenerate={() => void store.startPairing()}
+			onCancel={() => void store.cancelPairing()}
+		/>
 	);
 }
 
@@ -765,16 +812,21 @@ function RelaySettings() {
 	);
 }
 
-/** Asks the user to allow a device that presented a valid pairing code. */
+/**
+ * Asks the user to allow a device that presented a valid pairing code: this computer's, or one
+ * generated from here on a paired computer (1.84).
+ */
 export function PairingRequestDialog() {
 	const store = useStore();
 	const requests = useAppState((s) => s.pairingRequests);
 	const now = useNow();
-	const request: PairingRequest | undefined = requests[0];
+	const request: NodePairingRequest | undefined = requests[0];
 	if (!request) return null;
 	const details = platformLabel(request.device);
+	const target = request.node === LOCAL_NODE ? undefined : store.nodeName(request.node);
+	const respond = (accept: boolean) => void store.respondPairing(request.id, accept, request.node);
 	return (
-		<Modal title="允许新设备连接？" onClose={() => void store.respondPairing(request.id, false)}>
+		<Modal title={target ? `允许新设备连接 ${target}？` : "允许新设备连接？"} onClose={() => respond(false)}>
 			<div className="pairing-request">
 				<div className="pairing-device">{request.device.name}</div>
 				{details ? <div className="muted">{details}</div> : null}
@@ -783,18 +835,21 @@ export function PairingRequestDialog() {
 					<span>
 						设备指纹 <span className="mono">{request.fingerprint}</span>
 					</span>
+					{!target && request.initiator ? <span>配对码由已配对的设备 {request.initiator.name} 生成</span> : null}
 					<span>{countdown(request.expiresAt, now)} 后自动拒绝</span>
 				</div>
 				<p className="warning-text small">
-					允许后，这台设备可以查看你的会话，并在这台电脑上让 Agent 运行命令（仍受工作区审批策略约束）。
+					{target
+						? `允许后，这台设备可以查看 ${target} 上的会话，并在 ${target} 上让 Agent 运行命令（仍受工作区审批策略约束）。`
+						: "允许后，这台设备可以查看你的会话，并在这台电脑上让 Agent 运行命令（仍受工作区审批策略约束）。"}
 					如果这不是你刚刚扫码或粘贴链接的设备，请拒绝。
 				</p>
 			</div>
 			<div className="modal-actions">
-				<button type="button" onClick={() => void store.respondPairing(request.id, false)}>
+				<button type="button" onClick={() => respond(false)}>
 					拒绝
 				</button>
-				<button type="button" className="primary" onClick={() => void store.respondPairing(request.id, true)}>
+				<button type="button" className="primary" onClick={() => respond(true)}>
 					允许连接
 				</button>
 			</div>

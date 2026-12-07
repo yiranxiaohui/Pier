@@ -428,6 +428,14 @@ export interface UsageNodeData {
 	error?: string;
 }
 
+/** A one-time pairing code shown as a QR code and link (`pairing.start`). */
+export type PairingCode = MethodResult<"pairing.start">;
+
+/** A device waiting for confirmation, and the computer (`LOCAL_NODE` or a paired one) it wants to reach. */
+export interface NodePairingRequest extends PairingRequest {
+	node: string;
+}
+
 export interface AppState {
 	hostHubOpen: boolean;
 	hostHubView?: { node: string; tab: "connection" | "shell" | "files" };
@@ -499,10 +507,12 @@ export interface AppState {
 	chatsVersion: number;
 	remote?: RemoteAccessStatus;
 	devices: DeviceInfo[];
-	/** Devices waiting for the user to allow pairing. */
-	pairingRequests: PairingRequest[];
+	/** Devices waiting for the user to allow pairing, with the computer they want to reach. */
+	pairingRequests: NodePairingRequest[];
 	/** The pairing code currently shown, if any. */
-	pairing?: { uri: string; expiresAt: string; addresses: string[]; relays?: string[] };
+	pairing?: PairingCode;
+	/** Pairing codes generated on paired computers from here (1.84), by computer. */
+	peerPairings: Record<string, PairingCode>;
 	/**
 	 * The computer the settings screen manages (`LOCAL_NODE` or a paired computer's id): the
 	 * models, account, extensions and pi settings pages read and write that computer's Pier.
@@ -792,6 +802,13 @@ export class PierStore {
 	/** Pending reconnects to offline paired computers, and their attempt counts. */
 	private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly retryAttempts = new Map<string, number>();
+	/**
+	 * Bumped whenever a paired computer's pairing code shown here changes, so a status read that
+	 * started earlier cannot hide a newer code.
+	 */
+	private readonly peerPairingSeq = new Map<string, number>();
+	/** `pairing.start` requests to paired computers in flight, by computer; the latest one wins. */
+	private readonly peerPairingStarts = new Map<string, object>();
 	private readonly chats = new Map<string, ChatController>();
 	/** The computer each live chat runs on. */
 	private readonly chatNodes = new WeakMap<ChatController, string>();
@@ -915,6 +932,7 @@ export class PierStore {
 			chatsVersion: 0,
 			devices: [],
 			pairingRequests: [],
+			peerPairings: {},
 			settingsNode: LOCAL_NODE,
 			settingsSync: 0,
 			settingsSyncing: false,
@@ -1158,6 +1176,7 @@ export class PierStore {
 		this.set({
 			pairingRequests: [],
 			pairing: undefined,
+			peerPairings: {},
 			auth: undefined,
 			settingsSyncing: false,
 		});
@@ -1189,6 +1208,7 @@ export class PierStore {
 			this.authSeq++;
 			this.set({ auth: undefined });
 		}
+		this.dropPeerPairing(node);
 		if (this.state.nodes[node]) this.patchNode(node, { connection: "none" });
 	}
 
@@ -1319,6 +1339,9 @@ export class PierStore {
 					if (node === this.state.settingsNode) void this.loadProviders(node);
 				}
 				wasOpen = true;
+			} else {
+				// That computer withdraws the code (and stops asking here) once this connection is gone.
+				this.dropPeerPairing(node);
 			}
 		});
 		client.onEvent((frame) => {
@@ -1397,35 +1420,53 @@ export class PierStore {
 		this.onNodeEvent(LOCAL_NODE, frame);
 		if (event.type === "remote.changed") {
 			const remote = event.status as RemoteAccessStatus;
-			this.set(remote.pairingActive ? { remote } : { remote, pairing: undefined });
+			// The code on screen is gone, or another window or a paired computer replaced it (1.84).
+			const replaced =
+				remote.pairingExpiresAt !== undefined &&
+				this.state.pairing !== undefined &&
+				remote.pairingExpiresAt !== this.state.pairing.expiresAt;
+			this.set(remote.pairingActive && !replaced ? { remote } : { remote, pairing: undefined });
 		} else if (event.type === "device.changed") {
 			this.scheduleRefresh(DEVICES_KEY);
 		} else if (event.type === "peer.changed") {
 			this.scheduleRefresh(PEERS_KEY);
-		} else if (event.type === "pairing.request") {
-			const request = event.request as PairingRequest;
-			this.set((s) => ({
-				pairingRequests: [...s.pairingRequests.filter((r) => r.id !== request.id), request],
-				pairing: undefined,
-			}));
-		} else if (event.type === "pairing.resolved") {
-			const requestId = String(event.requestId);
-			const known = this.state.pairingRequests.find((r) => r.id === requestId);
-			this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => r.id !== requestId) }));
-			const resolution = event.resolution as PairingResolution;
-			if (known) {
-				this.toast(
-					resolution === "accepted" ? "info" : "warning",
-					`${known.device.name}：${PAIRING_RESULT_TEXT[resolution] ?? resolution}`,
-				);
-			}
 		}
+	}
+
+	/**
+	 * A device presented a pairing code: this computer's (`LOCAL_NODE`), or one this computer
+	 * generated on a paired computer (1.84).
+	 */
+	private onPairingRequest(node: string, request: PairingRequest): void {
+		this.set((s) => ({
+			pairingRequests: [
+				...s.pairingRequests.filter((r) => !(r.node === node && r.id === request.id)),
+				{ ...request, node },
+			],
+			...(node === LOCAL_NODE ? { pairing: undefined } : {}),
+		}));
+		// The code is used up.
+		if (node !== LOCAL_NODE) this.clearPeerPairing(node);
+	}
+
+	private onPairingResolved(node: string, requestId: string, resolution: PairingResolution): void {
+		const known = this.state.pairingRequests.find((r) => r.node === node && r.id === requestId);
+		this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => !(r.node === node && r.id === requestId)) }));
+		if (!known) return;
+		const where = node === LOCAL_NODE ? "" : `${this.nodeName(node)} · `;
+		this.toast(
+			resolution === "accepted" ? "info" : "warning",
+			`${where}${known.device.name}：${PAIRING_RESULT_TEXT[resolution] ?? resolution}`,
+		);
 	}
 
 	/** Events of any computer's host that concern its workspaces and sessions. */
 	private onNodeEvent(node: string, frame: EventFrame): void {
 		const event = frame.event;
-		if (event.type === "workspace.changed") this.scheduleRefresh(`#workspaces:${node}`);
+		if (event.type === "pairing.request") this.onPairingRequest(node, event.request as PairingRequest);
+		else if (event.type === "pairing.resolved") {
+			this.onPairingResolved(node, String(event.requestId), event.resolution as PairingResolution);
+		} else if (event.type === "workspace.changed") this.scheduleRefresh(`#workspaces:${node}`);
 		else if (event.type === "task.changed") this.scheduleRefresh(`#tasks:${node}`);
 		else if (event.type === "session.listChanged") this.scheduleRefresh(String(event.workspaceId));
 		else if (event.type === "session.activity") {
@@ -1611,11 +1652,22 @@ export class PierStore {
 	async remoteOverview(node: string) {
 		const client = this.openClient(node);
 		if (!client) throw new Error(`${this.nodeName(node)} 未连接`);
+		const seq = this.peerPairingSeq.get(node);
 		const [remote, { devices }, { peers }] = await Promise.all([
 			client.request("remote.status"),
 			client.request("device.list"),
 			client.request("peer.list"),
 		]);
+		// The code generated from here expired, was used up, or was replaced there (1.84).
+		const shown = this.state.peerPairings[node];
+		if (
+			shown &&
+			!this.peerPairingStarts.has(node) &&
+			this.peerPairingSeq.get(node) === seq &&
+			(!remote.pairingActive || (remote.pairingExpiresAt !== undefined && remote.pairingExpiresAt !== shown.expiresAt))
+		) {
+			this.clearPeerPairing(node);
+		}
 		return { remote, devices, peers };
 	}
 
@@ -1675,10 +1727,65 @@ export class PierStore {
 		await this.callLocal("取消配对", (c) => c.request("pairing.cancel"));
 	}
 
-	async respondPairing(requestId: string, accept: boolean): Promise<void> {
-		this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => r.id !== requestId) }));
-		const result = await this.callLocal("回复配对请求", (c) => c.request("pairing.respond", { requestId, accept }));
-		if (result && !result.accepted) this.toast("warning", "配对请求已失效（设备已断开或超时）");
+	async respondPairing(requestId: string, accept: boolean, node: string = LOCAL_NODE): Promise<void> {
+		this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => !(r.node === node && r.id === requestId)) }));
+		const result =
+			node === LOCAL_NODE
+				? await this.callLocal("回复配对请求", (c) => c.request("pairing.respond", { requestId, accept }))
+				: await this.callWith(this.openClient(node), "回复配对请求", (c) =>
+						c.request("pairing.respond", { requestId, accept }),
+					);
+		if (result && !result.accepted) this.toast("warning", "配对请求已失效（设备已断开、超时或已在那台电脑上处理）");
+	}
+
+	/**
+	 * Generate a pairing code on a paired computer (1.84): that computer asks this window to
+	 * confirm the device presenting it, and withdraws it when this connection closes.
+	 */
+	async startPeerPairing(node: string): Promise<void> {
+		const client = this.openClient(node);
+		const start = {};
+		this.peerPairingStarts.set(node, start);
+		const pairing = await this.callWith(client, `在 ${this.nodeName(node)} 上生成配对码`, (c) =>
+			c.request("pairing.start"),
+		);
+		// A newer request, a cancel or a disconnect supersedes this answer.
+		if (this.peerPairingStarts.get(node) !== start) return;
+		this.peerPairingStarts.delete(node);
+		if (!pairing || this.openClient(node) !== client) return;
+		this.bumpPeerPairing(node);
+		this.set((s) => ({ peerPairings: { ...s.peerPairings, [node]: pairing } }));
+	}
+
+	async cancelPeerPairing(node: string): Promise<void> {
+		this.peerPairingStarts.delete(node);
+		this.clearPeerPairing(node);
+		const client = this.openClient(node);
+		if (client) await this.callWith(client, "取消配对", (c) => c.request("pairing.cancel"));
+	}
+
+	private bumpPeerPairing(node: string): void {
+		this.peerPairingSeq.set(node, (this.peerPairingSeq.get(node) ?? 0) + 1);
+	}
+
+	/** Stop showing the pairing code generated on a paired computer. */
+	private clearPeerPairing(node: string): void {
+		this.bumpPeerPairing(node);
+		if (!this.state.peerPairings[node]) return;
+		this.set((s) => {
+			const { [node]: _gone, ...peerPairings } = s.peerPairings;
+			return { peerPairings };
+		});
+	}
+
+	/** The connection to a paired computer closed: its code and pending questions are gone there. */
+	private dropPeerPairing(node: string): void {
+		if (node === LOCAL_NODE) return;
+		this.peerPairingStarts.delete(node);
+		this.clearPeerPairing(node);
+		if (this.state.pairingRequests.some((r) => r.node === node)) {
+			this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => r.node !== node) }));
+		}
 	}
 
 	async revokeDevice(deviceId: string): Promise<void> {

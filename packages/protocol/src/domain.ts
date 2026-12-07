@@ -926,6 +926,10 @@ export interface RemoteAccessStatus {
 	error?: string;
 	/** Whether a pairing code is currently valid. */
 	pairingActive: boolean;
+	/** When the valid pairing code expires (1.84); tells whoever shows a code whether it was replaced. */
+	pairingExpiresAt?: string;
+	/** The paired device that generated the valid pairing code, when not this computer itself (1.84). */
+	pairingInitiator?: PairingInitiator;
 	/** Connection through a Pier Relay (1.26). */
 	relay?: RelayStatus;
 	/** Whether connections through the relay may move to a peer-to-peer path (1.26). */
@@ -949,6 +953,15 @@ export interface RelayStatus {
 	mode?: "private" | "open";
 }
 
+/**
+ * A paired device that generated a pairing code on this computer (1.84), e.g. another computer
+ * managing this one. It is asked to confirm the devices presenting that code.
+ */
+export interface PairingInitiator {
+	deviceId: string;
+	name: string;
+}
+
 /** A device that presented a valid pairing code and waits for the desktop user's decision. */
 export interface PairingRequest {
 	id: string;
@@ -958,6 +971,8 @@ export interface PairingRequest {
 	address?: string;
 	createdAt: string;
 	expiresAt: string;
+	/** The paired device whose pairing code this device presented (1.84). */
+	initiator?: PairingInitiator;
 }
 
 export type PairingResolution = "accepted" | "rejected" | "expired" | "cancelled";

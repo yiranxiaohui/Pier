@@ -1055,10 +1055,12 @@ export function isMethodName(method: string): method is MethodName {
 
 /**
  * Methods that only the local desktop UI may call: managing who can reach this computer
- * (pairing, access configuration and changes to paired devices/computers). Read-only device,
+ * (access configuration and changes to paired devices/computers). Read-only device,
  * remote status and peer lists are available to paired devices since 1.55. A paired device is fully
  * trusted otherwise (1.10): it can manage workspaces and policies, edit files, and
- * configure models, providers, accounts, and extensions.
+ * configure models, providers, accounts, and extensions. Since 1.84 it may also generate a
+ * pairing code (`pairing.*`) and confirm the devices presenting that code; it could already do so
+ * by running `pier` here (in a terminal, or through an agent in a workspace it set to auto-approve).
  */
 export const LOCAL_ONLY_METHODS: ReadonlySet<MethodName> = new Set([
 	"portForward.open",
@@ -1071,9 +1073,6 @@ export const LOCAL_ONLY_METHODS: ReadonlySet<MethodName> = new Set([
 	"browser.close",
 	"device.revoke",
 	"device.rename",
-	"pairing.start",
-	"pairing.cancel",
-	"pairing.respond",
 	"remote.configure",
 	"peer.pair",
 	"peer.update",

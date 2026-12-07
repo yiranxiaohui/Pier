@@ -725,6 +725,10 @@ class Cli {
 					["device", about.join(" · ") || "?"],
 					["fingerprint", request.fingerprint],
 					...(request.address ? [["from", request.address] as [string, string]] : []),
+					// A paired device generated the code it presented (1.84).
+					...(request.initiator
+						? [["code from", `${sanitize(request.initiator.name)} (paired device)`] as [string, string]]
+						: []),
 				],
 				width - 4,
 				"",

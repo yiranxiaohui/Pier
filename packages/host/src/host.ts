@@ -95,7 +95,7 @@ import { LocalPortForwards } from "./ports/forwards.ts";
 import { HostPortSampler } from "./ports/listening.ts";
 import { ProgressStore } from "./progress-store.ts";
 import { realPathSync } from "./real-path.ts";
-import { RemoteAccess, type RemoteAccessOptions } from "./remote/remote-access.ts";
+import { type PairingCaller, RemoteAccess, type RemoteAccessOptions } from "./remote/remote-access.ts";
 import { AgentConfigFiles } from "./runtimes/agent-config.ts";
 import { ClaudePlugins } from "./runtimes/claude-plugins.ts";
 import { AgentInstaller, type AgentInstallerOptions, type InstallableRuntime } from "./runtimes/installation.ts";
@@ -381,10 +381,19 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"git.pruneWorktrees",
 	// Opening a shell on this computer (1.18); what is typed into it is not recorded.
 	"terminal.open",
+	// Pairing new devices on behalf of this computer (1.84).
+	"pairing.start",
+	"pairing.cancel",
+	"pairing.respond",
 ]);
 
 /** `browser.remoteControl` operations recorded in the audit log (1.67). */
 const AUDITED_BROWSER_CONTROLS = new Set(["navigate", "newTab", "pick", "capture"]);
+
+/** The paired device behind a remote connection calling `pairing.*` (1.84); local windows are none. */
+function pairingCaller(connection: Connection): PairingCaller | undefined {
+	return connection.kind === "remote" && connection.device ? { connection, device: connection.device } : undefined;
+}
 
 function auditDetail(method: MethodName, params: Record<string, unknown>): Record<string, unknown> | undefined {
 	switch (method) {
@@ -424,6 +433,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { taskId: params.taskId };
 		case "task.readRun":
 			return { runId: params.runId };
+		case "pairing.respond":
+			return { requestId: params.requestId, accept: params.accept };
 		case "runtime.install":
 			return { runtime: params.runtime, ...(params.source ? { source: params.source } : {}) };
 		case "runtime.setAutoUpdate":
@@ -1057,6 +1068,7 @@ export class PierHost implements RequestHandler {
 		this.browserControllers.connectionClosed(connection);
 		this.tunnels.connectionClosed(connection);
 		this.connections.delete(connection);
+		this.remote.connectionClosed(connection);
 		this.providers.connectionClosed(connection.connectionId);
 		this.newapi.connectionClosed(connection.connectionId);
 		this.loopback.connectionClosed(connection.connectionId);
@@ -2285,9 +2297,11 @@ export class PierHost implements RequestHandler {
 			"device.list": () => ({ devices: this.remote.listDevices() }),
 			"device.revoke": (_ctx, params) => ({ revoked: this.remote.revoke(params.deviceId) }),
 			"device.rename": (_ctx, params) => ({ device: this.remote.rename(params.deviceId, params.name) }),
-			"pairing.start": () => this.remote.startPairing(),
-			"pairing.cancel": () => ({ cancelled: this.remote.cancelPairing() }),
-			"pairing.respond": (_ctx, params) => ({ accepted: this.remote.respondPairing(params.requestId, params.accept) }),
+			"pairing.start": (ctx) => this.remote.startPairing(pairingCaller(ctx.connection)),
+			"pairing.cancel": (ctx) => ({ cancelled: this.remote.cancelPairing(pairingCaller(ctx.connection)) }),
+			"pairing.respond": (ctx, params) => ({
+				accepted: this.remote.respondPairing(params.requestId, params.accept, pairingCaller(ctx.connection)),
+			}),
 
 			"remote.status": () => this.remote.status(),
 			"remote.configure": (_ctx, params) => this.remote.configure(params),
