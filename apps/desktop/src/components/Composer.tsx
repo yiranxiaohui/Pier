@@ -8,22 +8,45 @@ import {
 } from "@pier/chat-state";
 import type { WorkspaceInfo } from "@pier/protocol";
 import {
+	type CSSProperties,
 	type Dispatch,
 	type DragEvent as ReactDragEvent,
 	type RefObject,
 	type SetStateAction,
+	useCallback,
 	useEffect,
 	useRef,
 	useState,
 } from "react";
 import { promptWithContexts } from "../lib/browser-context.ts";
+import {
+	type ComposerUpload,
+	checkAttachments,
+	composerUploads,
+	droppedAttachments,
+	isMessageImage,
+	type LocalAttachment,
+	localFileAttachments,
+	uploadComposerAttachments,
+	useComposerUploads,
+} from "../lib/composer-attachments.ts";
 import { draftToMessage, draftToPrompt } from "../lib/composer-text.ts";
 import { hasFileRefs, readFileRefs } from "../lib/file-drag.ts";
+import { dragHasFiles } from "../lib/file-transfers.ts";
 import { attachToDraft, type Draft, restoreToDraft, useStore } from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
 import { SessionAgentPicker } from "./AgentDropdown.tsx";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput.tsx";
-import { IconArrowUp, IconImage, IconMousePointer, IconScan, IconStop, IconX } from "./Icons.tsx";
+import {
+	IconArrowUp,
+	IconFile,
+	IconFolder,
+	IconMousePointer,
+	IconPaperclip,
+	IconScan,
+	IconStop,
+	IconX,
+} from "./Icons.tsx";
 import { SessionModelPicker } from "./ModelPicker.tsx";
 import { PolicyPicker } from "./SessionControls.tsx";
 import { SlashMenu, type SlashMenuEntry, useSlashMenu } from "./SlashMenu.tsx";
@@ -86,20 +109,64 @@ export function useComposerInsert(
 }
 
 /**
- * Drop handlers for a composer: dragged images become attachments, and rows dragged from the
- * file panel become file chips at the caret.
+ * What a composer does with files from this computer: images of the types models take go into the
+ * draft as images, everything else is uploaded into the workspace (`composer-attachments.ts`) and
+ * becomes a file chip. `uploading` holds the message back until the uploads are done.
+ */
+export function useComposerFiles(
+	key: string,
+	workspaceId: string | undefined,
+	setDraft: Dispatch<SetStateAction<Draft>>,
+): {
+	uploads: ComposerUpload[];
+	uploading: boolean;
+	add(files: LocalAttachment[] | (() => Promise<LocalAttachment[]>)): Promise<void>;
+} {
+	const store = useStore();
+	const uploads = useComposerUploads(key);
+	const add = useCallback(
+		async (files: LocalAttachment[] | (() => Promise<LocalAttachment[]>)) => {
+			let attachments: LocalAttachment[];
+			try {
+				attachments = typeof files === "function" ? await files() : files;
+			} catch (error) {
+				store.toast("error", `读取拖入的文件失败：${error instanceof Error ? error.message : String(error)}`);
+				return;
+			}
+			const images = await readImages(
+				attachments.filter(isMessageImage).flatMap((a) => a.files.map(({ file }) => file)),
+				(m) => store.toast("warning", m),
+			);
+			if (images.length) setDraft((d) => ({ ...d, images: [...d.images, ...images].slice(0, 16) }));
+			const { accepted, warnings } = checkAttachments(attachments.filter((a) => !isMessageImage(a)));
+			for (const warning of warnings) store.toast("warning", warning);
+			if (!accepted.length) return;
+			if (!workspaceId) {
+				store.toast("warning", "请先选择工作区，再添加文件");
+				return;
+			}
+			await uploadComposerAttachments(store, key, workspaceId, accepted);
+		},
+		[store, key, workspaceId, setDraft],
+	);
+	return { uploads, uploading: uploads.some((u) => u.state !== "error"), add };
+}
+
+/**
+ * Drop handlers for a composer: files from this computer are attached (see `useComposerFiles`),
+ * and rows dragged from the file panel become file chips at the caret.
  */
 export function composerDropTarget(
 	input: RefObject<ComposerInputHandle | null>,
 	setDragging: (dragging: boolean) => void,
-	addFiles: (files: Iterable<File>) => Promise<void>,
+	addFiles: (files: () => Promise<LocalAttachment[]>) => Promise<void>,
 ) {
 	return {
 		onDragOver: (e: ReactDragEvent<HTMLDivElement>) => {
 			const refs = hasFileRefs(e.dataTransfer);
-			if (refs || [...e.dataTransfer.items].some((i) => i.type.startsWith("image/"))) {
+			if (refs || dragHasFiles(e.dataTransfer)) {
 				e.preventDefault();
-				if (refs) e.dataTransfer.dropEffect = "copy";
+				e.dataTransfer.dropEffect = "copy";
 				setDragging(true);
 			}
 		},
@@ -111,15 +178,49 @@ export function composerDropTarget(
 				for (const ref of readFileRefs(e.dataTransfer)) input.current?.insertFile(ref.path, ref.directory);
 				return;
 			}
-			void addFiles(e.dataTransfer.files);
+			void addFiles(droppedAttachments(e.dataTransfer));
 		},
 	};
 }
 
-/** The images and browser picks attached to a draft, each with a remove button. */
-export function DraftAttachments({ draft, setDraft }: { draft: Draft; setDraft: Dispatch<SetStateAction<Draft>> }) {
+/** A file or folder on its way into the workspace, or one that did not get there. */
+function UploadChip({ upload }: { upload: ComposerUpload }) {
+	const failed = upload.state === "error";
+	const percent = upload.total ? Math.min(100, Math.floor((upload.done / upload.total) * 100)) : 0;
+	const status = failed ? "上传失败" : upload.state === "queued" ? "等待上传" : `${percent}%`;
+	return (
+		<div
+			className={`composer-upload${failed ? " failed" : ""}`}
+			title={failed ? `${upload.name}：${upload.error ?? "上传失败"}` : `正在把「${upload.name}」上传到工作区`}
+			style={{ "--upload-progress": `${failed ? 0 : percent}%` } as CSSProperties}
+		>
+			{upload.directory ? <IconFolder size={13} /> : <IconFile size={13} />}
+			<span className="composer-upload-name">{upload.name}</span>
+			<span className="composer-upload-status">{status}</span>
+			<button
+				type="button"
+				title={failed ? "移除" : "取消上传"}
+				aria-label={failed ? `移除 ${upload.name}` : `取消上传 ${upload.name}`}
+				onClick={() => composerUploads.cancel(upload.id)}
+			>
+				<IconX size={11} />
+			</button>
+		</div>
+	);
+}
+
+/** The images, browser picks and uploads attached to a draft, each with a remove button. */
+export function DraftAttachments({
+	draft,
+	setDraft,
+	uploads = [],
+}: {
+	draft: Draft;
+	setDraft: Dispatch<SetStateAction<Draft>>;
+	uploads?: ComposerUpload[];
+}) {
 	const contexts = draft.contexts ?? [];
-	if (!draft.images.length && !contexts.length) return null;
+	if (!draft.images.length && !contexts.length && !uploads.length) return null;
 	return (
 		<div className="composer-images">
 			{contexts.map((context) => (
@@ -149,6 +250,9 @@ export function DraftAttachments({ draft, setDraft }: { draft: Draft; setDraft: 
 						<IconX size={11} />
 					</button>
 				</div>
+			))}
+			{uploads.map((upload) => (
+				<UploadChip key={upload.id} upload={upload} />
 			))}
 		</div>
 	);
@@ -187,6 +291,7 @@ export function Composer({
 	}, [store, sessionId, draft]);
 
 	useComposerInsert(sessionId, input, setDraft);
+	const files = useComposerFiles(sessionId, controller.workspaceId, setDraft);
 
 	// An extension asked to prefill the editor.
 	const editorNonce = chat.editorText?.nonce;
@@ -201,8 +306,14 @@ export function Composer({
 	const running = chat.runState === "streaming" || chat.runState === "retrying" || chat.runState === "compacting";
 	const closed = !!chat.closed;
 	const prompt = draftToPrompt(draft.text);
-	const attached = draft.images.length > 0 || (draft.contexts?.length ?? 0) > 0;
-	const canSend = !voice.busy && !closed && chat.loaded && !sending && (prompt.trim().length > 0 || attached);
+	const attached = draft.images.length > 0 || (draft.contexts?.length ?? 0) > 0 || files.uploads.length > 0;
+	const canSend =
+		!voice.busy &&
+		!files.uploading &&
+		!closed &&
+		chat.loaded &&
+		!sending &&
+		(prompt.trim().length > 0 || draft.images.length > 0 || (draft.contexts?.length ?? 0) > 0);
 	const menu = useSlashMenu(controller, prompt);
 	// The predicted next prompt (1.76) shows in the empty composer; Tab takes it.
 	const suggestion =
@@ -225,7 +336,15 @@ export function Composer({
 	async function send(mode: "auto" | "steer" | "followUp", override?: string) {
 		const text = draftToPrompt(override ?? draft.text).trim();
 		const contexts = draft.contexts ?? [];
-		if (voice.busy || closed || !chat.loaded || sending || (!text && !draft.images.length && !contexts.length)) return;
+		if (
+			voice.busy ||
+			files.uploading ||
+			closed ||
+			!chat.loaded ||
+			sending ||
+			(!text && !draft.images.length && !contexts.length)
+		)
+			return;
 		const images = draft.images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType }));
 		const previous = { ...draft, text: override ?? draft.text };
 		let cleared: Draft = { text: "", images: [] };
@@ -286,14 +405,9 @@ export function Composer({
 		input.current?.focus();
 	}
 
-	async function addFiles(files: Iterable<File>) {
-		const images = await readImages(files, (m) => store.toast("warning", m));
-		if (images.length) setDraft((d) => ({ ...d, images: [...d.images, ...images].slice(0, 16) }));
-	}
-
 	return (
-		<div className={`composer${dragging ? " dragging" : ""}`} {...composerDropTarget(input, setDragging, addFiles)}>
-			<DraftAttachments draft={draft} setDraft={setDraft} />
+		<div className={`composer${dragging ? " dragging" : ""}`} {...composerDropTarget(input, setDragging, files.add)}>
+			<DraftAttachments draft={draft} setDraft={setDraft} uploads={files.uploads} />
 			<SlashMenu menu={menu} onPick={(entry) => pick(entry)} />
 			<ComposerInput
 				ref={input}
@@ -311,10 +425,10 @@ export function Composer({
 				onChange={(text) => setDraft((d) => ({ ...d, text }))}
 				onOpenFile={(path) => store.openFilePreview(controller.workspaceId, path)}
 				onPaste={(e) => {
-					const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
-					if (files.length) {
+					const pasted = localFileAttachments(e.clipboardData.files);
+					if (pasted.length) {
 						e.preventDefault();
-						void addFiles(files);
+						void files.add(pasted);
 					}
 				}}
 				onKeyDown={(e) => {
@@ -364,22 +478,22 @@ export function Composer({
 					<button
 						type="button"
 						className="ghost icon composer-attach"
-						title="添加图片（也可以粘贴或拖入）"
+						title="添加图片或文件（也可以粘贴或拖入，文件会上传到工作区）"
+						aria-label="添加图片或文件"
 						disabled={closed}
 						onClick={() => fileInput.current?.click()}
 					>
-						<IconImage size={16} />
+						<IconPaperclip size={16} />
 					</button>
 					<input
 						ref={fileInput}
 						type="file"
-						accept="image/*"
 						multiple
 						hidden
 						onChange={(e) => {
-							const files = [...(e.target.files ?? [])];
+							const picked = localFileAttachments(e.target.files ?? []);
 							e.target.value = "";
-							void addFiles(files);
+							void files.add(picked);
 						}}
 					/>
 					{workspace ? <PolicyPicker workspace={workspace} /> : null}
@@ -392,6 +506,7 @@ export function Composer({
 						onSwitched={() => setDraft({ text: "", images: [] })}
 					/>
 					<SessionModelPicker chat={chat} controller={controller} />
+					{files.uploading ? <span className="composer-hint">附件上传后可发送</span> : null}
 					{suggestion ? <span className="composer-hint">Tab 填入建议 · Esc 忽略</span> : null}
 					{running ? (
 						<>

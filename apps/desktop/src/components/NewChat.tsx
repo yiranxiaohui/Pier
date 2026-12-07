@@ -1,11 +1,12 @@
 import { appendDictation, parseSlash } from "@pier/chat-state";
 import type { AgentRuntimeInfo, WorkspaceInfo } from "@pier/protocol";
 import { useEffect, useRef, useState } from "react";
-import { draftToPrompt } from "../lib/composer-text.ts";
+import { attachmentsElsewhere, localFileAttachments } from "../lib/composer-attachments.ts";
+import { draftToPrompt, fileChipLabel, splitDraft } from "../lib/composer-text.ts";
 import { type Draft, LOCAL_NODE, NEW_CHAT_DRAFT, useAppState, useComputers, useStore } from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
 import { AgentDropdown, offersAgents } from "./AgentDropdown.tsx";
-import { composerDropTarget, DraftAttachments, readImages, useComposerInsert } from "./Composer.tsx";
+import { composerDropTarget, DraftAttachments, useComposerFiles, useComposerInsert } from "./Composer.tsx";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput.tsx";
 import { useNodeStatus } from "./HostPanels.tsx";
 import {
@@ -15,9 +16,9 @@ import {
 	IconChevronUp,
 	IconFolder,
 	IconFolderPlus,
-	IconImage,
 	IconLoader,
 	IconMonitor,
+	IconPaperclip,
 	IconSearch,
 	IconWrench,
 	PierWordmark,
@@ -235,16 +236,34 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 	}, [store, draft]);
 
 	useComposerInsert(NEW_CHAT_DRAFT, input, setDraft);
+	const files = useComposerFiles(NEW_CHAT_DRAFT, workspace?.id, setDraft);
 
 	const prompt = draftToPrompt(draft.text);
 	const runtimes = useAgentRuntimes(workspaceId);
 	const menu = useNewChatSlashMenu(workspaceId, prompt, runtimes);
-	const hasContent = prompt.trim().length > 0 || draft.images.length > 0 || (draft.contexts?.length ?? 0) > 0;
-	const canSend = !voice.busy && online && !!workspace && !sending && hasContent;
+	const hasContent =
+		prompt.trim().length > 0 ||
+		draft.images.length > 0 ||
+		(draft.contexts?.length ?? 0) > 0 ||
+		files.uploads.length > 0;
+	const canSend =
+		!voice.busy &&
+		!files.uploading &&
+		online &&
+		!!workspace &&
+		!sending &&
+		(prompt.trim().length > 0 || draft.images.length > 0 || (draft.contexts?.length ?? 0) > 0);
 
 	async function send(override?: string) {
-		if (!canSend) return;
+		if (!canSend || !workspace) return;
 		const text = (override ?? draft.text).trim();
+		const refs = splitDraft(text).flatMap((part) => (part.type === "file" ? [part.path] : []));
+		const stray = attachmentsElsewhere(NEW_CHAT_DRAFT, workspace.id, refs);
+		if (stray.length) {
+			const names = stray.map((path) => `「${fileChipLabel(path)}」`).join("");
+			store.toast("warning", `附件${names}上传在另一个工作区，请移除后在这个工作区重新添加`);
+			return;
+		}
 		const command = parseSlash(draftToPrompt(text));
 		if (
 			command &&
@@ -270,11 +289,6 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 		if (next.run) void send(next.text);
 		else setDraft((d) => ({ ...d, text: next.text }));
 		input.current?.focus();
-	}
-
-	async function addFiles(files: Iterable<File>) {
-		const images = await readImages(files, (m) => store.toast("warning", m));
-		if (images.length) setDraft((d) => ({ ...d, images: [...d.images, ...images].slice(0, 16) }));
 	}
 
 	return (
@@ -308,26 +322,26 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 				<div className="session-bottom new-chat-bottom">
 					<div
 						className={`composer${dragging ? " dragging" : ""}`}
-						{...composerDropTarget(input, setDragging, addFiles)}
+						{...composerDropTarget(input, setDragging, files.add)}
 					>
-						<DraftAttachments draft={draft} setDraft={setDraft} />
+						<DraftAttachments draft={draft} setDraft={setDraft} uploads={files.uploads} />
 						<SlashMenu menu={menu} onPick={(entry) => pick(entry)} />
 						<ComposerInput
 							ref={input}
 							value={draft.text}
 							disabled={sending}
 							placeholder={
-								workspace ? "描述你的任务，也可以粘贴图片或输入 / 使用命令…" : "先选择工作区，再描述你的任务…"
+								workspace ? "描述你的任务，也可以粘贴图片、拖入文件或输入 / 使用命令…" : "先选择工作区，再描述你的任务…"
 							}
 							onChange={(text) => setDraft((d) => ({ ...d, text }))}
 							onOpenFile={(path) => {
 								if (workspace) store.openFilePreview(workspace.id, path);
 							}}
 							onPaste={(e) => {
-								const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
-								if (files.length) {
+								const pasted = localFileAttachments(e.clipboardData.files);
+								if (pasted.length) {
 									e.preventDefault();
-									void addFiles(files);
+									void files.add(pasted);
 								}
 							}}
 							onKeyDown={(e) => {
@@ -364,22 +378,22 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 								<button
 									type="button"
 									className="ghost icon composer-attach"
-									title="添加图片（也可以粘贴或拖入）"
+									title="添加图片或文件（也可以粘贴或拖入，文件会上传到工作区）"
+									aria-label="添加图片或文件"
 									disabled={sending}
 									onClick={() => fileInput.current?.click()}
 								>
-									<IconImage size={16} />
+									<IconPaperclip size={16} />
 								</button>
 								<input
 									ref={fileInput}
 									type="file"
-									accept="image/*"
 									multiple
 									hidden
 									onChange={(e) => {
-										const files = [...(e.target.files ?? [])];
+										const picked = localFileAttachments(e.target.files ?? []);
 										e.target.value = "";
-										void addFiles(files);
+										void files.add(picked);
 									}}
 								/>
 								<WorkspacePicker workspace={workspace} disabled={sending} />
@@ -397,7 +411,9 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 									className="round-button send"
 									disabled={!canSend}
 									onClick={() => void send()}
-									title={workspace ? "发送并创建会话（Enter）" : "请先选择工作区"}
+									title={
+										!workspace ? "请先选择工作区" : files.uploading ? "附件上传后可发送" : "发送并创建会话（Enter）"
+									}
 								>
 									{sending ? <IconLoader size={16} className="spin" /> : <IconArrowUp size={17} />}
 								</button>
