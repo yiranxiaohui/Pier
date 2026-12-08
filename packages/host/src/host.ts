@@ -91,6 +91,7 @@ import { PiRuntime } from "./pi/pi-runtime.ts";
 import { ProviderManager } from "./pi/providers.ts";
 import { PI_PATH_OVERRIDE, PiLoader } from "./pi/sdk.ts";
 import { PiSettingsFiles } from "./pi/settings-files.ts";
+import { setStreamIdleTimeoutLog } from "./pi/stream-idle-timeout.ts";
 import { LocalPortForwards } from "./ports/forwards.ts";
 import { HostPortSampler } from "./ports/listening.ts";
 import { ProgressStore } from "./progress-store.ts";
@@ -709,6 +710,7 @@ export class PierHost implements RequestHandler {
 	private readonly uploads: WorkspaceUploads;
 	private readonly git = new GitService();
 	private readonly offUpdaterStatus: (() => void) | undefined;
+	private readonly offStreamIdleLog: () => void;
 	/** Running `peer.sshAdd` operations by `<connectionId>:<operationId>`. */
 	private readonly sshOperations = new Map<string, AbortController>();
 	private readonly sshAddOptions: PierHostOptions["sshAdd"];
@@ -729,6 +731,7 @@ export class PierHost implements RequestHandler {
 			options.log?.(message);
 		};
 		this.log = log;
+		this.offStreamIdleLog = setStreamIdleTimeoutLog(log);
 		this.sessionTitles = options.sessionTitles !== false;
 		this.progress = new ProgressStore(progressDir(this.pierDir), log);
 		const agents = options.agents ?? {};
@@ -2357,6 +2360,7 @@ export class PierHost implements RequestHandler {
 		this.browserControllers.shutdown();
 		this.tunnels.shutdown();
 		this.offUpdaterStatus?.();
+		this.offStreamIdleLog();
 		if (this.updater !== this.shell) this.updater?.close();
 		await this.tasks.shutdown();
 		this.broadcast({ type: "host.notice", level: "warning", message: "Pier host is shutting down" });

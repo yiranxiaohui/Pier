@@ -14,6 +14,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type ModelInfo, PierProtocolError, type ThinkingLevel } from "@pier/protocol";
 import { PiLoader, type PiSdk, type PiState, piAgentDir } from "./sdk.ts";
+import { applyStreamIdleTimeout } from "./stream-idle-timeout.ts";
 
 /** pi's default thinking level when settings name none (`DEFAULT_THINKING_LEVEL`). */
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
@@ -169,12 +170,15 @@ export class PiEnvironment {
 			const loaded = await this.loader.load();
 			if (!this.runtime) {
 				try {
-					this.runtime =
+					const runtime =
 						this.options.modelRuntime ??
 						(await loaded.agent.ModelRuntime.create({
 							authPath: join(this.agentDir, "auth.json"),
 							modelsPath: this.modelsPath,
 						}));
+					// pi's CLI times out responses that stop sending; Pier runs pi's SDK, so it does that itself.
+					applyStreamIdleTimeout(runtime);
+					this.runtime = runtime;
 					this.runtimeError = undefined;
 				} catch (error) {
 					this.runtimeError = `pi ${loaded.version} 无法读取模型与凭据：${error instanceof Error ? error.message : String(error)}`;
