@@ -258,6 +258,25 @@ export function DraftAttachments({
 	);
 }
 
+/**
+ * Keyboard and status hints ahead of the composer's pickers. They give way to the controls: a hint
+ * that no longer fits wraps onto a clipped line and disappears whole, instead of pushing the
+ * buttons out of the composer.
+ */
+function ComposerHints({ hints }: { hints: (string | null)[] }) {
+	const shown = hints.filter((hint): hint is string => !!hint);
+	if (!shown.length) return null;
+	return (
+		<div className="composer-hints">
+			{shown.map((hint) => (
+				<span key={hint} className="composer-hint">
+					{hint}
+				</span>
+			))}
+		</div>
+	);
+}
+
 export function Composer({
 	chat,
 	controller,
@@ -499,6 +518,13 @@ export function Composer({
 					{workspace ? <PolicyPicker workspace={workspace} /> : null}
 				</div>
 				<div className="composer-actions">
+					<ComposerHints
+						hints={[
+							files.uploading ? "附件上传后可发送" : null,
+							suggestion ? "Tab 填入建议 · Esc 忽略" : null,
+							running ? "Enter 引导 · Alt+Enter 排队" : null,
+						]}
+					/>
 					<SessionAgentPicker
 						chat={chat}
 						workspaceId={controller.workspaceId}
@@ -506,11 +532,8 @@ export function Composer({
 						onSwitched={() => setDraft({ text: "", images: [] })}
 					/>
 					<SessionModelPicker chat={chat} controller={controller} />
-					{files.uploading ? <span className="composer-hint">附件上传后可发送</span> : null}
-					{suggestion ? <span className="composer-hint">Tab 填入建议 · Esc 忽略</span> : null}
 					{running ? (
-						<>
-							<span className="composer-hint">Enter 引导 · Alt+Enter 排队</span>
+						<div className="composer-send">
 							<button
 								type="button"
 								className="subtle"
@@ -537,7 +560,7 @@ export function Composer({
 							>
 								<IconStop size={14} />
 							</button>
-						</>
+						</div>
 					) : (
 						<button
 							type="button"
