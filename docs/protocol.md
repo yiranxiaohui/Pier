@@ -348,7 +348,7 @@ SubagentInfo = {
 | `session.prompt` | `{ sessionId, text, images?, streamingBehavior? }` | `{ accepted: true }`，在 pi 接受 prompt 后立即返回，输出通过事件流给出。会话运行中且未指定 `streamingBehavior` → `CONFLICT` |
 | `session.steer` | `{ sessionId, text, images? }` | `{ queue }` |
 | `session.followUp` | `{ sessionId, text, images? }` | `{ queue }` |
-| `session.abort` | `{ sessionId }` | `{ aborted: true }`，在会话回到空闲后返回 |
+| `session.abort` | `{ sessionId }` | `{ aborted: true }`，在会话回到空闲后返回；20 秒内没有停下时返回 `TIMEOUT`（停止仍在进行，停下后照常发送事件） |
 | `session.compact` | `{ sessionId, instructions? }` | `{ summary, tokensBefore }`，压缩完成后返回（可能较慢，客户端应放宽超时） |
 
 `images`：`{ type: "image", data: <base64>, mimeType: "image/…" }[]`，最多 16 张；单帧上限 64 MiB。

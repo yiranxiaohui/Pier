@@ -187,6 +187,12 @@ function handoffSourceOf(block: HandoffBlock): HandoffSource {
 /** Unauthenticated connections are closed after this long without a successful `host.hello`. */
 export const HELLO_TIMEOUT_MS = 10_000;
 
+/**
+ * How long `session.abort` waits for the run to stop. Past it the request fails with `TIMEOUT`, so
+ * that the client says the agent did not stop instead of waiting until its own request times out.
+ */
+export const ABORT_WAIT_MS = 20_000;
+
 export interface PierHostOptions {
 	pierDir?: string;
 	/** A ready environment, or options to create one. */
@@ -201,6 +207,8 @@ export interface PierHostOptions {
 	localToken: string;
 	uiTimeoutMs?: number;
 	idleTimeoutMs?: number;
+	/** How long `session.abort` waits for the run to stop (default {@link ABORT_WAIT_MS}). */
+	abortWaitMs?: number;
 	eventLogCapacity?: number;
 	sweepIntervalMs?: number;
 	/** Remote access overrides (tests, CLI flags). Saved settings live in config.json. */
@@ -714,6 +722,7 @@ export class PierHost implements RequestHandler {
 	/** Running `peer.sshAdd` operations by `<connectionId>:<operationId>`. */
 	private readonly sshOperations = new Map<string, AbortController>();
 	private readonly sshAddOptions: PierHostOptions["sshAdd"];
+	private readonly abortWaitMs: number;
 	private shuttingDown = false;
 
 	private constructor(options: PierHostOptions, env: PiEnvironment) {
@@ -731,6 +740,7 @@ export class PierHost implements RequestHandler {
 			options.log?.(message);
 		};
 		this.log = log;
+		this.abortWaitMs = options.abortWaitMs ?? ABORT_WAIT_MS;
 		this.offStreamIdleLog = setStreamIdleTimeoutLog(log);
 		this.sessionTitles = options.sessionTitles !== false;
 		this.progress = new ProgressStore(progressDir(this.pierDir), log);
@@ -1229,6 +1239,35 @@ export class PierHost implements RequestHandler {
 				characters: record.body.length,
 			},
 		};
+	}
+
+	/**
+	 * Stop a session's run and wait for it, but no longer than `abortWaitMs`: an agent that does not
+	 * stop by then (a step its runtime cannot interrupt) keeps stopping in the background, and the
+	 * request fails with `TIMEOUT` instead of leaving the client waiting without an answer.
+	 */
+	private async abortSession(session: ManagedSession): Promise<void> {
+		const stopping = session.abort();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<"late">((resolve) => {
+			timer = setTimeout(() => resolve("late"), this.abortWaitMs);
+		});
+		try {
+			if ((await Promise.race([stopping, late])) !== "late") return;
+		} finally {
+			clearTimeout(timer);
+		}
+		const seconds = Math.round(this.abortWaitMs / 100) / 10;
+		this.log(`session ${session.id} (${session.runtimeId}): still ${session.state} ${seconds} s after a stop request`);
+		const id = session.id;
+		stopping.then(
+			() => this.log(`session ${id} (${session.runtimeId}): stopped late, now ${session.state}`),
+			(error: unknown) => this.log(`session ${id} (${session.runtimeId}): stopping failed: ${errorMessage(error)}`),
+		);
+		throw new PierProtocolError(
+			"TIMEOUT",
+			`已请求停止，但 Agent 在 ${seconds} 秒内没有停下。它停下后会话会自动更新；一直停不下时，可以重启会话所在电脑上的 Pier Host。`,
+		);
 	}
 
 	/**
@@ -2034,7 +2073,7 @@ export class PierHost implements RequestHandler {
 			"session.abort": async (_ctx, params) => {
 				const session = this.pool.require(params.sessionId);
 				this.tasks.sessionAborting(session);
-				await session.abort();
+				await this.abortSession(session);
 				return { aborted: true as const };
 			},
 			"session.compact": (_ctx, params) => this.pool.require(params.sessionId).compact(params.instructions),

@@ -335,9 +335,23 @@ export class ChatController {
 		});
 	}
 
-	/** Stop the run. A session the host had already closed is reopened (idle), so nothing is left running. */
-	abort(): Promise<unknown> {
-		return this.run("中止", () => this.client.request("session.abort", { sessionId: this.sessionId }));
+	/**
+	 * Stop the run. A session the host had already closed is reopened (idle), so nothing is left running.
+	 * The host sends the run's last events before it answers (or answers that the agent did not stop in
+	 * time); a view that still shows the run afterwards may have missed them, e.g. on a link to another
+	 * computer that dropped frames: it follows the session again, so it shows what the host has.
+	 */
+	async abort(): Promise<unknown> {
+		const result = await this.run("中止", () => this.client.request("session.abort", { sessionId: this.sessionId }));
+		// While the connection is down the client follows every session again once it is back.
+		if (this.running && this.client.state === "open") await this.recover();
+		return result;
+	}
+
+	/** Whether the view shows a run going on (streaming, compacting or retrying). */
+	private get running(): boolean {
+		const state = this.chat.runState;
+		return state === "streaming" || state === "compacting" || state === "retrying";
 	}
 
 	compact(instructions?: string): Promise<unknown> {
@@ -462,8 +476,7 @@ export class ChatController {
 	}
 
 	get busy(): boolean {
-		const state = this.chat.runState;
-		return state === "streaming" || state === "compacting" || state === "retrying" || this.chat.pendingUi.length > 0;
+		return this.running || this.chat.pendingUi.length > 0;
 	}
 
 	dispose(): void {

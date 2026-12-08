@@ -330,6 +330,16 @@ export class PiManagedSession extends ManagedSession {
 		this.setRunState(this.computeRunState());
 	}
 
+	/**
+	 * pi reports most changes of its run state with an event, but not all: a run that fails while it
+	 * starts (`_startRun` throwing before `agent_start`) is idle again without one. When an event came
+	 * meanwhile, Pier kept reporting the run as going on, and stopping it changed nothing. Read the
+	 * state again where pi may have changed it silently.
+	 */
+	private refreshRunState(): void {
+		if (!this.disposed) this.updateRunState();
+	}
+
 	protected describe(): SessionDescription {
 		const session = this.runtime.session;
 		const manager = session.sessionManager;
@@ -406,6 +416,7 @@ export class PiManagedSession extends ManagedSession {
 					},
 				})
 				.then(() => {
+					this.refreshRunState();
 					// Extension commands and queued prompts may finish without a preflight callback.
 					if (!settled) {
 						settled = true;
@@ -413,6 +424,7 @@ export class PiManagedSession extends ManagedSession {
 					}
 				})
 				.catch((error: unknown) => {
+					this.refreshRunState();
 					if (!settled) {
 						settled = true;
 						reject(new PierProtocolError("CONFLICT", errorMessage(error)));
@@ -444,7 +456,12 @@ export class PiManagedSession extends ManagedSession {
 
 	async abort(): Promise<void> {
 		this.lastActivity = Date.now();
-		await this.runtime.session.abort();
+		try {
+			await this.runtime.session.abort();
+		} finally {
+			// pi is idle now; a run that stopped without an event must not stay "streaming".
+			this.refreshRunState();
+		}
 	}
 
 	override async compact(instructions?: string): Promise<{ summary: string; tokensBefore: number }> {
