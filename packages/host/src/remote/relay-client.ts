@@ -214,7 +214,9 @@ export class RelayClient {
 		});
 		this.accepting.add(socket);
 		const forget = () => this.accepting.delete(socket);
+		let settled = false;
 		socket.once("open", () => {
+			settled = true;
 			forget();
 			if (this.stopped) {
 				socket.close(1001, "Host shutting down");
@@ -223,8 +225,14 @@ export class RelayClient {
 			keepAlive(socket, this.options.heartbeatMs ?? 25_000);
 			this.options.onIncoming(socket, address ? { address } : {});
 		});
-		socket.once("error", (error) => {
+		// A lasting listener, not `once`: Bun's ws reports a failed handshake (the relay answers 404
+		// when the device left before this pickup) twice to a `once` listener, and an `error` event
+		// without a listener throws, ending the Host and every agent it runs. After `open` the secure
+		// channel's own listener handles errors.
+		socket.on("error", (error) => {
 			forget();
+			if (settled) return;
+			settled = true;
 			this.options.log(`relay: could not pick up a connection: ${error.message}`);
 		});
 		socket.once("close", forget);
