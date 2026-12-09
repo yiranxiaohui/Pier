@@ -44,6 +44,8 @@ beforeEach(() => {
 		localConnection: "open",
 		devices: [],
 		nodes: {},
+		peerPairings: {},
+		pairingRequests: [],
 		update: {},
 		peerUpdates: {},
 		providers: undefined,
@@ -109,8 +111,47 @@ describe("selected host settings UI", () => {
 			"已保存（不显示令牌）",
 		])
 			expect(html).toContain(text);
-		expect(html).not.toMatch(/本机设置|这一页只针对本机|重命名|显示配对二维码|清除令牌|保存并重新连接/);
+		expect(html).not.toMatch(/本机设置|这一页只针对本机|重命名|显示配对二维码|生成配对码<|清除令牌|保存并重新连接/);
 		expect(html).toContain("只能在那台电脑上操作");
+		// Older hosts only pair on their own screen.
+		expect(html).toContain("Remote machine 上的 Pier 版本较旧");
+	});
+
+	it("generates a pairing code on a paired host that supports it and shows it here", () => {
+		const remote = {
+			enabled: true,
+			port: 7444,
+			running: true,
+			addresses: ["10.0.0.42:7444"],
+			hostFingerprint: "remote-fingerprint",
+			mdns: false,
+			pairingActive: true,
+			pairingExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+		};
+		polling.value = { remote, devices: [], peers: [] };
+		state.nodes = { peer: { hostInfo: { protocolVersion: "1.84" } } } as unknown as AppState["nodes"];
+		const render = () =>
+			renderToStaticMarkup(createElement(PairedRemoteSettings, { node: target.node, name: target.name }));
+		let html = render();
+		expect(html).toContain("生成配对码</button>");
+		expect(html).toContain("可以在这里为它配对新设备");
+		// The code that is valid there now, and that a new one replaces it.
+		expect(html).toContain("Remote machine 上已有一个有效的配对码");
+		expect(html).not.toContain('配对二维码"');
+
+		state.peerPairings = {
+			peer: {
+				uri: "pier://pair?v=1&host=remote-marker",
+				expiresAt: remote.pairingExpiresAt,
+				addresses: ["10.0.0.42:7444"],
+				relays: ["wss://relay.test"],
+			},
+		};
+		html = render();
+		expect(html).toContain('aria-label="配对二维码"');
+		expect(html).toContain("复制配对链接");
+		expect(html).toContain("在这里确认允许该设备连接 Remote machine");
+		expect(html).toContain("10.0.0.42:7444、中继 wss://relay.test");
 	});
 
 	it("shows the remote log tail and never offers the local restart button", () => {
@@ -156,6 +197,16 @@ describe("selected host settings UI", () => {
 		expect(html).toContain("local-only-address:7433");
 		expect(html).toContain("显示配对二维码");
 		expect(renderToStaticMarkup(createElement(LogsSettings))).toContain(">重启 Host</button>");
+		// A paired computer generated the code that is valid here now (1.84).
+		state.remote = {
+			...state.remote,
+			pairingActive: true,
+			pairingExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+			pairingInitiator: { deviceId: "d1", name: "Other desk" },
+		};
+		const shared = renderToStaticMarkup(createElement(LocalRemoteSettings));
+		expect(shared).toContain("Other desk 正在为这台电脑配对新设备");
+		expect(shared).toContain("取消配对码</button>");
 	});
 
 	it("shows load failures rather than spinning forever", () => {

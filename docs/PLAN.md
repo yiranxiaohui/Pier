@@ -160,7 +160,7 @@ Pier/
 | 运行 | `session.prompt`（含 `images`、`streamingBehavior`）/ `steer` / `followUp` / `abort` / `compact` |
 | 模型 | `model.list` / `model.set` / `thinking.set` |
 | UI | `ui.respond` |
-| 设备 | `device.list` / `device.revoke` / `pairing.start`（仅本地桌面 UI 可调用） |
+| 设备 | `device.list` / `device.revoke` / `pairing.start`（仅本地桌面 UI 可调用；协议 1.84 起已配对设备也可以代为配对，见 `docs/security.md` §4.4） |
 
 事件：透传 pi 会话事件（`message_update`、`message_end`、`tool_execution_*`、`agent_start`、`agent_end`、`agent_settled`、`queue_update`、`compaction_*`、重试相关），并新增 Pier 事件：`ui.request`、`ui.resolved`、`session.status`、`session.snapshot`、`host.notice`。
 

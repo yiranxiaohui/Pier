@@ -629,19 +629,17 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 
 type SubSheet = "rename" | "compact" | "fork" | "contextLimit" | "handoff";
 
-/** What a session continued with another agent starts its composer with (1.81). */
-const HANDOFF_PROMPT = "继续完成上一个会话中未完成的工作。";
-
 /**
- * Pick the agent that continues the session (`session.handoff`, 1.81). The new session opens
- * with a first message to edit; the record goes with it when it is sent.
+ * Pick the agent that takes over the session (1.81): a conversation continues in a new session
+ * with a record of this one, a session with nothing in it yet is replaced. The draft goes along.
  */
-function HandoffSheet({ chat, hostId, onClose }: { chat: ChatController; hostId: string; onClose: () => void }) {
+function AgentSheet({ chat, hostId, onClose }: { chat: ChatController; hostId: string; onClose: () => void }) {
 	const store = useStore();
 	const router = useRouter();
 	const p = usePalette();
 	const [runtimes, setRuntimes] = useState<AgentRuntimeInfo[]>();
-	const source = chat.chat.session;
+	const state = chat.chat;
+	const source = state.session;
 	useEffect(() => {
 		let alive = true;
 		void store.availableRuntimes().then((list) => {
@@ -658,24 +656,30 @@ function HandoffSheet({ chat, hostId, onClose }: { chat: ChatController; hostId:
 			</Sheet>
 		);
 	}
-	const sourceRuntime = source?.runtime ?? "pi";
-	// Other agents first: continuing with the same one is still possible.
-	const sorted = [...runtimes.filter((r) => r.id !== sourceRuntime), ...runtimes.filter((r) => r.id === sourceRuntime)];
+	const current = source?.runtime ?? "pi";
+	const empty = state.loaded && !state.messages.some((m) => m.role === "user" || m.role === "assistant");
+	const pending = empty ? source?.pendingHandoff : undefined;
 	return (
 		<AgentPicker
-			runtimes={sorted}
-			title="交给哪个 Agent 继续？"
-			subtitle={`新会话会带上“${source ? sessionTitle(source) : "这个会话"}”的对话、改动过的文件和工作区状态，原会话保持不变`}
-			current={sourceRuntime}
+			runtimes={runtimes.filter((r) => r.id !== current)}
+			title={empty && !pending ? "由哪个 Agent 来做？" : "交给哪个 Agent 继续？"}
+			subtitle={
+				pending
+					? `选择 ${agentRuntimeLabel(pending.runtime)} 回到原会话，或换一个 Agent 接续`
+					: empty
+						? "这个会话还没有内容：换成所选的 Agent 重新开始"
+						: `所选的 Agent 在新会话中接着做“${source ? sessionTitle(source) : "这个会话"}”，带上它的对话、改动过的文件和工作区状态；原会话保持不变`
+			}
+			{...(pending ? { current: pending.runtime } : {})}
 			onPick={async (runtime) => {
 				const summary = store.findSession(chat.sessionId) ?? source;
 				if (!summary) return;
-				const session = await store.handoffSession(summary, runtime, HANDOFF_PROMPT);
-				if (!session) return;
+				const next = await store.switchAgent(summary, runtime, store.draft(chat.sessionId));
+				if (!next) return;
 				onClose();
-				router.push({
+				router.replace({
 					pathname: "/host/[hostId]/session/[sessionId]",
-					params: { hostId, sessionId: session.id, workspaceId: session.workspaceId },
+					params: { hostId, sessionId: next.id, workspaceId: next.workspaceId },
 				});
 			}}
 			onClose={onClose}
@@ -737,7 +741,7 @@ function ActionsSheet({
 	if (caps?.handoff) {
 		items.push({
 			key: "handoff",
-			label: "用其他 Agent 继续",
+			label: "切换 Agent",
 			icon: "swap-horizontal-outline",
 			disabled: running,
 			onPress: () => onOpen("handoff"),
@@ -1018,7 +1022,8 @@ export default function SessionScreen() {
 							model={state.model?.name}
 							thinkingLevel={thinkingLevel}
 							onModelPress={() => setSheet("model")}
-							onHandoff={() => setSheet("handoff")}
+							agent={state.session?.runtime ?? "pi"}
+							{...(state.capabilities?.handoff ? { onHandoff: () => setSheet("handoff") } : {})}
 						/>
 					</View>
 				</>
@@ -1070,7 +1075,7 @@ export default function SessionScreen() {
 			) : null}
 			{chat && sheet === "contextLimit" ? <ContextLimitSheet chat={chat} onClose={() => setSheet(undefined)} /> : null}
 			{chat && sheet === "handoff" ? (
-				<HandoffSheet chat={chat} hostId={hostId} onClose={() => setSheet(undefined)} />
+				<AgentSheet chat={chat} hostId={hostId} onClose={() => setSheet(undefined)} />
 			) : null}
 			{chat && sheet === "fork" ? (
 				<ForkSheet

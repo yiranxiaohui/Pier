@@ -251,6 +251,8 @@ export const MethodParamsSchemas = {
 	 * a workspace on another computer. Omit `path` for the user's home directory.
 	 */
 	"host.listDirectories": z.object({ path: z.string().min(1).max(4096).optional() }).optional(),
+	/** Logical drive roots visible to the Windows host user (1.82). */
+	"host.listDrives": z.object({}).optional(),
 	/** Host file transfers outside registered workspaces (1.57). File paths are relative to directory. */
 	"host.files": z.object({ directory: z.string().min(1).max(4096).optional() }),
 	"host.readBytes": z.object({
@@ -1053,10 +1055,12 @@ export function isMethodName(method: string): method is MethodName {
 
 /**
  * Methods that only the local desktop UI may call: managing who can reach this computer
- * (pairing, access configuration and changes to paired devices/computers). Read-only device,
+ * (access configuration and changes to paired devices/computers). Read-only device,
  * remote status and peer lists are available to paired devices since 1.55. A paired device is fully
  * trusted otherwise (1.10): it can manage workspaces and policies, edit files, and
- * configure models, providers, accounts, and extensions.
+ * configure models, providers, accounts, and extensions. Since 1.84 it may also generate a
+ * pairing code (`pairing.*`) and confirm the devices presenting that code; it could already do so
+ * by running `pier` here (in a terminal, or through an agent in a workspace it set to auto-approve).
  */
 export const LOCAL_ONLY_METHODS: ReadonlySet<MethodName> = new Set([
 	"portForward.open",
@@ -1069,9 +1073,6 @@ export const LOCAL_ONLY_METHODS: ReadonlySet<MethodName> = new Set([
 	"browser.close",
 	"device.revoke",
 	"device.rename",
-	"pairing.start",
-	"pairing.cancel",
-	"pairing.respond",
 	"remote.configure",
 	"peer.pair",
 	"peer.update",
@@ -1161,6 +1162,7 @@ export interface MethodResults {
 	"host.info": HostInfo;
 	"host.logs": { lines: string[] };
 	"host.listDirectories": HostDirectoryListing;
+	"host.listDrives": { drives: string[] };
 	"host.files": WorkspaceFilesResult & { directory: string; parent?: string; separator: string };
 	"host.readBytes": WorkspaceFileBytes;
 	"host.uploadStart": WorkspaceUploadStart;

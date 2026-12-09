@@ -73,7 +73,7 @@ import { c, detectColorLevel, sanitize, setColorLevel } from "./cli-style.ts";
 import { PierClient } from "./client.ts";
 import { parseSshPairRequest, runSshPair } from "./ssh-pair.ts";
 
-export const PIER_CLI_VERSION = "0.3.23";
+export const PIER_CLI_VERSION = "0.3.26";
 
 const HELP_SECTIONS: HelpSection[] = [
 	{
@@ -668,8 +668,9 @@ class Cli {
 		const hostParts = [
 			host?.hostName ?? "host",
 			host?.version ? `Pier ${host.version}` : "",
-			// "" since 1.61: pi is the user's own installation and this host has none (see /agents).
-			host?.piVersion === "" ? "no pi" : `pi ${host?.piVersion ?? "?"}`,
+			// "" since 1.61: pi is the user's own installation and this host has none (see /agents),
+			// or (1.83) has not finished loading it.
+			host?.piVersion === "" ? (host.piLoading ? "loading pi" : "no pi") : `pi ${host?.piVersion ?? "?"}`,
 		];
 		const pairs: Array<[string, string]> = [
 			[
@@ -724,6 +725,10 @@ class Cli {
 					["device", about.join(" · ") || "?"],
 					["fingerprint", request.fingerprint],
 					...(request.address ? [["from", request.address] as [string, string]] : []),
+					// A paired device generated the code it presented (1.84).
+					...(request.initiator
+						? [["code from", `${sanitize(request.initiator.name)} (paired device)`] as [string, string]]
+						: []),
 				],
 				width - 4,
 				"",

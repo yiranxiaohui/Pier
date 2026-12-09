@@ -1,4 +1,4 @@
-# Pier 协议 v1.81
+# Pier 协议 v1.84
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -91,16 +91,17 @@
 | `host.deletePath` | `{ directory, path }` | `{ path, kind }`（1.58），永久删除文件、目录（连同内容）或符号链接本身，规则同 `workspace.deletePath`。 |
 | `host.transferPath` | `{ directory, path, destinationDirectory, destinationPath, mode: "copy"\|"move", overwrite? }` | `{ sourcePath, path, kind }`（1.58），在同一 Host 的两个目录之间复制、移动或重命名完整项目，规则同 `workspace.transferPath`；`sourcePath` 相对 `directory`，`path` 相对 `destinationDirectory`。 |
 
-参数中的 `sessionId` 均为 pi 会话 ID。标注 🔒 的方法仅本地桌面连接可调用（`LOCAL_ONLY_METHODS`），它们决定谁能连接这台电脑：设备修改、配对、远程访问配置与 `peer.*` 写操作，另外还有在本机回环地址上监听的 `loopback.*`（1.28）。其余方法对已配对的远程设备（手机和其他电脑）同样开放（1.10）：配对即完全信任，可以管理工作区与审批策略、编辑文件、配置服务商与模型、账号和扩展；1.9 及以前这些方法也仅限本地。
+参数中的 `sessionId` 均为 pi 会话 ID。标注 🔒 的方法仅本地桌面连接可调用（`LOCAL_ONLY_METHODS`），它们决定谁能连接这台电脑：设备修改、远程访问配置与 `peer.*` 写操作，另外还有在本机回环地址上监听的 `loopback.*`（1.28）。配对（`pairing.*`）在 1.83 及以前也仅限本地，1.84 起已配对的设备可以为这台电脑生成配对码并确认出示该配对码的设备（见「远程访问、配对与设备」）。其余方法对已配对的远程设备（手机和其他电脑）同样开放（1.10）：配对即完全信任，可以管理工作区与审批策略、编辑文件、配置服务商与模型、账号和扩展；1.9 及以前这些方法也仅限本地。
 
 ### host
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
 | `host.hello` | 见上 | `{ protocolVersion, host, connectionId }` |
-| `host.info` | – | `HostInfo`（hostId、hostName、version、protocolVersion、platform、piVersion、agentDir）。`piVersion` 是 Host 已加载的 pi 版本；1.61 起 pi 是用户自己的安装，没有可用的 pi 时为 `""`（原因见 `runtime.list`） |
+| `host.info` | – | `HostInfo`（hostId、hostName、version、protocolVersion、platform、piVersion、piLoading?、agentDir）。`piVersion` 是 Host 已加载的 pi 版本；1.61 起 pi 是用户自己的安装，没有可用的 pi 时为 `""`（原因见 `runtime.list`）。`piLoading`（1.83）为 `true` 表示 Host 找到了 pi、还没加载完，此时 `piVersion` 为 `""`；加载结束（成功或失败）后 Host 广播 `runtime.changed`（`runtime: "pi"`），客户端重新读取 `host.info`，见下文「pi（1.61）」 |
 | `host.logs` | – | `{ lines: string[] }`（1.55）：本次 Host 进程的内存诊断日志，最多 2000 行 / 256000 字符，每行最多 4096 字符加省略号；过滤终端控制字符、常见凭据与 URL 查询参数。不读取任意文件、会话内容或桌面监督进程日志；已配对设备可读取，客户端定时刷新 |
 | `host.listDirectories` | `{ path?(绝对路径) }` | `HostDirectoryListing`：`{ path, parent?, home, separator, entries: { name, path, symlink? }[], truncated?, total? }`；列出 Host 上一个目录的子目录（含指向目录的符号链接），用于在其他电脑上选择工作区（1.10）。省略 `path` 时为用户主目录；`path` 不做 realpath，`parent` 在文件系统根目录时省略。按名称自然排序，最多 2000 项，超出时 `truncated: true` 并给出 `total`。相对路径或不是目录时 `BAD_REQUEST`，不存在时 `NOT_FOUND`，无权限时 `FORBIDDEN` |
+| `host.listDrives`（1.82） | – | `{ drives: string[] }`，按字母顺序返回 Windows Host 进程可见的逻辑盘根路径（如 `C:\`、`D:\`）。每次请求读取当前盘符，其他平台返回空数组。进入盘根目录使用 `host.listDirectories` |
 | `host.stats` | – | `HostStats`：`{ sampledAt, platform, uptime(秒), cpu: { usage(0–1), cores, model?, loadAverage?[1/5/15 分钟] }, memory: { total, used }, disk?: { path, total, used, available }, network?: { rxRate, txRate, rxTotal, txTotal }, hostRss }`；Host 所在电脑的资源占用（1.12），大小单位为字节，速率为字节/秒。`cpu.usage` 与网络速率按与上一次采样的差值计算（上一次采样超过 10 秒时先取 0.4 秒的基线），1 秒内的重复调用共用一次采样。内存 `used` 不含可回收的缓存（Linux 为 `MemTotal - MemAvailable`，macOS 按 `vm_stat` 计算）；`disk` 为用户主目录所在的文件系统；`network` 统计物理网卡（Linux 上没有物理网卡时统计除回环外的全部网卡，macOS 为 `en*`，Windows 为 `netstat -e` 的总计），无法读取时省略；Windows 上没有 `loadAverage`；`hostRss` 为 Pier Host 进程的常驻内存。对已配对设备开放 |
 
 ### 应用更新（1.13）
@@ -209,7 +210,7 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 
 `AgentInstallationStatus = { runtime, state: "idle" | "checking" | "downloading" | "verifying" | "installing" | "ready" | "error", source?, version?, downloadedBytes?, totalBytes?, detail?, error? }`。客户端通过 `runtime.installStatus` 轮询进度，连接断开不影响任务；Host 退出会取消安装并清理暂存文件。仅支持 x64 / arm64 的 Windows、macOS、Linux。Claude Code 使用官方原生二进制和平台清单，Codex 使用官方完整原生发行包（含辅助程序），两者都校验 SHA-256 并运行 `--version` 验证后才更新用户级公共命令（`~/.local/bin`），并配置用户 `PATH`；外部终端重新打开后与 Pier 共用安装。Codex 从完整发行包运行：Unix 的 `~/.local/bin/codex` 是指向版本目录中 `bin/codex` 的符号链接；Windows 的命令目录为 `%USERPROFILE%\.local\share\codex\current\bin`，`current` 是指向所选版本目录的联接（junction），Host 把这个目录加入用户 `PATH`，并移除早期版本复制到 `%USERPROFILE%\.local\bin` 的 Codex 程序；Host 启动时若发现这类副本，且 `versions` 中有同版本的完整发行包，就改用它（不下载，成功后广播 `runtime.changed`）。程序按版本保存在 `~/.local/share/claude/versions` / `~/.local/share/codex/versions`。失败时恢复旧命令，配置、凭据与会话目录保留；Windows 程序被占用时提示关闭相关会话后重试。旧版 Pier 独立安装在下次更新时迁移，已经是最新版也会迁移；公共安装已经是最新版时检查 `PATH` 后返回 `ready`。成功安装广播 `{ type: "runtime.changed", runtime }`，客户端应刷新 Agent 列表；该事件不含凭据。已打开的 Codex 会话保留原来的 app-server 进程，全部关闭后才切换到新版。这两个方法向已配对设备开放，远程 `runtime.install` 记录运行时名称到审计日志。
 
-**pi（1.61）**：pi 不再编译进 Host，也不再固定版本。和 Claude Code / Codex 一样，pi 是用户自己的安装，版本由用户管理；Host 在运行时从这份安装加载 pi 的 SDK（`@earendil-works/pi-coding-agent` 包及其依赖），会话、扩展、技能、`settings.json` 与凭据都和终端里的 `pi` 共用。Host 依次从 `PIER_PI_PATH`（`pi` 命令或 pi 的包目录）、`PATH` 与常见安装目录中的 `pi` 命令，以及 pi 官方安装程序的默认位置（`~/.pi/agent/install`，或 `PI_CODING_AGENT_DIR` 下的 `install`）查找；npm、bun、pnpm 的全局安装、pi 官方安装程序（`https://pi.dev/install.sh` / `install.ps1`）的托管安装和 Nix 包装脚本都能识别，pi 官方的单文件二进制不能被加载。Host 需要 pi 1.5.2 或更新的版本，更旧的 pi、找不到 pi 或加载失败时 `runtime.list` 中 pi 的 `available` 为 `false`，`reason` 说明原因和安装方法；此时 pi 会话、`provider.*`、`model.setDefault` 与 `extension.*`（`extension.search` 除外）返回 `CONFLICT`，pi 的会话不出现在 `session.list` 中，`settings.*` 仍可编辑 pi 的设置文件。Host 运行期间新安装的 pi 在下次使用时（例如客户端刷新 Agent 列表）自动加载并广播 `runtime.changed` 与 `provider.changed`；已加载的 pi 在磁盘上被更新后，Host 继续使用已加载的版本，重启后才使用新版（ES 模块无法卸载）。`runtime.install` 对 pi 的含义：已安装时运行 `pi update --self`，由 pi 按自己的安装方式更新；未安装时从 pi.dev 下载 pi 官方安装程序并在没有终端的环境中运行（采用默认选项，在 `~/.local/bin` 建立 `pi` 命令并配置用户 `PATH`），安装需要 Node.js 22.19 或更新版本及 npm。`source` 可选 `official` 或 `npmmirror`（让 npm 从 registry.npmmirror.com 下载 pi 的包，安装程序和版本信息仍来自 pi.dev）；客户端不能指定命令、地址或路径。安装中 `detail` 为安装程序最近输出的一行，失败时 `error` 带上最后几行输出。1.66 起，每次安装或更新前 Host 先重新读取用户的 `PATH` 并补上新增的目录（Windows 读取注册表中的系统与用户环境变量，与新开的终端相同；macOS / Linux 上不在终端中启动的 Host（桌面端、systemd 服务）重新询问登录 shell），运行期间新装的 Node.js 无需重启 Host 即可找到。运行安装程序前，Host 按 pi 安装程序的规则检查 `PATH` 中的 Node.js（22.19 或更新）与 npm：安装程序没有终端时无法代为安装 Node.js，所以缺少时 Host 不运行它，任务以 `error` 结束，`error` 说明缺少什么及安装方法，`AgentInstallationStatus.nodeRequirement` 给出同样信息：`problem` 为 `missing`（找不到 `node`）、`outdated`（版本过旧或无法运行）或 `npm-missing`，`node` / `nodeVersion` 为找到的 `node` 及其版本，`minimum` 为最低版本，`command` 为适合这台电脑的安装命令（Windows 为 `winget install OpenJS.NodeJS.LTS`，装有 Homebrew 的 macOS 为 `brew install node`，Linux 不提供）。下一次 `runtime.install` 重新检查。设置了 `PIER_PI_PATH` 时返回 `CONFLICT`。后台自动更新（1.73，默认开启，`runtime.setAutoUpdate`）：Host 启动一分钟后及之后每六小时向 `https://pi.dev/api/latest-version`（`pi update` 使用的同一地址）查询最新版本，比磁盘上已安装的 pi 更新的正式版时以上次手动安装的线路运行 `pi update --self`，重启 Host 后生效；找不到可用的 pi 或设置了 `PIER_PI_PATH` 时不检查，也不会自动安装 pi。
+**pi（1.61）**：pi 不再编译进 Host，也不再固定版本。和 Claude Code / Codex 一样，pi 是用户自己的安装，版本由用户管理；Host 在运行时从这份安装加载 pi 的 SDK（`@earendil-works/pi-coding-agent` 包及其依赖），会话、扩展、技能、`settings.json` 与凭据都和终端里的 `pi` 共用。Host 依次从 `PIER_PI_PATH`（`pi` 命令或 pi 的包目录）、`PATH` 与常见安装目录中的 `pi` 命令，以及 pi 官方安装程序的默认位置（`~/.pi/agent/install`，或 `PI_CODING_AGENT_DIR` 下的 `install`）查找；npm、bun、pnpm 的全局安装、pi 官方安装程序（`https://pi.dev/install.sh` / `install.ps1`）的托管安装和 Nix 包装脚本都能识别，pi 官方的单文件二进制不能被加载。Host 需要 pi 1.5.2 或更新的版本，更旧的 pi、找不到 pi 或加载失败时 `runtime.list` 中 pi 的 `available` 为 `false`，`reason` 说明原因和安装方法；此时 pi 会话、`provider.*`、`model.setDefault` 与 `extension.*`（`extension.search` 除外）返回 `CONFLICT`，pi 的会话不出现在 `session.list` 中，`settings.*` 仍可编辑 pi 的设置文件。1.83 起 Host 先开始监听，再加载 pi：pi 的 SDK 由上千个文件组成，导入期间会阻塞 Host 的事件循环，在 Windows 上杀毒软件还没扫描过这些文件时可能要好几秒。第一个需要 pi 的请求（pi 会话、`session.list`、`runtime.list`、`provider.*`、`model.list` 等）到来时，Host 先等 50 ms，答复同时到达的其他请求，再开始加载；没有这样的请求时，监听后 5 秒自动加载。加载期间 `HostInfo.piLoading` 为 `true`，需要 pi 的请求等待加载完成，不需要 pi 的请求在加载开始前正常答复；加载结束后广播 `runtime.changed`（成功时还有 `provider.changed`）。Host 运行期间新安装的 pi 在下次使用时（例如客户端刷新 Agent 列表）自动加载并广播 `runtime.changed` 与 `provider.changed`；已加载的 pi 在磁盘上被更新后，Host 继续使用已加载的版本，重启后才使用新版（ES 模块无法卸载）。`runtime.install` 对 pi 的含义：已安装时运行 `pi update --self`，由 pi 按自己的安装方式更新；未安装时从 pi.dev 下载 pi 官方安装程序并在没有终端的环境中运行（采用默认选项，在 `~/.local/bin` 建立 `pi` 命令并配置用户 `PATH`），安装需要 Node.js 22.19 或更新版本及 npm。`source` 可选 `official` 或 `npmmirror`（让 npm 从 registry.npmmirror.com 下载 pi 的包，安装程序和版本信息仍来自 pi.dev）；客户端不能指定命令、地址或路径。安装中 `detail` 为安装程序最近输出的一行，失败时 `error` 带上最后几行输出。1.66 起，每次安装或更新前 Host 先重新读取用户的 `PATH` 并补上新增的目录（Windows 读取注册表中的系统与用户环境变量，与新开的终端相同；macOS / Linux 上不在终端中启动的 Host（桌面端、systemd 服务）重新询问登录 shell），运行期间新装的 Node.js 无需重启 Host 即可找到。运行安装程序前，Host 按 pi 安装程序的规则检查 `PATH` 中的 Node.js（22.19 或更新）与 npm：安装程序没有终端时无法代为安装 Node.js，所以缺少时 Host 不运行它，任务以 `error` 结束，`error` 说明缺少什么及安装方法，`AgentInstallationStatus.nodeRequirement` 给出同样信息：`problem` 为 `missing`（找不到 `node`）、`outdated`（版本过旧或无法运行）或 `npm-missing`，`node` / `nodeVersion` 为找到的 `node` 及其版本，`minimum` 为最低版本，`command` 为适合这台电脑的安装命令（Windows 为 `winget install OpenJS.NodeJS.LTS`，装有 Homebrew 的 macOS 为 `brew install node`，Linux 不提供）。下一次 `runtime.install` 重新检查。设置了 `PIER_PI_PATH` 时返回 `CONFLICT`。后台自动更新（1.73，默认开启，`runtime.setAutoUpdate`）：Host 启动一分钟后及之后每六小时向 `https://pi.dev/api/latest-version`（`pi update` 使用的同一地址）查询最新版本，比磁盘上已安装的 pi 更新的正式版时以上次手动安装的线路运行 `pi update --self`，重启 Host 后生效；找不到可用的 pi 或设置了 `PIER_PI_PATH` 时不检查，也不会自动安装 pi。
 
 `capabilities: AgentRuntimeCapabilities = { steer, followUp, compact, fork, rewind?, handoff?, rename, setModel, thinking, fastMode?, contextLimit?, sessionContextWindow?, reload, images, piExtensions, progress? }`：客户端据此隐藏会失败的操作。不支持的方法返回 `UNSUPPORTED`（例如 Claude Code / Codex 会话的 `session.reload`）。`rewind`（1.72）表示支持 `session.rewind`，pi、Claude Code 与 Codex 提供，省略时视为不支持。`handoff`（1.81）表示可以用 `session.handoff` 让另一个 Agent 接续这个会话，1.81 起所有运行时都提供，旧版 Host 省略，客户端据此隐藏入口。`fastMode`（1.43）只由 Codex 提供，省略时视为不支持。`contextLimit`（1.64）为 `{ min, enforcement }`，表示支持 `contextLimit.set`，省略时视为不支持，见下文「上下文上限」。`piExtensions` 为 `false` 的运行时不加载 pi 的扩展、技能、提示词模板与 `settings.json`，扩展或设置变更后 Host 也不会重新加载这些会话。`progress`（1.78）表示会话会写进展（见 §4.2 `session.progress`），pi、Claude Code、Codex 与 OpenCode 提供，省略时视为不支持。
 
@@ -244,7 +245,7 @@ Host 在新会话收到第一条不以 `/` 开头的 `session.prompt` 时把记�
 
 `HandoffSource = { sessionId, runtime, title? }`；`HandoffInfo = { source: HandoffSource, turns, shortenedTurns, omittedTurns, characters }`：`turns` 是源会话的用户消息数，`shortenedTurns` / `omittedTurns` 是只保留摘要和被省略的轮数，`characters` 是记录的长度。
 
-客户端：桌面端在会话「⋯」菜单、出错提示条或 `/handoff` 打开「用其他 Agent 继续」页（新建会话页的交接模式，工作区固定为源会话的工作区，默认选中另一个可用的 Agent），选择 Agent、模型与思考等级、修改第一条消息后发送；手机端在会话选项或 `/handoff` 中选择 Agent，新会话打开时输入框里预填第一条消息；`pier-cli` 使用 `/handoff [agent] [消息]`。三端都把带记录的消息显示为可展开的「接续 … 的会话」卡片和用户写的内容。
+客户端：桌面端和手机端的会话输入框中有 Agent 标签（显示会话的 Agent，旧版 Host 上不可切换），在其中选择另一个 Agent 即切换：有对话的会话用 `session.handoff` 交给它，切到新会话，输入框中的草稿随之带过去（没有草稿时预填「继续完成上一个会话中未完成的工作。」），新会话的模型与思考等级在发送前仍可修改；还没有内容的会话直接被替换（`session.create` 新建所选 Agent 的会话，或对它等待发送的交接记录的来源重新 `session.handoff`，选回来源的 Agent 时回到来源会话），被替换的空会话用 `session.delete` 删除。会话菜单、出错提示条和 `/handoff` 打开这个 Agent 菜单。`pier-cli` 使用 `/handoff [agent] [消息]`。三端都把带记录的消息显示为可展开的「接续 … 的会话」卡片和用户写的内容。
 
 ### pi 模型上下文窗口（1.79）
 
@@ -347,7 +348,7 @@ SubagentInfo = {
 | `session.prompt` | `{ sessionId, text, images?, streamingBehavior? }` | `{ accepted: true }`，在 pi 接受 prompt 后立即返回，输出通过事件流给出。会话运行中且未指定 `streamingBehavior` → `CONFLICT` |
 | `session.steer` | `{ sessionId, text, images? }` | `{ queue }` |
 | `session.followUp` | `{ sessionId, text, images? }` | `{ queue }` |
-| `session.abort` | `{ sessionId }` | `{ aborted: true }`，在会话回到空闲后返回 |
+| `session.abort` | `{ sessionId }` | `{ aborted: true }`，在会话回到空闲后返回；20 秒内没有停下时返回 `TIMEOUT`（停止仍在进行，停下后照常发送事件） |
 | `session.compact` | `{ sessionId, instructions? }` | `{ summary, tokensBefore }`，压缩完成后返回（可能较慢，客户端应放宽超时） |
 
 `images`：`{ type: "image", data: <base64>, mimeType: "image/…" }[]`，最多 16 张；单帧上限 64 MiB。
@@ -544,7 +545,7 @@ macOS / Linux 上不在终端中启动的 Host（标准输入不是终端：由�
 
 ### 其他电脑（1.9）
 
-每台电脑的 Host 都可以作为“设备”与其他电脑配对（使用它自己的静态密钥，见 [`docs/security.md`](security.md) §4.4）。桌面界面通过本地 Gateway 的 `ws://127.0.0.1:<port>/peer/<peerId>` 连接已配对的电脑：第一帧必须是带本地 token 的 `host.hello`（与普通本地连接一样校验 Origin 与 token），Host 校验后**去掉 token**，经 Noise IK 加密通道把 hello 与之后的帧原样转发给那台电脑，并把它的帧原样转回。对那台电脑来说这是一条普通的远程连接：`host.hello` 结果带 `device`，不能调用 🔒 方法，也收不到仅限本地的事件。连不上时以 4502 关闭，那台电脑吊销了本机时以 4403 关闭（reason `UNKNOWN_DEVICE`）。
+每台电脑的 Host 都可以作为“设备”与其他电脑配对（使用它自己的静态密钥，见 [`docs/security.md`](security.md) §4.4）。桌面界面通过本地 Gateway 的 `ws://127.0.0.1:<port>/peer/<peerId>` 连接已配对的电脑：第一帧必须是带本地 token 的 `host.hello`（与普通本地连接一样校验 Origin 与 token），Host 校验后**去掉 token**，经 Noise IK 加密通道把 hello 与之后的帧原样转发给那台电脑，并把它的帧原样转回。对那台电脑来说这是一条普通的远程连接：`host.hello` 结果带 `device`，不能调用 🔒 方法，也收不到仅限本地的事件（1.84 起，这条连接自己生成的配对码的 `pairing.*` 事件除外）。连不上时以 4502 关闭，那台电脑吊销了本机时以 4403 关闭（reason `UNKNOWN_DEVICE`）。
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
@@ -561,11 +562,11 @@ Host 保存已配对的电脑于 `~/.pier/peers.json`（0600），每次经代�
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
-| `remote.status` | – | `RemoteAccessStatus`：`{ enabled, port, running, addresses, hostFingerprint, mdns, pairingActive, error?, relay?, p2p? }`；`relay`（1.26）为 `{ enabled, url?, hasToken, state: "off" \| "connecting" \| "online" \| "error", error?, mode?: "private" \| "open" }`（从不返回令牌本身），`p2p`（1.26）表示经中继的连接是否尝试切换到点对点路径 |
+| `remote.status` | – | `RemoteAccessStatus`：`{ enabled, port, running, addresses, hostFingerprint, mdns, pairingActive, pairingExpiresAt?, pairingInitiator?, error?, relay?, p2p? }`；`pairingExpiresAt`（1.84）为有效配对码的过期时间，与 `pairing.start` 返回的 `expiresAt` 相同，显示配对码的客户端据此判断它是否已被新的配对码替换；`pairingInitiator`（1.84）为生成它的已配对设备 `{ deviceId, name }`，由这台电脑自己生成时省略；`relay`（1.26）为 `{ enabled, url?, hasToken, state: "off" \| "connecting" \| "online" \| "error", error?, mode?: "private" \| "open" }`（从不返回令牌本身），`p2p`（1.26）表示经中继的连接是否尝试切换到点对点路径 |
 | `remote.configure` 🔒 | `{ enabled?, port?(1024–65535), relay?: { enabled?, url?, token?: string \| null }, p2p? }` | `RemoteAccessStatus`；写入 `config.json` 并立即启动 / 停止 / 换端口（换端口或关闭会断开局域网连接）。`relay`（1.26）：`url` 为 `wss://` / `ws://` / `https://` 地址或裸域名（规范化为 `ws(s)://`），`token` 为私有模式中继的访问令牌（`null` 删除），开启时没有地址为 `BAD_REQUEST`；修改或关闭中继会断开经中继与 P2P 的连接（4410）。局域网访问与中继相互独立 |
-| `pairing.start` 🔒 | – | `{ uri, expiresAt, addresses, relays? }`；`uri` 即二维码内容。局域网访问未运行且中继不在线时 `CONFLICT`；只有中继在线时 `addresses` 为空。再次调用会让旧配对码失效 |
-| `pairing.cancel` 🔒 | – | `{ cancelled }` |
-| `pairing.respond` 🔒 | `{ requestId, accept }` | `{ accepted }`；请求已超时或设备已断开时为 `false` |
+| `pairing.start` | – | `{ uri, expiresAt, addresses, relays? }`；`uri` 即二维码内容。局域网访问未运行且中继不在线时 `CONFLICT`；只有中继在线时 `addresses` 为空。再次调用（不论哪条连接）会让旧配对码失效。1.84 起已配对的设备也可调用：配对码属于调用的连接，出示它的设备的 `pairing.request` / `pairing.resolved` 除发给本地连接外，也发给这条连接；这条连接断开时配对码作废（已在等待确认的请求不受影响，仍可在本机确认，直到超时）。远程调用写入审计日志 |
+| `pairing.cancel` | – | `{ cancelled }`；本地连接作废任何配对码；已配对的设备（1.84）只能作废自己这条连接生成的配对码，其他情况为 `false` |
+| `pairing.respond` | `{ requestId, accept }` | `{ accepted }`；请求已超时或设备已断开时为 `false`。本地连接可回复任何请求；已配对的设备（1.84）只能回复出示了自己这条连接生成的配对码的请求，其他请求为 `false`。先到的回复生效 |
 | `device.list` | – | `{ devices: DeviceInfo[] }`：`{ id, name, platform?, model?, appVersion?, fingerprint, pairedAt, lastSeenAt?, connected, route? }`；`route`（1.26）为在线设备的连接方式：`lan`（直连监听端口）、`relay`（经中继）、`p2p`（经中继建立的点对点路径） |
 | `device.rename` 🔒 | `{ deviceId, name }` | `{ device }` |
 | `device.revoke` 🔒 | `{ deviceId }` | `{ revoked }`；该设备的连接立即以 4403 断开 |
@@ -683,13 +684,13 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 |---|---|---|
 | `session.cleanupProgress` | `operationId, workspaceId, action: archive\|delete, done, total` | 已处理 `done` 个、共 `total` 个会话（含失败而跳过的）；`done === total` 时即将返回结果 |
 
-仅发给本地（桌面）连接（`LOCAL_ONLY_EVENTS`）：
+仅发给本地（桌面）连接（`LOCAL_ONLY_EVENTS`；1.84 起 `pairing.*` 也发给生成该配对码的远程连接）：
 
 | 事件 | 字段 | 说明 |
 |---|---|---|
 | `remote.changed` | `status: RemoteAccessStatus` | 远程访问启停、端口变化、配对码生效 / 失效、中继状态变化 |
 | `device.changed` | – | 设备登记、吊销、改名，或连接状态 / 连接方式变化；重新调用 `device.list` |
-| `pairing.request` | `request: { id, device, fingerprint, address?, createdAt, expiresAt }` | 设备出示了正确的配对码，等待用户用 `pairing.respond` 确认 |
+| `pairing.request` | `request: { id, device, fingerprint, address?, createdAt, expiresAt, initiator? }` | 设备出示了正确的配对码，等待用户用 `pairing.respond` 确认；`initiator`（1.84）为生成该配对码的已配对设备 `{ deviceId, name }`，由这台电脑自己生成时省略 |
 | `pairing.resolved` | `requestId, resolution: accepted\|rejected\|expired\|cancelled, deviceId?` | 配对请求结束（`cancelled`：设备在等待中断开） |
 | `peer.changed` | – | 已配对的其他电脑增删、改名，或经本机的连接建立 / 断开（1.9）；重新调用 `peer.list` |
 | `peer.sshProgress` | `operationId, step: connect\|detect\|download\|upload\|install\|start\|pair, message, transferred?, total?` | `peer.sshAdd` 的进度（1.49），只发给调用它的连接；`transferred` / `total` 为下载、上传的字节数 |

@@ -9,6 +9,7 @@ export {
 	thinkingHeadline,
 	withoutThinkingTags,
 } from "@pier/protocol";
+export * from "./attachments.ts";
 export * from "./browser-audio.ts";
 export * from "./controller.ts";
 export * from "./file-refs.ts";

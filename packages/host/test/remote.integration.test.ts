@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import {
 	CLOSE_DEVICE_REVOKED,
 	createSecureSocketFactory,
@@ -236,6 +236,16 @@ describe("remote access", () => {
 		mkdirSync(extraDir);
 		const listing = await phone.request("host.listDirectories", { path: t.root });
 		expect(listing.entries.map((e) => e.name)).toContain("phone-project");
+		const { drives } = await phone.request("host.listDrives");
+		if (process.platform === "win32") {
+			expect(drives).toContain(parse(process.env.SystemRoot ?? "C:\\Windows").root.toUpperCase());
+			const tempDrive = parse(t.root).root.toUpperCase();
+			if (/^[A-Z]:\\$/.test(tempDrive)) expect(drives).toContain(tempDrive);
+			expect(drives).toEqual([...new Set(drives)].sort());
+			for (const drive of drives) expect(drive).toMatch(/^[A-Z]:\\$/);
+		} else {
+			expect(drives).toEqual([]);
+		}
 		const added = (await phone.request("workspace.add", { path: extraDir })).workspace;
 		expect((await desktop.request("workspace.list")).workspaces.map((w) => w.id)).toContain(added.id);
 		expect(
@@ -283,13 +293,10 @@ describe("remote access", () => {
 		expect(logs.lines.join("\n")).not.toMatch(/secret-value|hidden-value/);
 		expect(logs.lines.some((line) => line.includes("remote access listening"))).toBe(true);
 
-		// Mutation and pairing remain local-only, including removal of the current device.
+		// Mutation remains local-only, including removal of the current device.
 		for (const call of [
 			phone.request("device.revoke", { deviceId: outcome.deviceId }),
 			phone.request("device.rename", { deviceId: outcome.deviceId, name: "Changed" }),
-			phone.request("pairing.start"),
-			phone.request("pairing.cancel"),
-			phone.request("pairing.respond", { requestId: "not-pending", accept: true }),
 			phone.request("remote.configure", { enabled: false }),
 			phone.request("peer.remove", { peerId: "other-host" }),
 			// Listening on this computer for another computer's browser sign-in.
@@ -297,6 +304,15 @@ describe("remote access", () => {
 		]) {
 			await expectCode(call, "FORBIDDEN");
 		}
+		// Pairing on this computer's behalf (1.84): only the device's own code and requests.
+		await desktop.request("pairing.start");
+		expect(await phone.request("pairing.cancel")).toEqual({ cancelled: false });
+		expect(await phone.request("pairing.respond", { requestId: "not-pending", accept: true })).toEqual({
+			accepted: false,
+		});
+		await phone.request("pairing.start");
+		expect(await phone.request("pairing.cancel")).toEqual({ cancelled: true });
+		expect((await desktop.request("remote.status")).pairingActive).toBe(false);
 
 		t.faux.setResponses([fauxAssistantMessage("streamed to the phone: TOP-SECRET-OUTPUT")]);
 		const { session } = await phone.request("session.create", { workspaceId: workspace.id });

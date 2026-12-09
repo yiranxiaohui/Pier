@@ -6,8 +6,11 @@ import { useSlashMenuState } from "./SlashMenu.tsx";
 
 const NO_RUNTIMES: AgentRuntimeInfo[] = [];
 
-/** Share the selected computer's runtime catalog between the agent picker and slash menu. */
-export function useNewChatRuntimes(workspaceId: string | undefined): AgentRuntimeInfo[] {
+/**
+ * The agent runtimes of a workspace's computer, shared by the agent pickers (new chat and session
+ * composers) and the new-chat slash menu.
+ */
+export function useAgentRuntimes(workspaceId: string | undefined): AgentRuntimeInfo[] {
 	const store = useStore();
 	const node = useAppState((s) => (workspaceId ? s.workspaceNodes[workspaceId] : undefined) ?? LOCAL_NODE);
 	const online = useAppState((s) => s.nodes[node]?.connection === "open");

@@ -14,7 +14,9 @@ export function useHostStatus(): { online: boolean; dot: "ok" | "bad" | "wait"; 
 	const text = online
 		? hostInfo?.piVersion
 			? `已连接 · pi ${hostInfo.piVersion}`
-			: "已连接 · 未安装 pi"
+			: hostInfo?.piLoading
+				? "已连接 · 正在加载 pi…"
+				: "已连接 · 未安装 pi"
 		: connection === "reconnecting"
 			? "正在重连…"
 			: host.state === "failed"

@@ -224,17 +224,17 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 								disabled={!session || !(idle || chat.runState === "inactive")}
 								title={
 									idle || chat.runState === "inactive"
-										? "把这个会话的记录交给另一个 Agent，在新会话中继续"
-										: "等 Agent 完成或停止后，才能交给其他 Agent"
+										? "换一个 Agent 接着做：它在新会话中继续，并带上这个会话的记录"
+										: "等 Agent 完成或停止后，才能切换 Agent"
 								}
 								onClick={() => {
 									setOpen(false);
-									if (session) store.startHandoff(store.findSession(session.id) ?? session);
+									if (session) store.openAgentMenu(session.id);
 								}}
 							>
 								<span className="menu-label">
 									<IconRefresh size={14} />
-									用其他 Agent 继续…
+									切换 Agent…
 								</span>
 							</button>
 						) : null}

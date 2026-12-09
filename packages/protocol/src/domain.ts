@@ -700,6 +700,13 @@ export interface HostInfo {
 	 * part of Pier: `""` when it is not installed (or too old to load); see `runtime.list`.
 	 */
 	piVersion: string;
+	/**
+	 * The host has found pi and not finished loading it yet (1.83): it starts listening first and
+	 * loads pi when a request needs it, or a few seconds later. `piVersion` is `""` meanwhile;
+	 * requests that need pi wait for it. Once loading ends, loaded or not, the host broadcasts
+	 * `runtime.changed` with `runtime: "pi"`, and `host.info` tells the result. Absent otherwise.
+	 */
+	piLoading?: boolean;
 	agentDir: string;
 	/**
 	 * The host can run shells for its clients (`terminal.*`, 1.18): it runs inside a desktop app
@@ -919,6 +926,10 @@ export interface RemoteAccessStatus {
 	error?: string;
 	/** Whether a pairing code is currently valid. */
 	pairingActive: boolean;
+	/** When the valid pairing code expires (1.84); tells whoever shows a code whether it was replaced. */
+	pairingExpiresAt?: string;
+	/** The paired device that generated the valid pairing code, when not this computer itself (1.84). */
+	pairingInitiator?: PairingInitiator;
 	/** Connection through a Pier Relay (1.26). */
 	relay?: RelayStatus;
 	/** Whether connections through the relay may move to a peer-to-peer path (1.26). */
@@ -942,6 +953,15 @@ export interface RelayStatus {
 	mode?: "private" | "open";
 }
 
+/**
+ * A paired device that generated a pairing code on this computer (1.84), e.g. another computer
+ * managing this one. It is asked to confirm the devices presenting that code.
+ */
+export interface PairingInitiator {
+	deviceId: string;
+	name: string;
+}
+
 /** A device that presented a valid pairing code and waits for the desktop user's decision. */
 export interface PairingRequest {
 	id: string;
@@ -951,6 +971,8 @@ export interface PairingRequest {
 	address?: string;
 	createdAt: string;
 	expiresAt: string;
+	/** The paired device whose pairing code this device presented (1.84). */
+	initiator?: PairingInitiator;
 }
 
 export type PairingResolution = "accepted" | "rejected" | "expired" | "cancelled";

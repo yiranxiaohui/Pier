@@ -160,6 +160,8 @@ async function main(): Promise<void> {
 				: undefined;
 	const host = await PierHost.create({
 		pierDir,
+		// Listen before pi has loaded: reading its files can take seconds (Windows' virus scanner).
+		deferPiLoad: true,
 		...(shell ? { shell } : { updater: createStandaloneUpdater(pierDir) }),
 		...(terminals ? { terminals } : {}),
 		localToken: token,
@@ -194,7 +196,7 @@ async function main(): Promise<void> {
 		else if (added.length) {
 			log(`added ${added.length} PATH entries from the login shell`);
 			// pi may be installed in one of them (npm under nvm, ~/.local/bin, Homebrew).
-			if (!host.env.loaded) void host.env.ready().catch(() => undefined);
+			if (!host.env.loaded) host.loadPiSoon();
 		}
 	}
 
@@ -212,8 +214,14 @@ async function main(): Promise<void> {
 		writePrivateFile(runtimeFile, `${JSON.stringify({ ...ready, startedAt: new Date().toISOString() }, null, 2)}\n`);
 	}
 	process.stdout.write(`${JSON.stringify(ready)}\n`);
-	const pi = host.env.version ? `pi ${host.env.version}` : (host.env.state().reason ?? "pi not loaded");
-	log(`listening on ${gateway.url} (${pi}; pi agent dir: ${host.env.agentDir})`);
+	const pi = host.env.version
+		? `pi ${host.env.version}`
+		: host.env.loading
+			? "pi loads when first needed"
+			: (host.env.state().reason ?? "pi not loaded");
+	// Since the process started, including loading this executable's own code.
+	const startup = Math.round(performance.now());
+	log(`listening on ${gateway.url} after ${startup} ms (${pi}; pi agent dir: ${host.env.agentDir})`);
 
 	let stopping = false;
 	const stop = async (reason: string) => {

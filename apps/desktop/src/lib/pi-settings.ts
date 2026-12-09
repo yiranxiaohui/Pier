@@ -222,7 +222,8 @@ export const SETTINGS_GROUPS: GroupDef[] = [
 			{
 				path: ["httpIdleTimeoutMs"],
 				label: "HTTP 空闲超时",
-				description: "等待响应头或响应体的最长空闲时间，0 为不限制。",
+				description:
+					"等待响应头或响应体的最长空闲时间。模型响应超过这个时间没有新数据时，按重试设置自动重试；0 为不限制。",
 				kind: { type: "number", default: 300000, ...MS },
 			},
 			{

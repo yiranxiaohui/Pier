@@ -146,7 +146,8 @@ export type PierHostEvent =
 			done: number;
 			total: number;
 	  }
-	// The following are only sent to local (desktop) connections.
+	// The following are only sent to local (desktop) connections; `pairing.*` also to the remote
+	// connection that generated the pairing code (1.84).
 	| { type: "remote.changed"; status: RemoteAccessStatus }
 	| { type: "device.changed" }
 	| { type: "pairing.request"; request: PairingRequest }
@@ -218,7 +219,10 @@ export type PierHostEvent =
 			defaultModel?: DefaultModelRef;
 	  };
 
-/** Host events delivered only to local connections (who can reach this computer). */
+/**
+ * Host events delivered only to local connections (who can reach this computer). The pairing
+ * events of a code a paired device generated also reach that device's connection (1.84).
+ */
 export const LOCAL_ONLY_EVENTS: ReadonlySet<string> = new Set([
 	"remote.changed",
 	"device.changed",

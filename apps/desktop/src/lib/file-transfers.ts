@@ -6,7 +6,13 @@
  * file panel; uploads run one file at a time, in the order they were added.
  */
 import type { PierClient } from "@pier/client";
-import { PierProtocolError, type WorkspaceFileBytes, type WorkspaceInfo } from "@pier/protocol";
+import {
+	PierProtocolError,
+	type WorkspaceFileBytes,
+	type WorkspaceFileWriteResult,
+	type WorkspaceInfo,
+	type WorkspaceUploadStart,
+} from "@pier/protocol";
 import { useSyncExternalStore } from "react";
 import { workspaceNameError } from "./file-names.ts";
 import { hostSpeaksMinor } from "./settings-target.ts";
@@ -163,7 +169,7 @@ export function useTransfers(workspaceId: string): Transfer[] {
 	return all.filter((t) => t.workspaceId === workspaceId);
 }
 
-class CancelledError extends Error {
+export class CancelledError extends Error {
 	constructor() {
 		super("已取消");
 	}
@@ -192,6 +198,58 @@ function transferKindLabel(kind: Transfer["kind"]): string {
 function base64Bytes(data: string): number {
 	const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
 	return (data.length / 4) * 3 - padding;
+}
+
+/**
+ * Send the bytes of a started upload in chunks, reporting the bytes the host has; throws
+ * `CancelledError` once `cancelled()` returns true.
+ */
+async function sendUploadChunks(
+	client: PierClient,
+	started: WorkspaceUploadStart,
+	blob: Blob,
+	onProgress: (done: number) => void,
+	cancelled: () => boolean,
+): Promise<void> {
+	const size = Math.min(TRANSFER_CHUNK_BYTES, started.chunkBytes);
+	let offset = 0;
+	while (offset < blob.size) {
+		if (cancelled()) throw new CancelledError();
+		const bytes = new Uint8Array(await blob.slice(offset, offset + size).arrayBuffer());
+		if (!bytes.length) throw new Error("读取本地文件失败，文件可能已被修改或删除");
+		const { received } = await client.request("workspace.uploadChunk", {
+			uploadId: started.uploadId,
+			offset,
+			data: bytesToBase64(bytes),
+		});
+		offset = received;
+		onProgress(offset);
+	}
+}
+
+/**
+ * Upload `blob` to a new file at a workspace path, never replacing anything: rejects with the
+ * host's `CONFLICT` when the path is taken, and with `CancelledError` once `cancelled()` returns
+ * true (the host then drops what it received).
+ */
+export async function uploadBlob(
+	client: PierClient,
+	workspaceId: string,
+	path: string,
+	blob: Blob,
+	options: { onProgress?: (done: number) => void; cancelled?: () => boolean } = {},
+): Promise<WorkspaceFileWriteResult> {
+	const cancelled = options.cancelled ?? (() => false);
+	if (cancelled()) throw new CancelledError();
+	const started = await client.request("workspace.uploadStart", { workspaceId, path, size: blob.size });
+	try {
+		await sendUploadChunks(client, started, blob, options.onProgress ?? (() => {}), cancelled);
+		if (cancelled()) throw new CancelledError();
+		return await client.request("workspace.uploadFinish", { uploadId: started.uploadId });
+	} catch (error) {
+		void client.request("workspace.uploadCancel", { uploadId: started.uploadId }).catch(() => {});
+		throw error;
+	}
 }
 
 /** The bytes of a base64 string. */
@@ -382,20 +440,13 @@ export async function uploadFiles(
 				started = await start(true);
 			}
 			uploadId = started.uploadId;
-			const size = Math.min(TRANSFER_CHUNK_BYTES, started.chunkBytes);
-			let offset = 0;
-			while (offset < item.file.size) {
-				if (transfers.isCancelled(transfer.id)) throw new CancelledError();
-				const bytes = new Uint8Array(await item.file.slice(offset, offset + size).arrayBuffer());
-				if (!bytes.length) throw new Error("读取本地文件失败，文件可能已被修改或删除");
-				const { received } = await client.request("workspace.uploadChunk", {
-					uploadId,
-					offset,
-					data: bytesToBase64(bytes),
-				});
-				offset = received;
-				transfers.update(transfer.id, { done: offset });
-			}
+			await sendUploadChunks(
+				client,
+				started,
+				item.file,
+				(done) => transfers.update(transfer.id, { done }),
+				() => transfers.isCancelled(transfer.id),
+			);
 			if (transfers.isCancelled(transfer.id)) throw new CancelledError();
 			await client.request("workspace.uploadFinish", { uploadId });
 			uploadId = undefined;
@@ -693,6 +744,13 @@ async function walk(entry: Entry, path: string, out: UploadItem[]): Promise<void
 		const children = await readAllEntries((entry as FileSystemDirectoryEntry).createReader());
 		for (const child of children) await walk(child, `${path}/${child.name}`, out);
 	}
+}
+
+/** The files of a dropped entry, a folder's walked, under `path`. */
+export async function entryUploadItems(entry: FileSystemEntry, path: string): Promise<UploadItem[]> {
+	const out: UploadItem[] = [];
+	await walk(entry, path, out);
+	return out;
 }
 
 /**

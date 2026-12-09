@@ -1,20 +1,90 @@
+import type { RemoteAccessStatus } from "@pier/protocol";
 import { useCallback } from "react";
-import { useStore } from "../lib/store.tsx";
+import { hostPairsRemotely } from "../lib/settings-target.ts";
+import { useAppState, useStore } from "../lib/store.tsx";
 import { useHostPolling } from "../lib/use-host-polling.ts";
-import { DeviceRow, PeerRow, RELAY_STATE_TEXT } from "./RemotePanel.tsx";
+import {
+	countdown,
+	DeviceRow,
+	PairingCodeView,
+	PeerRow,
+	RELAY_STATE_TEXT,
+	remoteReachable,
+	useNow,
+} from "./RemotePanel.tsx";
 import { SettingRow, SettingsCard, SettingsGroup, Switch } from "./SettingsUi.tsx";
+
+/**
+ * Pair a new phone or computer with a paired computer from here (1.84): generate its pairing
+ * code and confirm the device presenting it. Older computers only pair on their own screen.
+ */
+function PeerPairingSection({ node, name, remote }: { node: string; name: string; remote: RemoteAccessStatus }) {
+	const store = useStore();
+	const supported = useAppState((s) => hostPairsRemotely(s.nodes[node]?.hostInfo));
+	const pairing = useAppState((s) => s.peerPairings[node]);
+	const now = useNow();
+	if (!supported) {
+		return (
+			<SettingRow
+				title={remote.pairingActive ? "配对码有效" : "未开启配对"}
+				description={`${name} 上的 Pier 版本较旧，请在那台电脑上生成配对码并确认新设备；将它升级到最新版后可以在这里操作。`}
+			/>
+		);
+	}
+	if (pairing) {
+		return (
+			<PairingCodeView
+				pairing={pairing}
+				steps={[
+					"手机：打开 Pier，点“添加电脑”，扫描左侧二维码。",
+					"另一台电脑：复制配对链接，在它的 Pier 中点“添加电脑”并粘贴。",
+					`在这里确认允许该设备连接 ${name}（${name} 本机的 Pier 窗口也可以确认）。`,
+				]}
+				onRegenerate={() => void store.startPeerPairing(node)}
+				onCancel={() => void store.cancelPeerPairing(node)}
+			/>
+		);
+	}
+	if (!remoteReachable(remote)) {
+		return (
+			<SettingRow
+				title="暂时无法配对新设备"
+				description={`${name} 没有在局域网监听，也没有连上中继，新设备连不上它；请在那台电脑上开启局域网访问或中继。`}
+			/>
+		);
+	}
+	const current = remote.pairingActive
+		? `${name} 上已有一个有效的配对码${remote.pairingInitiator ? `（由 ${remote.pairingInitiator.name} 生成）` : ""}${
+				remote.pairingExpiresAt ? `，${countdown(remote.pairingExpiresAt, now)} 后过期` : ""
+			}；在这里生成会让它失效。`
+		: "";
+	return (
+		<SettingRow
+			title="配对手机或电脑"
+			description={`为 ${name} 生成配对码：手机用 Pier App 扫描二维码，另一台电脑在它的 Pier 中「添加电脑」并粘贴配对链接，再在这里确认。配对码 5 分钟内有效，只能使用一次，关闭 Pier 或与它断开连接后失效。${current}`}
+		>
+			<button type="button" className="primary" onClick={() => void store.startPeerPairing(node)}>
+				生成配对码
+			</button>
+		</SettingRow>
+	);
+}
 
 /** Remote access controls remain local-only; expose their state without local mutation handlers. */
 export function PairedRemoteSettings({ node, name }: { node: string; name: string }) {
 	const store = useStore();
 	const load = useCallback(() => store.remoteOverview(node), [store, node]);
 	const { value, error } = useHostPolling(load);
+	const pairsHere = useAppState((s) => hostPairsRemotely(s.nodes[node]?.hostInfo));
 	const remote = value?.remote;
 	const relay = remote?.relay;
 	return (
 		<>
 			<p className="settings-intro">
-				正在查看 {name} 的连接设置，每 3 秒刷新。配对授权、设备移除和网络配置只能在那台电脑上操作，避免中断远程连接。
+				正在查看 {name} 的连接设置，每 3 秒刷新。
+				{pairsHere
+					? "可以在这里为它配对新设备；设备移除和网络配置只能在那台电脑上操作，避免中断远程连接。"
+					: "配对授权、设备移除和网络配置只能在那台电脑上操作，避免中断远程连接。"}
 			</p>
 			{error ? (
 				<div className="banner error inline" role="alert">
@@ -75,10 +145,7 @@ export function PairedRemoteSettings({ node, name }: { node: string; name: strin
 					</SettingsGroup>
 					<SettingsGroup title="配对新设备">
 						<SettingsCard>
-							<SettingRow
-								title={remote.pairingActive ? "配对码有效" : "未开启配对"}
-								description="请在那台电脑上生成配对码并确认新设备；这里不显示配对链接或授权按钮。"
-							/>
+							<PeerPairingSection node={node} name={name} remote={remote} />
 						</SettingsCard>
 					</SettingsGroup>
 					<SettingsGroup title={`已配对的设备（${value.devices.length}）`}>

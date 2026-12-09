@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { RADIUS, usePalette } from "../theme.ts";
 import { Avatar, Button, Icon, type IconName, Muted, Sheet } from "./ui.tsx";
 
-function agentIcon(id: AgentRuntimeId): IconName {
+export function agentIcon(id: AgentRuntimeId): IconName {
 	switch (id) {
 		case "pi":
 			return "sparkles";

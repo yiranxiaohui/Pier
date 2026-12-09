@@ -8,7 +8,8 @@ import { parseProtocolVersion } from "@pier/protocol";
  * extensions since 1.10, pi's settings files since 1.15, Claude Code's and Codex's
  * configuration files since 1.23, and OpenCode's since 1.62. The general and about pages show any computer's Pier (about
  * updates it since 1.13 and explains older versions itself). Remote access, devices and peers
- * can be inspected (not modified) and diagnostic logs read since 1.55.
+ * can be inspected (not modified) and diagnostic logs read since 1.55; new devices can be paired
+ * with that computer from here since 1.84 ({@link hostPairsRemotely}).
  */
 export const HOST_SETTINGS_PAGES = {
 	general: 0,
@@ -54,6 +55,11 @@ export function pageDescribesHost(page: string): boolean {
 export function hostSpeaksMinor(info: HostInfo | undefined, minor: number): boolean {
 	const version = info ? parseProtocolVersion(info.protocolVersion) : undefined;
 	return version !== undefined && (version.major > 1 || (version.major === 1 && version.minor >= minor));
+}
+
+/** Whether a paired computer lets this one generate its pairing codes and confirm new devices (1.84). */
+export function hostPairsRemotely(info: HostInfo | undefined): boolean {
+	return hostSpeaksMinor(info, 84);
 }
 
 /**

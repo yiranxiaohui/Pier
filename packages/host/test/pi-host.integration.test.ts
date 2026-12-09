@@ -4,6 +4,92 @@ import { ConfigStore } from "../src/config.ts";
 import { PiLoader, type PiLocation } from "../src/pi/sdk.ts";
 import { DEV_PI_PACKAGE_DIR, Recorder, startTestHost, testPiSdk } from "./helpers.ts";
 
+describe("a Host that listens before pi has loaded (1.83)", () => {
+	const installed: PiLocation = {
+		state: "found",
+		installation: { packageDir: DEV_PI_PACKAGE_DIR, version: testPiSdk().version },
+	};
+
+	it("answers what needs no pi, loads pi when a request needs it, and tells clients", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const load = vi.fn(async () => {
+			await gate;
+			return testPiSdk();
+		});
+		const host = await startTestHost({ piLoader: new PiLoader({ locate: () => installed, load }), deferPiLoad: true });
+		try {
+			const client = await host.connect();
+			const recorder = new Recorder();
+			client.onEvent(recorder.handler);
+			expect(client.host).toMatchObject({ piVersion: "", piLoading: true });
+			const { workspace } = await client.request("workspace.add", { path: host.workspaceDir });
+			expect(load).not.toHaveBeenCalled();
+
+			const changed = recorder.waitForType("runtime.changed", recorder.mark());
+			const sessions = client.request("session.list", { workspaceId: workspace.id });
+			const runtimes = client.request("runtime.list");
+			await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+			expect((await client.request("workspace.list")).workspaces.map((w) => w.id)).toEqual([workspace.id]);
+			expect((await client.request("host.info")).piLoading).toBe(true);
+
+			release();
+			expect((await sessions).sessions).toEqual([]);
+			expect((await runtimes).runtimes.find((r) => r.id === "pi")).toMatchObject({
+				available: true,
+				version: testPiSdk().version,
+			});
+			expect(await changed).toMatchObject({ event: { type: "runtime.changed", runtime: "pi" } });
+			const info = await client.request("host.info");
+			expect(info.piVersion).toBe(testPiSdk().version);
+			expect(info).not.toHaveProperty("piLoading");
+			expect(load).toHaveBeenCalledOnce();
+		} finally {
+			await host.close();
+		}
+	});
+
+	it("tells clients when pi fails to load", async () => {
+		const load = vi.fn(async (): Promise<ReturnType<typeof testPiSdk>> => {
+			throw new Error("broken install");
+		});
+		const host = await startTestHost({ piLoader: new PiLoader({ locate: () => installed, load }), deferPiLoad: true });
+		try {
+			const client = await host.connect();
+			const recorder = new Recorder();
+			client.onEvent(recorder.handler);
+			expect(client.host?.piLoading).toBe(true);
+			const changed = recorder.waitForType("runtime.changed", recorder.mark());
+			const pi = (await client.request("runtime.list")).runtimes.find((r) => r.id === "pi");
+			expect(pi).toMatchObject({ available: false, reason: expect.stringContaining("broken install") });
+			expect(await changed).toMatchObject({ event: { type: "runtime.changed", runtime: "pi" } });
+			const info = await client.request("host.info");
+			expect(info.piVersion).toBe("");
+			expect(info).not.toHaveProperty("piLoading");
+		} finally {
+			await host.close();
+		}
+	});
+
+	it("does not wait for a pi that is not installed", async () => {
+		const load = vi.fn(async () => testPiSdk());
+		const host = await startTestHost({
+			piLoader: new PiLoader({ locate: () => ({ state: "missing" }), load }),
+			deferPiLoad: true,
+		});
+		try {
+			const client = await host.connect();
+			expect(client.host?.piVersion).toBe("");
+			expect(client.host).not.toHaveProperty("piLoading");
+			expect(load).not.toHaveBeenCalled();
+		} finally {
+			await host.close();
+		}
+	});
+});
+
 describe("a Host without pi", () => {
 	it("starts, reports why pi is unavailable, and loads pi once it is installed", async () => {
 		let location: PiLocation = { state: "missing" };

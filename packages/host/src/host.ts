@@ -57,7 +57,7 @@ import { DiagnosticLog } from "./diagnostic-log.ts";
 import { GitService, samePath } from "./git.ts";
 import { buildHandoffRecord } from "./handoff.ts";
 import { HermesRuntime, type HermesRuntimeOptions } from "./hermes/hermes-runtime.ts";
-import { absoluteHostDirectory, listHostDirectories } from "./host-directories.ts";
+import { absoluteHostDirectory, listHostDirectories, listHostDrives } from "./host-directories.ts";
 import { hostFileTarget } from "./host-files.ts";
 import { HostProcessManager } from "./host-processes.ts";
 import { HostStatsSampler } from "./host-stats.ts";
@@ -91,11 +91,12 @@ import { PiRuntime } from "./pi/pi-runtime.ts";
 import { ProviderManager } from "./pi/providers.ts";
 import { PI_PATH_OVERRIDE, PiLoader } from "./pi/sdk.ts";
 import { PiSettingsFiles } from "./pi/settings-files.ts";
+import { setStreamIdleTimeoutLog } from "./pi/stream-idle-timeout.ts";
 import { LocalPortForwards } from "./ports/forwards.ts";
 import { HostPortSampler } from "./ports/listening.ts";
 import { ProgressStore } from "./progress-store.ts";
 import { realPathSync } from "./real-path.ts";
-import { RemoteAccess, type RemoteAccessOptions } from "./remote/remote-access.ts";
+import { type PairingCaller, RemoteAccess, type RemoteAccessOptions } from "./remote/remote-access.ts";
 import { AgentConfigFiles } from "./runtimes/agent-config.ts";
 import { ClaudePlugins } from "./runtimes/claude-plugins.ts";
 import { AgentInstaller, type AgentInstallerOptions, type InstallableRuntime } from "./runtimes/installation.ts";
@@ -127,7 +128,14 @@ import {
 import { transferWorkspacePath } from "./workspace-path-transfers.ts";
 import { WorkspaceUploads } from "./workspace-uploads.ts";
 
-export const PIER_HOST_VERSION = "0.3.23";
+export const PIER_HOST_VERSION = "0.3.26";
+
+/**
+ * With `deferPiLoad`, how long the Host waits for a request that needs pi before loading it
+ * unasked. Clients ask right after connecting (the desktop app with `provider.list`), so this
+ * mostly matters to hosts nobody uses yet; it leaves a slow desktop window time to connect.
+ */
+const PI_LOAD_DELAY_MS = 5000;
 
 /** Methods that need the pi SDK: model providers, the default model and pi packages. */
 const PI_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
@@ -179,14 +187,28 @@ function handoffSourceOf(block: HandoffBlock): HandoffSource {
 /** Unauthenticated connections are closed after this long without a successful `host.hello`. */
 export const HELLO_TIMEOUT_MS = 10_000;
 
+/**
+ * How long `session.abort` waits for the run to stop. Past it the request fails with `TIMEOUT`, so
+ * that the client says the agent did not stop instead of waiting until its own request times out.
+ */
+export const ABORT_WAIT_MS = 20_000;
+
 export interface PierHostOptions {
 	pierDir?: string;
 	/** A ready environment, or options to create one. */
 	env?: PiEnvironment | PiEnvironmentOptions;
+	/**
+	 * Do not wait for pi in `create` (the sidecar): load it when a request needs it, or
+	 * `PI_LOAD_DELAY_MS` later, so the Host listens and answers what needs no pi first.
+	 * Requests that need pi wait for it (see `PiEnvironment.deferLoad`).
+	 */
+	deferPiLoad?: boolean;
 	/** Token local clients must present in `host.hello`. Required for local connections. */
 	localToken: string;
 	uiTimeoutMs?: number;
 	idleTimeoutMs?: number;
+	/** How long `session.abort` waits for the run to stop (default {@link ABORT_WAIT_MS}). */
+	abortWaitMs?: number;
 	eventLogCapacity?: number;
 	sweepIntervalMs?: number;
 	/** Remote access overrides (tests, CLI flags). Saved settings live in config.json. */
@@ -368,10 +390,19 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"git.pruneWorktrees",
 	// Opening a shell on this computer (1.18); what is typed into it is not recorded.
 	"terminal.open",
+	// Pairing new devices on behalf of this computer (1.84).
+	"pairing.start",
+	"pairing.cancel",
+	"pairing.respond",
 ]);
 
 /** `browser.remoteControl` operations recorded in the audit log (1.67). */
 const AUDITED_BROWSER_CONTROLS = new Set(["navigate", "newTab", "pick", "capture"]);
+
+/** The paired device behind a remote connection calling `pairing.*` (1.84); local windows are none. */
+function pairingCaller(connection: Connection): PairingCaller | undefined {
+	return connection.kind === "remote" && connection.device ? { connection, device: connection.device } : undefined;
+}
 
 function auditDetail(method: MethodName, params: Record<string, unknown>): Record<string, unknown> | undefined {
 	switch (method) {
@@ -411,6 +442,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { taskId: params.taskId };
 		case "task.readRun":
 			return { runId: params.runId };
+		case "pairing.respond":
+			return { requestId: params.requestId, accept: params.accept };
 		case "runtime.install":
 			return { runtime: params.runtime, ...(params.source ? { source: params.source } : {}) };
 		case "runtime.setAutoUpdate":
@@ -685,9 +718,11 @@ export class PierHost implements RequestHandler {
 	private readonly uploads: WorkspaceUploads;
 	private readonly git = new GitService();
 	private readonly offUpdaterStatus: (() => void) | undefined;
+	private readonly offStreamIdleLog: () => void;
 	/** Running `peer.sshAdd` operations by `<connectionId>:<operationId>`. */
 	private readonly sshOperations = new Map<string, AbortController>();
 	private readonly sshAddOptions: PierHostOptions["sshAdd"];
+	private readonly abortWaitMs: number;
 	private shuttingDown = false;
 
 	private constructor(options: PierHostOptions, env: PiEnvironment) {
@@ -705,6 +740,8 @@ export class PierHost implements RequestHandler {
 			options.log?.(message);
 		};
 		this.log = log;
+		this.abortWaitMs = options.abortWaitMs ?? ABORT_WAIT_MS;
+		this.offStreamIdleLog = setStreamIdleTimeoutLog(log);
 		this.sessionTitles = options.sessionTitles !== false;
 		this.progress = new ProgressStore(progressDir(this.pierDir), log);
 		const agents = options.agents ?? {};
@@ -835,6 +872,10 @@ export class PierHost implements RequestHandler {
 					this.broadcast({ type: "provider.changed" });
 				});
 		});
+		// Clients that connected meanwhile saw `piLoading`: tell them it failed too (`host.info`).
+		env.onDeferredLoadEnded((loaded) => {
+			if (!loaded && !this.shuttingDown) this.broadcast({ type: "runtime.changed", runtime: "pi" });
+		});
 		this.packageCatalog = new PackageCatalog({ userAgent: pierUserAgent(), log, ...options.packageCatalog });
 		this.settings = new PiSettingsFiles(env.agentDir);
 		this.agentConfig = new AgentConfigFiles({
@@ -937,9 +978,13 @@ export class PierHost implements RequestHandler {
 		const env =
 			options.env instanceof PiEnvironment
 				? options.env
-				: await PiEnvironment.create({ loader: new PiLoader({ log: options.log }), ...options.env });
+				: options.deferPiLoad
+					? PiEnvironment.unloaded({ loader: new PiLoader({ log: options.log }), ...options.env })
+					: await PiEnvironment.create({ loader: new PiLoader({ log: options.log }), ...options.env });
 		const host = new PierHost(options, env);
-		await host.providers.fillCapabilities().catch(() => 0);
+		// A pi loaded later fills them in when it loads (`env.onLoaded`).
+		if (env.loaded) await host.providers.fillCapabilities().catch(() => 0);
+		if (options.deferPiLoad) host.loadPiSoon();
 		host.pool.startSweeper();
 		await host.remote.apply();
 		host.tasks.start();
@@ -947,6 +992,14 @@ export class PierHost implements RequestHandler {
 		host.piInstaller.startAutoUpdates();
 		if (options.agents?.codex !== false) void host.agentInstaller.repairInstallations();
 		return host;
+	}
+
+	/**
+	 * Load pi when a request needs it, or `PI_LOAD_DELAY_MS` from now (see `deferPiLoad`); no-op
+	 * when it is loaded, loading or not installed. Also after the PATH changed: pi may be in it now.
+	 */
+	loadPiSoon(): void {
+		if (!this.shuttingDown) this.env.deferLoad(PI_LOAD_DELAY_MS);
 	}
 
 	info(): HostInfo {
@@ -957,6 +1010,7 @@ export class PierHost implements RequestHandler {
 			protocolVersion: PROTOCOL_VERSION,
 			platform: platform(),
 			piVersion: this.env.version ?? "",
+			...(this.env.loading ? { piLoading: true } : {}),
 			agentDir: this.env.agentDir,
 			...(this.terminals.supported ? { terminals: true } : {}),
 		};
@@ -1027,6 +1081,7 @@ export class PierHost implements RequestHandler {
 		this.browserControllers.connectionClosed(connection);
 		this.tunnels.connectionClosed(connection);
 		this.connections.delete(connection);
+		this.remote.connectionClosed(connection);
 		this.providers.connectionClosed(connection.connectionId);
 		this.newapi.connectionClosed(connection.connectionId);
 		this.loopback.connectionClosed(connection.connectionId);
@@ -1184,6 +1239,35 @@ export class PierHost implements RequestHandler {
 				characters: record.body.length,
 			},
 		};
+	}
+
+	/**
+	 * Stop a session's run and wait for it, but no longer than `abortWaitMs`: an agent that does not
+	 * stop by then (a step its runtime cannot interrupt) keeps stopping in the background, and the
+	 * request fails with `TIMEOUT` instead of leaving the client waiting without an answer.
+	 */
+	private async abortSession(session: ManagedSession): Promise<void> {
+		const stopping = session.abort();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<"late">((resolve) => {
+			timer = setTimeout(() => resolve("late"), this.abortWaitMs);
+		});
+		try {
+			if ((await Promise.race([stopping, late])) !== "late") return;
+		} finally {
+			clearTimeout(timer);
+		}
+		const seconds = Math.round(this.abortWaitMs / 100) / 10;
+		this.log(`session ${session.id} (${session.runtimeId}): still ${session.state} ${seconds} s after a stop request`);
+		const id = session.id;
+		stopping.then(
+			() => this.log(`session ${id} (${session.runtimeId}): stopped late, now ${session.state}`),
+			(error: unknown) => this.log(`session ${id} (${session.runtimeId}): stopping failed: ${errorMessage(error)}`),
+		);
+		throw new PierProtocolError(
+			"TIMEOUT",
+			`已请求停止，但 Agent 在 ${seconds} 秒内没有停下。它停下后会话会自动更新；一直停不下时，可以重启会话所在电脑上的 Pier Host。`,
+		);
 	}
 
 	/**
@@ -1505,6 +1589,7 @@ export class PierHost implements RequestHandler {
 			"host.info": () => this.info(),
 			"host.logs": () => ({ lines: this.diagnostics.read() }),
 			"host.listDirectories": (_ctx, params) => listHostDirectories(params?.path),
+			"host.listDrives": () => listHostDrives(),
 			"host.files": async (_ctx, params) => {
 				const target = hostFileTarget(params.directory);
 				const { directory } = target;
@@ -1988,7 +2073,7 @@ export class PierHost implements RequestHandler {
 			"session.abort": async (_ctx, params) => {
 				const session = this.pool.require(params.sessionId);
 				this.tasks.sessionAborting(session);
-				await session.abort();
+				await this.abortSession(session);
 				return { aborted: true as const };
 			},
 			"session.compact": (_ctx, params) => this.pool.require(params.sessionId).compact(params.instructions),
@@ -2254,9 +2339,11 @@ export class PierHost implements RequestHandler {
 			"device.list": () => ({ devices: this.remote.listDevices() }),
 			"device.revoke": (_ctx, params) => ({ revoked: this.remote.revoke(params.deviceId) }),
 			"device.rename": (_ctx, params) => ({ device: this.remote.rename(params.deviceId, params.name) }),
-			"pairing.start": () => this.remote.startPairing(),
-			"pairing.cancel": () => ({ cancelled: this.remote.cancelPairing() }),
-			"pairing.respond": (_ctx, params) => ({ accepted: this.remote.respondPairing(params.requestId, params.accept) }),
+			"pairing.start": (ctx) => this.remote.startPairing(pairingCaller(ctx.connection)),
+			"pairing.cancel": (ctx) => ({ cancelled: this.remote.cancelPairing(pairingCaller(ctx.connection)) }),
+			"pairing.respond": (ctx, params) => ({
+				accepted: this.remote.respondPairing(params.requestId, params.accept, pairingCaller(ctx.connection)),
+			}),
 
 			"remote.status": () => this.remote.status(),
 			"remote.configure": (_ctx, params) => this.remote.configure(params),
@@ -2304,6 +2391,7 @@ export class PierHost implements RequestHandler {
 	async shutdown(): Promise<void> {
 		if (this.shuttingDown) return;
 		this.shuttingDown = true;
+		this.env.cancelDeferredLoad();
 		this.speech.shutdown();
 		this.portForwards.shutdown();
 		await this.browsers.shutdown();
@@ -2311,6 +2399,7 @@ export class PierHost implements RequestHandler {
 		this.browserControllers.shutdown();
 		this.tunnels.shutdown();
 		this.offUpdaterStatus?.();
+		this.offStreamIdleLog();
 		if (this.updater !== this.shell) this.updater?.close();
 		await this.tasks.shutdown();
 		this.broadcast({ type: "host.notice", level: "warning", message: "Pier host is shutting down" });

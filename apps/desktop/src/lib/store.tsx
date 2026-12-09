@@ -5,15 +5,17 @@ import {
 	cacheableChatState,
 	localTimeZone,
 	requestCodexSpeed,
-	sessionTitle,
 	stripImageHints,
 	usageSince,
 } from "@pier/chat-state";
 import {
 	CLOSE_DEVICE_REVOKED,
 	type ClientState,
+	type DirectoryPage,
+	type DirectoryTarget,
 	isConnectionLost,
 	PierClient,
+	readDirectoryPage,
 	resourceRequestTimeoutMs,
 } from "@pier/client";
 import type {
@@ -49,8 +51,6 @@ import type {
 	ExtensionResourceType,
 	ExtensionScope,
 	ExtensionUpdateInfo,
-	HandoffSource,
-	HostDirectoryListing,
 	HostInfo,
 	HostStats,
 	MethodName,
@@ -97,7 +97,7 @@ import { remotePageBlocker } from "./settings-target.ts";
 import { beginWorkspacePaste, finishWorkspacePaste, renameWorkspaceClipboardPath } from "./workspace-clipboard.ts";
 import { movedToLine } from "./yunlian.ts";
 
-export const APP_VERSION = "0.3.23";
+export const APP_VERSION = "0.3.26";
 
 /** Node id of this computer; any other node is a paired computer's host id. */
 export const LOCAL_NODE = "local";
@@ -428,6 +428,14 @@ export interface UsageNodeData {
 	error?: string;
 }
 
+/** A one-time pairing code shown as a QR code and link (`pairing.start`). */
+export type PairingCode = MethodResult<"pairing.start">;
+
+/** A device waiting for confirmation, and the computer (`LOCAL_NODE` or a paired one) it wants to reach. */
+export interface NodePairingRequest extends PairingRequest {
+	node: string;
+}
+
 export interface AppState {
 	hostHubOpen: boolean;
 	hostHubView?: { node: string; tab: "connection" | "shell" | "files" };
@@ -481,10 +489,9 @@ export interface AppState {
 	selectedSessionId?: string;
 	/**
 	 * The blank "new chat" screen is open. No session exists yet: sending the first message
-	 * creates one in `workspaceId` and switches to it. With `handoff` (1.81) the new session
-	 * continues that session with another agent (`session.handoff`).
+	 * creates one in `workspaceId` and switches to it.
 	 */
-	newChat?: { workspaceId?: string; handoff?: HandoffSource };
+	newChat?: { workspaceId?: string };
 	/**
 	 * The model, thinking level and Codex speed picked on the new-chat screen, per computer (`LOCAL_NODE` or a
 	 * paired computer's id). Unset fields use what the host would pick for a new session. Kept
@@ -493,15 +500,19 @@ export interface AppState {
 	newChatModel: Record<string, NewChatModelChoice | undefined>;
 	/** The agent runtime picked on the new-chat screen, per computer (unset: pi). */
 	newChatRuntime: Record<string, AgentRuntimeId | undefined>;
+	/** A session whose composer should open its agent menu (`/handoff`, the session menu, 1.81). */
+	agentMenu?: string;
 	toasts: Toast[];
 	/** Bumped whenever a live chat changes, so the sidebar can show running / approval badges. */
 	chatsVersion: number;
 	remote?: RemoteAccessStatus;
 	devices: DeviceInfo[];
-	/** Devices waiting for the user to allow pairing. */
-	pairingRequests: PairingRequest[];
+	/** Devices waiting for the user to allow pairing, with the computer they want to reach. */
+	pairingRequests: NodePairingRequest[];
 	/** The pairing code currently shown, if any. */
-	pairing?: { uri: string; expiresAt: string; addresses: string[]; relays?: string[] };
+	pairing?: PairingCode;
+	/** Pairing codes generated on paired computers from here (1.84), by computer. */
+	peerPairings: Record<string, PairingCode>;
 	/**
 	 * The computer the settings screen manages (`LOCAL_NODE` or a paired computer's id): the
 	 * models, account, extensions and pi settings pages read and write that computer's Pier.
@@ -629,9 +640,7 @@ const PAIRING_RESULT_TEXT: Record<PairingResolution, string> = {
 const SELECTION_KEY = "pier.selection";
 /** Draft key of the new-chat composer (session ids are UUIDs, so no clash). */
 export const NEW_CHAT_DRAFT = "#new-chat";
-/** The draft of the "continue with another agent" screen (`AppState.newChat.handoff`). */
-export const HANDOFF_DRAFT = "#handoff";
-/** What the "continue with another agent" screen starts with. */
+/** The first message of a session that continues another one with another agent (1.81). */
 export const HANDOFF_PROMPT = "继续完成上一个会话中未完成的工作。";
 const FILES_PANEL_KEY = "pier.filesPanel";
 /** The views of the right-hand panel that open as tabs. */
@@ -793,6 +802,13 @@ export class PierStore {
 	/** Pending reconnects to offline paired computers, and their attempt counts. */
 	private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly retryAttempts = new Map<string, number>();
+	/**
+	 * Bumped whenever a paired computer's pairing code shown here changes, so a status read that
+	 * started earlier cannot hide a newer code.
+	 */
+	private readonly peerPairingSeq = new Map<string, number>();
+	/** `pairing.start` requests to paired computers in flight, by computer; the latest one wins. */
+	private readonly peerPairingStarts = new Map<string, object>();
 	private readonly chats = new Map<string, ChatController>();
 	/** The computer each live chat runs on. */
 	private readonly chatNodes = new WeakMap<ChatController, string>();
@@ -916,6 +932,7 @@ export class PierStore {
 			chatsVersion: 0,
 			devices: [],
 			pairingRequests: [],
+			peerPairings: {},
 			settingsNode: LOCAL_NODE,
 			settingsSync: 0,
 			settingsSyncing: false,
@@ -1159,6 +1176,7 @@ export class PierStore {
 		this.set({
 			pairingRequests: [],
 			pairing: undefined,
+			peerPairings: {},
 			auth: undefined,
 			settingsSyncing: false,
 		});
@@ -1190,6 +1208,7 @@ export class PierStore {
 			this.authSeq++;
 			this.set({ auth: undefined });
 		}
+		this.dropPeerPairing(node);
 		if (this.state.nodes[node]) this.patchNode(node, { connection: "none" });
 	}
 
@@ -1320,6 +1339,9 @@ export class PierStore {
 					if (node === this.state.settingsNode) void this.loadProviders(node);
 				}
 				wasOpen = true;
+			} else {
+				// That computer withdraws the code (and stops asking here) once this connection is gone.
+				this.dropPeerPairing(node);
 			}
 		});
 		client.onEvent((frame) => {
@@ -1398,35 +1420,53 @@ export class PierStore {
 		this.onNodeEvent(LOCAL_NODE, frame);
 		if (event.type === "remote.changed") {
 			const remote = event.status as RemoteAccessStatus;
-			this.set(remote.pairingActive ? { remote } : { remote, pairing: undefined });
+			// The code on screen is gone, or another window or a paired computer replaced it (1.84).
+			const replaced =
+				remote.pairingExpiresAt !== undefined &&
+				this.state.pairing !== undefined &&
+				remote.pairingExpiresAt !== this.state.pairing.expiresAt;
+			this.set(remote.pairingActive && !replaced ? { remote } : { remote, pairing: undefined });
 		} else if (event.type === "device.changed") {
 			this.scheduleRefresh(DEVICES_KEY);
 		} else if (event.type === "peer.changed") {
 			this.scheduleRefresh(PEERS_KEY);
-		} else if (event.type === "pairing.request") {
-			const request = event.request as PairingRequest;
-			this.set((s) => ({
-				pairingRequests: [...s.pairingRequests.filter((r) => r.id !== request.id), request],
-				pairing: undefined,
-			}));
-		} else if (event.type === "pairing.resolved") {
-			const requestId = String(event.requestId);
-			const known = this.state.pairingRequests.find((r) => r.id === requestId);
-			this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => r.id !== requestId) }));
-			const resolution = event.resolution as PairingResolution;
-			if (known) {
-				this.toast(
-					resolution === "accepted" ? "info" : "warning",
-					`${known.device.name}：${PAIRING_RESULT_TEXT[resolution] ?? resolution}`,
-				);
-			}
 		}
+	}
+
+	/**
+	 * A device presented a pairing code: this computer's (`LOCAL_NODE`), or one this computer
+	 * generated on a paired computer (1.84).
+	 */
+	private onPairingRequest(node: string, request: PairingRequest): void {
+		this.set((s) => ({
+			pairingRequests: [
+				...s.pairingRequests.filter((r) => !(r.node === node && r.id === request.id)),
+				{ ...request, node },
+			],
+			...(node === LOCAL_NODE ? { pairing: undefined } : {}),
+		}));
+		// The code is used up.
+		if (node !== LOCAL_NODE) this.clearPeerPairing(node);
+	}
+
+	private onPairingResolved(node: string, requestId: string, resolution: PairingResolution): void {
+		const known = this.state.pairingRequests.find((r) => r.node === node && r.id === requestId);
+		this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => !(r.node === node && r.id === requestId)) }));
+		if (!known) return;
+		const where = node === LOCAL_NODE ? "" : `${this.nodeName(node)} · `;
+		this.toast(
+			resolution === "accepted" ? "info" : "warning",
+			`${where}${known.device.name}：${PAIRING_RESULT_TEXT[resolution] ?? resolution}`,
+		);
 	}
 
 	/** Events of any computer's host that concern its workspaces and sessions. */
 	private onNodeEvent(node: string, frame: EventFrame): void {
 		const event = frame.event;
-		if (event.type === "workspace.changed") this.scheduleRefresh(`#workspaces:${node}`);
+		if (event.type === "pairing.request") this.onPairingRequest(node, event.request as PairingRequest);
+		else if (event.type === "pairing.resolved") {
+			this.onPairingResolved(node, String(event.requestId), event.resolution as PairingResolution);
+		} else if (event.type === "workspace.changed") this.scheduleRefresh(`#workspaces:${node}`);
 		else if (event.type === "task.changed") this.scheduleRefresh(`#tasks:${node}`);
 		else if (event.type === "session.listChanged") this.scheduleRefresh(String(event.workspaceId));
 		else if (event.type === "session.activity") {
@@ -1471,6 +1511,12 @@ export class PierStore {
 		} else if (event.type === "runtime.changed") {
 			// New-chat pickers may target a different computer than the settings page.
 			this.set((s) => ({ agentConfigVersion: s.agentConfigVersion + 1 }));
+			if (event.runtime === "pi") {
+				// pi loaded after the host started listening (1.83), failed to, or was installed: the
+				// host's pi version changed, and its sessions now list (a slow load may have timed out).
+				void this.refreshHostInfo(node);
+				this.scheduleRefresh(`#workspaces:${node}`);
+			}
 		} else if (!managed) {
 			return;
 		} else if (event.type === "extension.changed") {
@@ -1485,6 +1531,18 @@ export class PierStore {
 		} else if (event.type === "extension.progress") {
 			const { type: _type, ...progress } = event as unknown as ExtensionProgressState & { type: string };
 			this.set({ extensionProgress: progress });
+		}
+	}
+
+	/** Read a computer's `host.info` again (its pi version changes while it runs). */
+	private async refreshHostInfo(node: string): Promise<void> {
+		const client = this.openClient(node);
+		if (!client) return;
+		try {
+			const info = await client.request("host.info");
+			if (this.clients.get(node) === client) this.patchNode(node, { hostInfo: info });
+		} catch {
+			// The next connection's `host.hello` brings it.
 		}
 	}
 
@@ -1594,11 +1652,22 @@ export class PierStore {
 	async remoteOverview(node: string) {
 		const client = this.openClient(node);
 		if (!client) throw new Error(`${this.nodeName(node)} 未连接`);
+		const seq = this.peerPairingSeq.get(node);
 		const [remote, { devices }, { peers }] = await Promise.all([
 			client.request("remote.status"),
 			client.request("device.list"),
 			client.request("peer.list"),
 		]);
+		// The code generated from here expired, was used up, or was replaced there (1.84).
+		const shown = this.state.peerPairings[node];
+		if (
+			shown &&
+			!this.peerPairingStarts.has(node) &&
+			this.peerPairingSeq.get(node) === seq &&
+			(!remote.pairingActive || (remote.pairingExpiresAt !== undefined && remote.pairingExpiresAt !== shown.expiresAt))
+		) {
+			this.clearPeerPairing(node);
+		}
 		return { remote, devices, peers };
 	}
 
@@ -1658,10 +1727,65 @@ export class PierStore {
 		await this.callLocal("取消配对", (c) => c.request("pairing.cancel"));
 	}
 
-	async respondPairing(requestId: string, accept: boolean): Promise<void> {
-		this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => r.id !== requestId) }));
-		const result = await this.callLocal("回复配对请求", (c) => c.request("pairing.respond", { requestId, accept }));
-		if (result && !result.accepted) this.toast("warning", "配对请求已失效（设备已断开或超时）");
+	async respondPairing(requestId: string, accept: boolean, node: string = LOCAL_NODE): Promise<void> {
+		this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => !(r.node === node && r.id === requestId)) }));
+		const result =
+			node === LOCAL_NODE
+				? await this.callLocal("回复配对请求", (c) => c.request("pairing.respond", { requestId, accept }))
+				: await this.callWith(this.openClient(node), "回复配对请求", (c) =>
+						c.request("pairing.respond", { requestId, accept }),
+					);
+		if (result && !result.accepted) this.toast("warning", "配对请求已失效（设备已断开、超时或已在那台电脑上处理）");
+	}
+
+	/**
+	 * Generate a pairing code on a paired computer (1.84): that computer asks this window to
+	 * confirm the device presenting it, and withdraws it when this connection closes.
+	 */
+	async startPeerPairing(node: string): Promise<void> {
+		const client = this.openClient(node);
+		const start = {};
+		this.peerPairingStarts.set(node, start);
+		const pairing = await this.callWith(client, `在 ${this.nodeName(node)} 上生成配对码`, (c) =>
+			c.request("pairing.start"),
+		);
+		// A newer request, a cancel or a disconnect supersedes this answer.
+		if (this.peerPairingStarts.get(node) !== start) return;
+		this.peerPairingStarts.delete(node);
+		if (!pairing || this.openClient(node) !== client) return;
+		this.bumpPeerPairing(node);
+		this.set((s) => ({ peerPairings: { ...s.peerPairings, [node]: pairing } }));
+	}
+
+	async cancelPeerPairing(node: string): Promise<void> {
+		this.peerPairingStarts.delete(node);
+		this.clearPeerPairing(node);
+		const client = this.openClient(node);
+		if (client) await this.callWith(client, "取消配对", (c) => c.request("pairing.cancel"));
+	}
+
+	private bumpPeerPairing(node: string): void {
+		this.peerPairingSeq.set(node, (this.peerPairingSeq.get(node) ?? 0) + 1);
+	}
+
+	/** Stop showing the pairing code generated on a paired computer. */
+	private clearPeerPairing(node: string): void {
+		this.bumpPeerPairing(node);
+		if (!this.state.peerPairings[node]) return;
+		this.set((s) => {
+			const { [node]: _gone, ...peerPairings } = s.peerPairings;
+			return { peerPairings };
+		});
+	}
+
+	/** The connection to a paired computer closed: its code and pending questions are gone there. */
+	private dropPeerPairing(node: string): void {
+		if (node === LOCAL_NODE) return;
+		this.peerPairingStarts.delete(node);
+		this.clearPeerPairing(node);
+		if (this.state.pairingRequests.some((r) => r.node === node)) {
+			this.set((s) => ({ pairingRequests: s.pairingRequests.filter((r) => r.node !== node) }));
+		}
 	}
 
 	async revokeDevice(deviceId: string): Promise<void> {
@@ -3084,14 +3208,14 @@ export class PierStore {
 		return this.canManage(this.state.node);
 	}
 
-	/** Subdirectories of a directory on a computer (its home directory by default). */
+	/** A page of the directory picker on the selected computer. */
 	async listDirectories(
-		path?: string,
+		target?: DirectoryTarget,
 		node = this.state.directoryPicker?.node ?? LOCAL_NODE,
-	): Promise<HostDirectoryListing> {
+	): Promise<DirectoryPage> {
 		const client = this.clients.get(node);
 		if (!client) throw new Error("尚未连接到 Pier Host");
-		return client.request("host.listDirectories", path ? { path } : {});
+		return readDirectoryPage(client, target);
 	}
 
 	/**
@@ -3153,31 +3277,7 @@ export class PierStore {
 	}
 
 	setNewChatWorkspace(workspaceId: string): void {
-		if (this.state.newChat && !this.state.newChat.handoff) this.set({ newChat: { workspaceId } });
-	}
-
-	/**
-	 * Open the "continue with another agent" screen for `session` (`session.handoff`, 1.81): the
-	 * new-chat screen in the session's workspace, where the agent, the model and the first message
-	 * are picked. Sending creates the session.
-	 */
-	startHandoff(session: SessionSummary): void {
-		const title = sessionTitle(session, { full: true });
-		const handoff: HandoffSource = { sessionId: session.id, runtime: session.runtime ?? "pi", title };
-		if (this.state.newChat?.handoff?.sessionId !== session.id) {
-			this.drafts.set(HANDOFF_DRAFT, { text: HANDOFF_PROMPT, images: [] });
-		}
-		this.set({ newChat: { workspaceId: session.workspaceId, handoff }, selectedSessionId: undefined });
-	}
-
-	/** Leave the "continue with another agent" screen for the session it was opened from. */
-	cancelHandoff(): void {
-		const handoff = this.state.newChat?.handoff;
-		if (!handoff) return;
-		this.drafts.delete(HANDOFF_DRAFT);
-		const source = this.findSession(handoff.sessionId);
-		if (source) this.selectSession(source);
-		else this.startNewChat(this.state.newChat?.workspaceId);
+		if (this.state.newChat) this.set({ newChat: { workspaceId } });
 	}
 
 	/** Remember model, thinking level and Codex speed for new chats on the computer of `workspaceId`. */
@@ -3241,19 +3341,9 @@ export class PierStore {
 		const runtime = this.newChatRuntime(workspaceId);
 		const choice = this.state.newChatModel[this.nodeOf(workspaceId)];
 		const speed = runtime === "codex" ? choice?.speed : undefined;
-		const handoff = this.state.newChat?.handoff;
-		const draftKey = handoff ? HANDOFF_DRAFT : NEW_CHAT_DRAFT;
-		const result = handoff
-			? await this.callWith(client, "交给其他 Agent", (c) =>
-					c.request("session.handoff", {
-						workspaceId,
-						sessionId: handoff.sessionId,
-						...(runtime !== "pi" ? { runtime } : {}),
-					}),
-				)
-			: await this.callWith(client, "新建会话", (c) =>
-					c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
-				);
+		const result = await this.callWith(client, "新建会话", (c) =>
+			c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
+		);
 		if (!result) return false;
 		const session = result.session;
 		if (client && choice && (choice.model || choice.thinkingLevel || speed !== undefined)) {
@@ -3270,14 +3360,14 @@ export class PierStore {
 			// The session exists either way; open it but keep the draft unsent so nothing runs
 			// with settings the user did not pick.
 			if (!applied) {
-				this.drafts.delete(draftKey);
+				this.drafts.delete(NEW_CHAT_DRAFT);
 				this.saveDraft(session.id, draft);
 				this.upsertSession(session);
 				this.selectSession(session);
 				return true;
 			}
 		}
-		this.drafts.delete(draftKey);
+		this.drafts.delete(NEW_CHAT_DRAFT);
 		this.saveDraft(session.id, draft);
 		this.autoSend.add(session.id);
 		this.upsertSession(session);
@@ -3288,6 +3378,79 @@ export class PierStore {
 	/** Whether the session's draft should be sent right away (asked once, by its composer). */
 	takeAutoSend(sessionId: string): boolean {
 		return this.autoSend.delete(sessionId);
+	}
+
+	// ---- switching agents (1.81) -------------------------------------------------------
+
+	/** Open the agent menu of the session's composer (the session menu, the error banner, `/handoff`). */
+	openAgentMenu(sessionId: string): void {
+		this.set({ agentMenu: sessionId });
+	}
+
+	/** Whether the session's composer should open its agent menu now (asked once, by that composer). */
+	takeAgentMenu(sessionId: string): boolean {
+		if (this.state.agentMenu !== sessionId) return false;
+		this.set({ agentMenu: undefined });
+		return true;
+	}
+
+	/**
+	 * Let `runtime` take over the conversation of `session`, keeping `draft` for the first message.
+	 * A conversation goes to a new session of that agent with a record of it (`session.handoff`);
+	 * the original stays as it is. A session with nothing in it yet is replaced instead: by a new
+	 * one of that agent, by its handoff source when switching back to the source's agent, or by
+	 * another handoff of the same source. Resolves to whether the switch happened.
+	 */
+	async switchAgent(session: SessionSummary, runtime: AgentRuntimeId, draft: Draft): Promise<boolean> {
+		const workspaceId = session.workspaceId;
+		const chat = this.chats.get(session.id)?.chat;
+		const empty = !!chat?.loaded && !chat.messages.some((m) => m.role === "user" || m.role === "assistant");
+		const pending = empty
+			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
+			: undefined;
+		const typed =
+			!!draft.images.length || !!draft.contexts?.length || (!!draft.text.trim() && draft.text !== HANDOFF_PROMPT);
+		const result = await this.callWith(this.clientFor(workspaceId), "切换 Agent", async (c) => {
+			if (pending?.sessionId && pending.runtime === runtime) {
+				return { ...(await c.request("session.open", { workspaceId, sessionId: pending.sessionId })), back: true };
+			}
+			const target = runtime !== "pi" ? { runtime } : {};
+			if (empty && !pending) return { ...(await c.request("session.create", { workspaceId, ...target })), back: false };
+			const sessionId = pending?.sessionId || session.id;
+			return { ...(await c.request("session.handoff", { workspaceId, sessionId, ...target })), back: false };
+		});
+		if (!result) return false;
+		const next = result.session;
+		const handoff = !result.back && !(empty && !pending);
+		this.drafts.delete(session.id);
+		if (typed) this.saveDraft(next.id, draft);
+		else if (handoff) this.saveDraft(next.id, { text: HANDOFF_PROMPT, images: [] });
+		this.upsertSession(next);
+		this.selectSession(next);
+		// The session that was replaced had nothing in it.
+		if (empty) void this.discardEmptySession(session);
+		else void this.refreshSessions(workspaceId);
+		return true;
+	}
+
+	/** Delete a session without messages that another one replaced, quietly. */
+	private async discardEmptySession(session: SessionSummary): Promise<void> {
+		const client = this.clientFor(session.workspaceId);
+		try {
+			await client?.request("session.delete", { workspaceId: session.workspaceId, sessionId: session.id });
+		} catch {
+			// It stays in the list; the user can delete it.
+		}
+		this.dropChat(session.id, false);
+		this.drafts.delete(session.id);
+		this.autoSend.delete(session.id);
+		this.set((s) => ({
+			sessions: {
+				...s.sessions,
+				[session.workspaceId]: (s.sessions[session.workspaceId] ?? []).filter((x) => x.id !== session.id),
+			},
+		}));
+		await this.refreshSessions(session.workspaceId);
 	}
 
 	// ---- sessions ----------------------------------------------------------------------

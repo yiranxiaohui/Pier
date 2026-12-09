@@ -106,6 +106,23 @@ function Banners({ chat }: { chat: ChatState }) {
 						接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话「{pendingHandoff.title || "未命名会话"}
 						」：发送的第一条消息会带上它的交接记录。
 					</span>
+					{session && pendingHandoff.sessionId ? (
+						<div className="banner-actions">
+							<button
+								type="button"
+								title="不切换了：回到原会话，删除这个还没有内容的会话"
+								onClick={() =>
+									void store.switchAgent(
+										store.findSession(session.id) ?? session,
+										pendingHandoff.runtime,
+										store.draft(session.id),
+									)
+								}
+							>
+								返回原会话
+							</button>
+						</div>
+					) : null}
 				</div>
 			) : null}
 			{chat.retry ? (
@@ -129,7 +146,7 @@ function Banners({ chat }: { chat: ChatState }) {
 							<button
 								type="button"
 								title="把这个会话的记录交给另一个 Agent，在新会话中继续"
-								onClick={() => store.startHandoff(store.findSession(session.id) ?? session)}
+								onClick={() => store.openAgentMenu(session.id)}
 							>
 								用其他 Agent 继续
 							</button>

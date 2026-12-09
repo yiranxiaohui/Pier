@@ -1,11 +1,35 @@
+import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { type HostDirectoryEntry, type HostDirectoryListing, PierProtocolError } from "@pier/protocol";
 
 /** Most subdirectories returned for one directory; the rest are dropped and `truncated` is set. */
 export const MAX_HOST_DIRECTORY_ENTRIES = 2000;
+
+/** Read the assigned drive letters without opening removable media or contacting network shares. */
+export async function listHostDrives(): Promise<{ drives: string[] }> {
+	if (process.platform !== "win32") return { drives: [] };
+	const powershell = join(
+		process.env.SystemRoot ?? "C:\\Windows",
+		"System32",
+		"WindowsPowerShell",
+		"v1.0",
+		"powershell.exe",
+	);
+	const { stdout } = await promisify(execFile)(
+		powershell,
+		["-NoProfile", "-NonInteractive", "-Command", "[System.IO.Directory]::GetLogicalDrives()"],
+		{ timeout: 5000, windowsHide: true },
+	);
+	const drives = stdout
+		.toUpperCase()
+		.split(/\s+/)
+		.filter((path) => /^[A-Z]:\\$/.test(path));
+	return { drives: drives.sort() };
+}
 
 function compareNames(a: HostDirectoryEntry, b: HostDirectoryEntry): number {
 	const byName = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
