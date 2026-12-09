@@ -11,6 +11,13 @@
  * nonce order, holding back frames that arrive early. A sealed `fin` control frame on the
  * old path tells the other side that nothing more will be sent there, so it can close it.
  *
+ * A missing frame is not lost while a path that can still bring it is open: every path is
+ * ordered, so a path can bring it only while everything it carried so far had a lower nonce.
+ * A large frame sent just before the move can take long on a slow relay while the new path
+ * already delivers later frames; the receiver waits for it (up to
+ * {@link SecureSessionOptions.stallTimeoutMs}). Once no open path can bring it, for example
+ * after the old path closed (see {@link SecureSession.pathClosed}), it is lost.
+ *
  * Control frames travel inside the encryption, as plaintext that starts with
  * {@link CONTROL_PREFIX} (Pier protocol frames are JSON objects, which never do). They are
  * only sent to a side that announced the `ctl` capability in the handshake.
@@ -65,18 +72,34 @@ export interface SecureSessionHandlers {
 export interface SecureSessionOptions {
 	/** Frames held back while waiting for an earlier nonce (default 4096). */
 	maxPending?: number;
-	/** How long a missing frame may be waited for (default 15 s). */
+	/** How long a missing frame may be waited for once no open path can still bring it (default 15 s). */
 	gapTimeoutMs?: number;
+	/**
+	 * How long a missing frame may be waited for while a path that can still bring it is open
+	 * (default 2 minutes), restarted whenever frames are delivered. Dead paths close long
+	 * before that (keepalive pings); this only bounds a path that stays open but stalls.
+	 */
+	stallTimeoutMs?: number;
 	/** Decompresses frames the other side compressed, and compresses outgoing ones when `compressOutgoing`. */
 	compression?: FrameCompression;
 	/** The other side announced {@link CAP_DEFLATE}: compress large outgoing frames. */
 	compressOutgoing?: boolean;
 }
 
+const DEFAULT_GAP_TIMEOUT_MS = 15_000;
+const DEFAULT_STALL_TIMEOUT_MS = 120_000;
+
 export class SecureSession {
 	private active: SessionPath;
+	/** The path the session started on; frames received without a path came on it. */
+	private readonly initial: SessionPath;
 	private readonly pending = new Map<number, { frame: ChannelFrame & { t: "enc" }; path: SessionPath | undefined }>();
+	/** Open paths the other side sends on, with the highest nonce received on each (-1: none yet). */
+	private readonly lastNonce = new Map<SessionPath, number>();
+	private readonly closedPaths = new WeakSet<SessionPath>();
 	private gapTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Whether the running gap timer waits for an open path that can still bring the missing frame. */
+	private gapTimerWaitsForPath = false;
 	private failed = false;
 
 	constructor(
@@ -86,6 +109,8 @@ export class SecureSession {
 		private readonly options: SecureSessionOptions = {},
 	) {
 		this.active = path;
+		this.initial = path;
+		this.lastNonce.set(path, -1);
 	}
 
 	/** The path frames are sent on. */
@@ -145,7 +170,10 @@ export class SecureSession {
 		return old;
 	}
 
-	/** Feed a raw frame that arrived on `path`. Delivers it (and any held-back frames) in nonce order. */
+	/**
+	 * Feed a raw frame that arrived on `path` (default: the path the session started on).
+	 * Delivers it (and any held-back frames) in nonce order.
+	 */
 	receive(raw: string, path?: SessionPath): void {
 		if (this.failed) return;
 		const frame = parseChannelFrame(raw);
@@ -162,9 +190,11 @@ export class SecureSession {
 			this.fail(new ChannelError("BAD_HANDSHAKE", problem));
 			return;
 		}
+		const via = path ?? this.initial;
+		if (!this.closedPaths.has(via)) this.lastNonce.set(via, Math.max(this.lastNonce.get(via) ?? -1, frame.n));
 		if (frame.n > this.transport.receiveNonce) {
 			this.pending.set(frame.n, { frame, path });
-			this.armGapTimer();
+			this.watchGap(false);
 			return;
 		}
 		this.deliver(frame, path);
@@ -175,12 +205,19 @@ export class SecureSession {
 			this.pending.delete(next.frame.n);
 			this.deliver(next.frame, next.path);
 		}
-		if (!this.pending.size && this.gapTimer) {
-			clearTimeout(this.gapTimer);
-			this.gapTimer = undefined;
-		} else if (this.pending.size) {
-			this.armGapTimer(true);
-		}
+		if (this.failed) return;
+		this.watchGap(true);
+	}
+
+	/**
+	 * A path the other side sent on closed (not the one this side sends on; that ends the
+	 * connection). Frames still missing can no longer arrive on it.
+	 */
+	pathClosed(path: SessionPath): void {
+		if (this.failed) return;
+		this.closedPaths.add(path);
+		this.lastNonce.delete(path);
+		this.watchGap(false);
 	}
 
 	/** Why a frame with nonce `n` cannot be accepted (or held back), if it cannot. */
@@ -193,13 +230,44 @@ export class SecureSession {
 		return undefined;
 	}
 
-	private armGapTimer(restart = false): void {
-		if (this.gapTimer && !restart) return;
-		if (this.gapTimer) clearTimeout(this.gapTimer);
-		this.gapTimer = setTimeout(() => {
+	/** Whether an open path can still bring the next frame: it carried only lower nonces so far. */
+	private missingCanArrive(): boolean {
+		const expected = this.transport.receiveNonce;
+		for (const last of this.lastNonce.values()) if (last < expected) return true;
+		return false;
+	}
+
+	/**
+	 * Time the wait for a missing frame: long while an open path can still bring it, short once
+	 * none can. `progress` (frames were delivered) restarts the wait.
+	 */
+	private watchGap(progress: boolean): void {
+		if (!this.pending.size) {
+			if (this.gapTimer) clearTimeout(this.gapTimer);
 			this.gapTimer = undefined;
-			if (this.pending.size) this.fail(new ChannelError("BAD_HANDSHAKE", "A frame was lost while switching paths"));
-		}, this.options.gapTimeoutMs ?? 15_000);
+			return;
+		}
+		const waitsForPath = this.missingCanArrive();
+		if (this.gapTimer && !progress && waitsForPath === this.gapTimerWaitsForPath) return;
+		if (this.gapTimer) clearTimeout(this.gapTimer);
+		this.gapTimerWaitsForPath = waitsForPath;
+		this.gapTimer = setTimeout(
+			() => {
+				this.gapTimer = undefined;
+				if (!this.pending.size) return;
+				this.fail(
+					new ChannelError(
+						"BAD_HANDSHAKE",
+						waitsForPath
+							? "A frame sent before switching paths did not arrive in time"
+							: "A frame was lost while switching paths",
+					),
+				);
+			},
+			waitsForPath
+				? (this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS)
+				: (this.options.gapTimeoutMs ?? DEFAULT_GAP_TIMEOUT_MS),
+		);
 		(this.gapTimer as { unref?: () => void }).unref?.();
 	}
 
@@ -250,5 +318,6 @@ export class SecureSession {
 		if (this.gapTimer) clearTimeout(this.gapTimer);
 		this.gapTimer = undefined;
 		this.pending.clear();
+		this.lastNonce.clear();
 	}
 }

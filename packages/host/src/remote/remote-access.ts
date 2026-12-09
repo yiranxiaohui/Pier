@@ -917,7 +917,9 @@ export class RemoteAccess {
 	private pathGone(live: LiveSession, path: SessionPath): void {
 		live.paths.delete(path);
 		if (live.session.path !== path) {
-			// The relay socket after moving to p2p, or a data channel that never took over.
+			// The relay socket after moving to p2p, or a data channel that never took over: frames
+			// still crossing it are lost now.
+			live.session.pathClosed(path);
 			if (live.p2p?.path === path) live.closeP2P();
 			return;
 		}

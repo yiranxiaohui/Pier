@@ -182,6 +182,88 @@ describe("secure session", () => {
 		hostSession.receive(frame);
 		expect(failures.map((f) => f.message)).toEqual(["Replayed frame"]);
 	});
+
+	/** The device moved to `p2p` right after a frame that is still crossing the slow old path. */
+	function slowOldPath(hostOptions: SecureSessionOptions = {}) {
+		const s = sessions({}, hostOptions);
+		const p2p = recordingPath();
+		s.deviceSession.send("snapshot");
+		s.deviceSession.switchPath(p2p);
+		s.deviceSession.send("after");
+		// The new path is fast: its frame arrives first. The old path is the socket the host
+		// session started on (`hostPath`); it still carries the snapshot and the `fin`.
+		for (const frame of p2p.frames) s.hostSession.receive(frame, p2p);
+		return { ...s, oldFrames: s.devicePath.frames };
+	}
+
+	it("waits for a frame still crossing the old path while that path is open", () => {
+		vi.useFakeTimers();
+		try {
+			const { hostSession, hostPath, oldFrames, got, failures } = slowOldPath();
+			// Far beyond the gap timeout (50 ms here): a slow relay, not a lost frame.
+			vi.advanceTimersByTime(60_000);
+			expect(failures).toEqual([]);
+			expect(got.host).toEqual([]);
+			for (const frame of oldFrames) hostSession.receive(frame, hostPath);
+			expect(got.host).toEqual(["snapshot", "after"]);
+			expect(got.hostControl).toEqual([{ c: "fin" }]);
+			vi.advanceTimersByTime(200_000);
+			expect(failures).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("fails once the old path closed before its frames arrived", () => {
+		vi.useFakeTimers();
+		try {
+			const { hostSession, hostPath, failures } = slowOldPath();
+			vi.advanceTimersByTime(1000);
+			expect(failures).toEqual([]);
+			hostSession.pathClosed(hostPath);
+			vi.advanceTimersByTime(49);
+			expect(failures).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(failures.map((f) => f.message)).toEqual(["A frame was lost while switching paths"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not wait for a path that already carried later frames", () => {
+		vi.useFakeTimers();
+		try {
+			const { deviceSession, hostSession, devicePath, hostPath, failures } = sessions();
+			deviceSession.send("1");
+			deviceSession.send("2");
+			const p2p = recordingPath();
+			deviceSession.switchPath(p2p);
+			deviceSession.send("3");
+			// The old path skipped frame 1: an ordered path cannot bring it any more.
+			for (const frame of devicePath.frames.slice(1)) hostSession.receive(frame, hostPath);
+			for (const frame of p2p.frames) hostSession.receive(frame, p2p);
+			vi.advanceTimersByTime(50);
+			expect(failures.map((f) => f.message)).toEqual(["A frame was lost while switching paths"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("gives up on an open path that stalls for too long", () => {
+		vi.useFakeTimers();
+		try {
+			const { hostSession, hostPath, oldFrames, got, failures } = slowOldPath({ stallTimeoutMs: 1000 });
+			vi.advanceTimersByTime(999);
+			expect(failures).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(failures.map((f) => f.message)).toEqual(["A frame sent before switching paths did not arrive in time"]);
+			// Nothing is delivered after the channel failed.
+			for (const frame of oldFrames) hostSession.receive(frame, hostPath);
+			expect(got.host).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("compressed frames", () => {

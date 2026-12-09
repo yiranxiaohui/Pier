@@ -410,7 +410,9 @@ export class SecureWebSocket implements WebSocketLike {
 						{
 							message: (text) => this.onmessage?.({ data: text }),
 							control: (message, from) => this.onControl(message, from),
-							fail: () => this.close(CLOSE_CODES.handshakeFailed, "Invalid encrypted frame"),
+							// Keep the reason: "invalid frame" alone does not tell a lost frame from tampering.
+							fail: (error) =>
+								this.close(CLOSE_CODES.handshakeFailed, `Secure channel: ${error.message}`.slice(0, 100)),
 						},
 						compression ? { compression, compressOutgoing: this.hostHello.caps?.includes(CAP_DEFLATE) === true } : {},
 					);
@@ -469,7 +471,10 @@ export class SecureWebSocket implements WebSocketLike {
 			for (const close of this.paths.values()) close();
 			this.paths.clear();
 			this.finish(code, reason);
+			return;
 		}
+		// The relay after moving to p2p: frames still crossing it are lost now.
+		this.session?.pathClosed(path);
 	}
 
 	private onControl(message: ControlMessage, from: SessionPath | undefined): void {
