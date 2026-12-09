@@ -43,6 +43,11 @@ export interface PierClientOptions {
 	client: ClientInfo;
 	/** Ask the host to merge streaming deltas within this window (useful on mobile). */
 	coalesceMs?: number;
+	/**
+	 * Take larger transcript images as references (`ImageRef`, protocol 1.85), fetched with
+	 * `session.image` when shown, instead of inline in every snapshot and event.
+	 */
+	imageRefs?: boolean;
 	createWebSocket?: WebSocketFactory;
 	requestTimeoutMs?: number;
 	reconnect?: ReconnectOptions;
@@ -89,6 +94,7 @@ interface SubscriptionState {
 	epoch?: string;
 	/** The transcript prefix the subscriber already has, asked on every (re)subscribe. */
 	known?: () => KnownMessages | undefined;
+	tail?: number;
 	handlers: Set<SessionEventHandler>;
 }
 
@@ -109,6 +115,11 @@ export interface SubscribeOptions {
 	 * host's transcript starts with it, the snapshot leaves it out (`messagesFrom`).
 	 */
 	known?: () => KnownMessages | undefined;
+	/**
+	 * Recent messages a snapshot needs at least (1.85): the host leaves out the ones before
+	 * (`omittedMessages`), which `session.messages` reads. Older hosts send everything.
+	 */
+	tail?: number;
 }
 
 export interface Subscription {
@@ -258,6 +269,7 @@ export class PierClient {
 						client: this.options.client,
 						...(this.options.token ? { token: this.options.token } : {}),
 						...(this.options.coalesceMs ? { coalesceMs: this.options.coalesceMs } : {}),
+						...(this.options.imageRefs ? { imageRefs: true } : {}),
 					},
 					this.options.requestTimeoutMs ?? 30_000,
 				)
@@ -501,6 +513,7 @@ export class PierClient {
 				handlers: new Set(),
 				...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
 				...(options.known ? { known: options.known } : {}),
+				...(options.tail ? { tail: options.tail } : {}),
 			};
 			this.subscriptions.set(sessionId, sub);
 		}
@@ -548,6 +561,7 @@ export class PierClient {
 			...(sub.workspaceId && this.subscribeOpensSessions ? { workspaceId: sub.workspaceId } : {}),
 			...(sub.epoch !== undefined ? { sinceSeq: sub.lastSeq, epoch: sub.epoch } : {}),
 			...(known ? { known } : {}),
+			...(sub.tail ? { tail: sub.tail } : {}),
 		};
 		const result = await this.request("session.subscribe", params);
 		if (result.mode === "replay") sub.epoch = result.epoch;

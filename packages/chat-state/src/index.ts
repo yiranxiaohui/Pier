@@ -13,6 +13,7 @@ export * from "./attachments.ts";
 export * from "./browser-audio.ts";
 export * from "./controller.ts";
 export * from "./file-refs.ts";
+export * from "./images.ts";
 export * from "./messages.ts";
 export * from "./pcm-audio.ts";
 export * from "./reducer.ts";

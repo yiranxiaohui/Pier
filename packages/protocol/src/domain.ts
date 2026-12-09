@@ -21,6 +21,55 @@ export const ImageInputSchema = z.object({
 });
 export type ImageInput = z.infer<typeof ImageInputSchema>;
 
+/**
+ * An image in a transcript message sent as a reference (1.85, `host.hello` with `imageRefs`):
+ * `data` is empty and `session.image` with `ref` returns it. Smaller images stay inline.
+ */
+export interface ImageRef {
+	type: "image";
+	mimeType: string;
+	data: "";
+	/** Identifies the image within its session; the same image has the same ref. */
+	ref: string;
+	/** Size of the image file in bytes. */
+	size: number;
+	/** Dimensions in pixels, when the host could read them from the file. */
+	width?: number;
+	height?: number;
+}
+
+/** `session.image` (1.85): the data of an image a message carries as an {@link ImageRef}. */
+export interface SessionImage {
+	mimeType: string;
+	/** Base64 data without the `data:` prefix. */
+	data: string;
+}
+
+/**
+ * Token usage of a stretch of transcript (1.85), so clients that hold only the end of it still
+ * show the whole session's: see `transcriptUsage` for how it is summed up.
+ */
+export interface TranscriptUsage {
+	/** Prompt tokens, including cache reads and writes. */
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+	/** Tokens in the context after the last reply with usage since the latest compaction; 0 when none. */
+	lastContext: number;
+	/** When the latest compaction in it ran (ms timestamp), if one did. */
+	compactedAt?: number;
+}
+
+/** `session.messages` (1.85): messages `start` up to the requested `before` of the transcript. */
+export interface TranscriptPage {
+	messages: unknown[];
+	start: number;
+	/** Usage of the messages before `start`; absent when `start` is 0. */
+	omittedUsage?: TranscriptUsage;
+}
+
 export interface WorkspaceInfo {
 	id: string;
 	name: string;
@@ -749,6 +798,14 @@ export interface SessionSnapshot {
 	 * of the transcript instead of at 0.
 	 */
 	messagesFrom?: number;
+	/**
+	 * Set when the subscriber asked for a `tail` and the transcript is longer (1.85): the first
+	 * `omittedMessages` messages are left out (the client does not have them either), so
+	 * `messages` starts at this index. `session.messages` reads them.
+	 */
+	omittedMessages?: number;
+	/** Usage of the omitted messages (1.85), set with `omittedMessages`. */
+	omittedUsage?: TranscriptUsage;
 	/** Partial assistant message currently being streamed, if any. */
 	streamingMessage?: unknown;
 	pendingToolCalls: string[];

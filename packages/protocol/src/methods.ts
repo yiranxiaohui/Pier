@@ -80,6 +80,7 @@ import {
 	type SessionCleanupResult,
 	type SessionCommandInfo,
 	type SessionContextInfo,
+	type SessionImage,
 	type SessionProgressState,
 	type SessionSnapshot,
 	type SessionSummary,
@@ -88,6 +89,7 @@ import {
 	type TerminalInfo,
 	type ThinkingLevel,
 	ThinkingLevelSchema,
+	type TranscriptPage,
 	UiResponseSchema,
 	type WorkspaceFileBytes,
 	type WorkspaceFileContent,
@@ -126,6 +128,8 @@ const GitBranchName = z
 /** Agent runtime id (1.22), e.g. `pi`, `claude-code`, `codex`. */
 const RuntimeId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const SessionRef = { sessionId: Id };
+/** Recent transcript messages a snapshot needs at least (1.85). */
+const TranscriptTail = z.number().int().positive().max(10_000);
 const Text = z.string().max(1_000_000);
 const Images = z.array(ImageInputSchema).max(16).optional();
 /** Key path into a settings object; prototype keys are rejected. */
@@ -242,6 +246,11 @@ export const MethodParamsSchemas = {
 		token: z.string().max(512).optional(),
 		/** Merge streaming text deltas that arrive within this window (ms). 0 disables merging. */
 		coalesceMs: z.number().int().min(0).max(1000).optional(),
+		/**
+		 * Send larger images in transcript messages as references (1.85): `data` empty, `ref` set
+		 * (`ImageRef`), fetched with `session.image` when shown. Older hosts ignore it.
+		 */
+		imageRefs: z.boolean().optional(),
 	}),
 	"host.info": z.object({}).optional(),
 	/** Bounded, sanitized diagnostic output of this Host process (1.55). */
@@ -637,9 +646,30 @@ export const MethodParamsSchemas = {
 		 * carries only the messages after it (`messagesFrom`).
 		 */
 		known: z.object({ count: z.number().int().positive(), fingerprint: z.string().min(1).max(64) }).optional(),
+		/**
+		 * Recent messages a snapshot needs at least (1.85): a longer transcript leaves out the
+		 * messages before them (`omittedMessages`), which `session.messages` reads. Older hosts
+		 * ignore it and send the whole transcript.
+		 */
+		tail: TranscriptTail.optional(),
 	}),
 	"session.unsubscribe": z.object(SessionRef),
-	"session.snapshot": z.object(SessionRef),
+	/** `tail` as in `session.subscribe` (1.85). */
+	"session.snapshot": z.object({ ...SessionRef, tail: TranscriptTail.optional() }),
+	/**
+	 * Messages of the transcript before index `before` (1.85), for a client whose snapshot left them
+	 * out: at most about `limit` of them (default 100), starting where no tool result is cut off from
+	 * its call. `fingerprint` is that of the message at `before` the client has (`messageFingerprint`);
+	 * when the transcript changed since, `CONFLICT`.
+	 */
+	"session.messages": z.object({
+		...SessionRef,
+		before: z.number().int().positive().max(10_000_000),
+		limit: z.number().int().positive().max(1000).optional(),
+		fingerprint: z.string().min(1).max(64).optional(),
+	}),
+	/** The data of an image a message carries as a reference (`ImageRef`, 1.85). */
+	"session.image": z.object({ ...SessionRef, ref: z.string().min(1).max(128) }),
 	/** Slash commands the session's agent runtime handles in `session.prompt` (1.5). */
 	"session.commands": z.object(SessionRef),
 	/** Reload extensions, skills, prompt templates, themes, and context files (1.5). */
@@ -1241,6 +1271,12 @@ export interface MethodResults {
 	"session.subscribe": SubscribeResult;
 	"session.unsubscribe": { unsubscribed: boolean };
 	"session.snapshot": SessionSnapshot;
+	/**
+	 * Messages `start` to `before` of the transcript (1.85); `omittedUsage` sums up the messages
+	 * before `start` when there are any.
+	 */
+	"session.messages": TranscriptPage;
+	"session.image": SessionImage;
 	"session.commands": { commands: SessionCommandInfo[] };
 	"session.reload": { reloaded: true };
 	"session.prompt": { accepted: true };

@@ -1,4 +1,4 @@
-import { agentRuntimeLabel, type ChatState } from "@pier/chat-state";
+import { agentRuntimeLabel, type ChatState, hasConversation } from "@pier/chat-state";
 import type { AgentRuntimeId, AgentRuntimeInfo } from "@pier/protocol";
 import { type ReactNode, useEffect, useState } from "react";
 import { type Draft, LOCAL_NODE, useAppState, useStore } from "../lib/store.tsx";
@@ -160,7 +160,7 @@ export function SessionAgentPicker({
 	const runtime = session.runtime ?? "pi";
 	const supported = chat.capabilities?.handoff === true;
 	const idle = chat.runState === "idle" || chat.runState === "inactive";
-	const empty = chat.loaded && !chat.messages.some((m) => m.role === "user" || m.role === "assistant");
+	const empty = chat.loaded && !hasConversation(chat);
 	const pending = empty ? session.pendingHandoff : undefined;
 	const title = !supported
 		? `${agentRuntimeLabel(runtime)}：这台电脑上的 Pier 版本较旧，不能切换 Agent`

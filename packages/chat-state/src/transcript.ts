@@ -4,6 +4,7 @@ import {
 	parseHandoffPrompt,
 	type SubagentInfo,
 	splitThinkingTags,
+	transcriptUsage,
 } from "@pier/protocol";
 import {
 	type AnyMessage,
@@ -143,8 +144,10 @@ export function buildTranscript(state: ChatState): TranscriptItem[] {
 	}
 
 	const items: TranscriptItem[] = [];
+	// Keys count from the start of the transcript, so they stay when earlier messages are loaded.
+	const offset = state.omittedMessages ?? 0;
 	for (const [i, message] of state.messages.entries()) {
-		const key = `m${i}`;
+		const key = `m${offset + i}`;
 		switch (message.role) {
 			case "user": {
 				const { handoff, text } = parseHandoffPrompt(userText((message as { content: unknown }).content));
@@ -197,7 +200,7 @@ export function buildTranscript(state: ChatState): TranscriptItem[] {
 	if (state.streaming) {
 		items.push({
 			kind: "assistant",
-			key: `m${state.messages.length}`,
+			key: `m${offset + state.messages.length}`,
 			message: state.streaming,
 			blocks: assistantBlocks(state.streaming, true, results, state),
 			streaming: true,
@@ -317,38 +320,13 @@ export interface SessionUsage {
 	lastContext: number;
 }
 
-/** Aggregate token usage and cost of the assistant messages in the transcript. */
+/**
+ * Aggregate token usage and cost of the assistant messages in the transcript, including the
+ * omitted ones the state does not hold (1.85, `omittedUsage`).
+ */
 export function sessionUsage(state: ChatState): SessionUsage {
-	let input = 0;
-	let output = 0;
-	let cacheRead = 0;
-	let cacheWrite = 0;
-	let cost = 0;
-	let lastContext = 0;
-	/** When the latest compaction ran: replies before it measured the conversation it replaced. */
-	let compactedAt: number | undefined;
-	for (const message of state.messages) {
-		if (message.role === "compactionSummary") {
-			const at = (message as CompactionSummaryMessage).timestamp;
-			compactedAt = Math.max(compactedAt ?? 0, typeof at === "number" ? at : 0);
-			lastContext = 0;
-			continue;
-		}
-		if (message.role !== "assistant") continue;
-		const usage = (message as AssistantMessage).usage;
-		if (!usage) continue;
-		const read = usage.cacheRead ?? 0;
-		const write = usage.cacheWrite ?? 0;
-		input += (usage.input ?? 0) + read + write;
-		cacheRead += read;
-		cacheWrite += write;
-		output += usage.output ?? 0;
-		cost += usage.cost?.total ?? 0;
-		// pi keeps the latest turns after the summary; their usage still counts the old conversation.
-		const at = (message as AssistantMessage).timestamp;
-		const stale = compactedAt !== undefined && typeof at === "number" && at <= compactedAt;
-		if (usage.totalTokens && !stale) lastContext = usage.totalTokens;
-	}
+	const { input, output, cacheRead, cacheWrite, cost, ...rest } = transcriptUsage(state.messages, state.omittedUsage);
+	let { lastContext } = rest;
 	const cacheHitRate = input > 0 ? cacheRead / input : undefined;
 	if (state.contextInfo?.contextTokens) lastContext = state.contextInfo.contextTokens;
 	return { input, output, cacheRead, cacheWrite, cacheHitRate, cost, lastContext };

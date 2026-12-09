@@ -12,7 +12,7 @@ import {
 	waitingForModelLabel,
 } from "@pier/chat-state";
 import type { HandoffBlock, UiRequest } from "@pier/protocol";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { splitMessageContexts } from "../lib/browser-context.ts";
 import { clockTime, formatTokens } from "../lib/format.ts";
 import { type Draft, useAppState, useStore } from "../lib/store.tsx";
@@ -20,11 +20,13 @@ import { DraftAttachments, readImages } from "./Composer.tsx";
 import { FileRefText } from "./FileRefText.tsx";
 import {
 	IconArrowDown,
+	IconArrowUp,
 	IconBrain,
 	IconChevronRight,
 	IconClock,
 	IconImage,
 	IconLayers,
+	IconLoader,
 	IconMousePointer,
 	IconPencil,
 	IconRefresh,
@@ -32,10 +34,19 @@ import {
 	IconSparkles,
 	IconTerminal,
 } from "./Icons.tsx";
-import { ImageThumb } from "./ImageLightbox.tsx";
 import { CopyButton, Markdown, MarkdownFiles } from "./Markdown.tsx";
 import { delegates, SubagentCard, type SubagentScope, SubagentScopeContext } from "./SubagentCard.tsx";
 import { ToolCard, ToolImages } from "./ToolCard.tsx";
+import {
+	type LoadImage,
+	resolveImages,
+	TranscriptImage,
+	TranscriptImagesContext,
+	useLoadImage,
+} from "./TranscriptImage.tsx";
+
+/** Earlier messages start loading when the reader scrolls this close to the top (px). */
+const EARLIER_MARGIN = 600;
 
 function Thinking({ text, redacted, live }: { text: string; redacted: boolean; live: boolean }) {
 	const [open, setOpen] = useState<boolean | undefined>(undefined);
@@ -455,20 +466,30 @@ function UserMessage({
 	onEdit?: EditMessage;
 	editInPlace: boolean;
 }) {
-	const [editing, setEditing] = useState(false);
+	const store = useStore();
+	const load = useLoadImage();
+	// The message's images with their data, which ones sent as references (1.85) first need.
+	const [editing, setEditing] = useState<Array<{ data: string; mimeType: string }>>();
+	const startEditing = () => {
+		resolveImages(item.images, load).then(
+			(images) => setEditing(images),
+			(error: unknown) =>
+				store.toast("error", `读取消息中的图片失败：${error instanceof Error ? error.message : String(error)}`),
+		);
+	};
 	if (editing && onEdit) {
 		return (
 			<MessageEditor
 				initial={{
 					text: item.text,
-					images: item.images.map((image, i) => ({
+					images: editing.map((image, i) => ({
 						data: image.data,
 						mimeType: image.mimeType,
 						name: `图片 ${i + 1}`,
 					})),
 				}}
 				inPlace={editInPlace}
-				onCancel={() => setEditing(false)}
+				onCancel={() => setEditing(undefined)}
 				onSend={(edit) => onEdit(item, fromEnd, edit)}
 			/>
 		);
@@ -480,7 +501,7 @@ function UserMessage({
 				<div className="message-images">
 					{item.images.map((image, i) => (
 						// biome-ignore lint/suspicious/noArrayIndexKey: positional attachments.
-						<ImageThumb key={i} src={`data:${image.mimeType};base64,${image.data}`} alt="附件" />
+						<TranscriptImage key={i} image={image} alt="附件" />
 					))}
 				</div>
 			) : null}
@@ -489,7 +510,7 @@ function UserMessage({
 			<div className="user-actions">
 				{item.text ? <CopyButton text={() => unwrapFileRefs(item.text)} iconOnly label="复制消息" /> : null}
 				{onEdit ? (
-					<button type="button" className="ghost icon" title="编辑消息" onClick={() => setEditing(true)}>
+					<button type="button" className="ghost icon" title="编辑消息" onClick={startEditing}>
 						<IconPencil size={14} />
 					</button>
 				) : null}
@@ -592,6 +613,8 @@ export function Transcript({
 	emptyText,
 	onEdit,
 	editInPlace = false,
+	onLoadEarlier,
+	loadingEarlier = false,
 }: {
 	chat: ChatState;
 	workspaceId: string;
@@ -603,6 +626,13 @@ export function Transcript({
 	onEdit?: EditMessage | undefined;
 	/** Whether an edit replaces the message in the session itself (1.72) rather than forking it. */
 	editInPlace?: boolean;
+	/**
+	 * Reads the earlier messages a long transcript leaves out (`chat.omittedMessages`, 1.85);
+	 * resolves to whether it read any.
+	 */
+	onLoadEarlier?: (() => Promise<boolean>) | undefined;
+	/** Whether earlier messages are being read. */
+	loadingEarlier?: boolean;
 }) {
 	const items = useMemo(() => buildTranscript(chat), [chat]);
 	// How many user messages follow each one, which places it among the session's fork points.
@@ -619,19 +649,60 @@ export function Transcript({
 		return map;
 	}, [chat.pendingUi]);
 	const shown = useMemo(() => mergeDelegations(items, approvals), [items, approvals]);
+	const controller = scope?.controller;
+	const loadImage = useMemo<LoadImage | undefined>(
+		() => (controller ? (ref) => controller.image(ref) : undefined),
+		[controller],
+	);
 	const scroller = useRef<HTMLDivElement>(null);
 	const stick = useRef(true);
 	const [showJump, setShowJump] = useState(false);
+	/** The first message and where it was when earlier ones were asked for: it stays there when they arrive. */
+	const anchor = useRef<{ element: Element; top: number } | undefined>(undefined);
+	/** The omitted count reading earlier messages failed at: not read again by scrolling alone. */
+	const failedAt = useRef<number | undefined>(undefined);
+	const omitted = chat.loaded && onLoadEarlier ? (chat.omittedMessages ?? 0) : 0;
+
+	const loadEarlier = useCallback(
+		(byScrolling: boolean) => {
+			if (!onLoadEarlier || !omitted || loadingEarlier) return;
+			if (byScrolling && failedAt.current === omitted) return;
+			const first = scroller.current?.querySelector(".transcript-earlier + *");
+			anchor.current = first ? { element: first, top: first.getBoundingClientRect().top } : undefined;
+			void onLoadEarlier().then((read) => {
+				if (read) return;
+				failedAt.current = omitted;
+				anchor.current = undefined;
+			});
+		},
+		[onLoadEarlier, omitted, loadingEarlier],
+	);
 
 	useLayoutEffect(() => {
 		const el = scroller.current;
-		if (el && stick.current) el.scrollTop = el.scrollHeight;
+		if (!el) return;
+		const kept = anchor.current;
+		if (kept && !loadingEarlier) {
+			anchor.current = undefined;
+			if (kept.element.isConnected) el.scrollTop += kept.element.getBoundingClientRect().top - kept.top;
+			return;
+		}
+		if (stick.current) el.scrollTop = el.scrollHeight;
 	});
+
+	// A transcript that does not fill the view reads earlier messages without waiting for a scroll.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: check again whenever the items change.
+	useEffect(() => {
+		const el = scroller.current;
+		if (el && omitted && el.scrollHeight <= el.clientHeight + EARLIER_MARGIN) loadEarlier(true);
+	}, [omitted, loadEarlier, items]);
 
 	// Start at the bottom when switching sessions.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the session changes.
 	useEffect(() => {
 		stick.current = true;
+		anchor.current = undefined;
+		failedAt.current = undefined;
 		setShowJump(false);
 	}, [chat.sessionId]);
 
@@ -640,64 +711,83 @@ export function Transcript({
 
 	return (
 		<SubagentScopeContext.Provider value={scope}>
-			<MarkdownFiles workspaceId={workspaceId}>
-				<div
-					className="transcript"
-					ref={scroller}
-					onScroll={(event) => {
-						const el = event.currentTarget;
-						const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-						stick.current = atBottom;
-						setShowJump(!atBottom);
-					}}
-				>
-					<div className="transcript-inner">
-						{!chat.loaded ? <div className="placeholder">正在加载会话…</div> : null}
-						{chat.loaded && items.length === 0 && emptyText ? <div className="placeholder">{emptyText}</div> : null}
-						{chat.loaded && items.length === 0 && !emptyText ? (
-							<div className="placeholder new-chat">
-								<div className="new-chat-icon">
-									<IconSparkles size={26} />
+			<TranscriptImagesContext.Provider value={loadImage}>
+				<MarkdownFiles workspaceId={workspaceId}>
+					<div
+						className="transcript"
+						ref={scroller}
+						onScroll={(event) => {
+							const el = event.currentTarget;
+							const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+							stick.current = atBottom;
+							setShowJump(!atBottom);
+							if (el.scrollTop < EARLIER_MARGIN) loadEarlier(true);
+						}}
+					>
+						<div className="transcript-inner">
+							{!chat.loaded ? <div className="placeholder">正在加载会话…</div> : null}
+							{omitted ? (
+								<div className="transcript-earlier">
+									<button
+										type="button"
+										className="ghost"
+										disabled={loadingEarlier}
+										onClick={() => {
+											failedAt.current = undefined;
+											loadEarlier(false);
+										}}
+									>
+										{loadingEarlier ? <IconLoader size={13} className="spin" /> : <IconArrowUp size={13} />}
+										{loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息"}
+									</button>
 								</div>
-								<h2>开始新的对话</h2>
-								<p>在下方输入任务，Agent 将在该工作区中读写文件、运行命令。高风险操作会先请求你批准。</p>
-							</div>
-						) : null}
-						{shown.map((item, i) => (
-							<ItemView
-								key={item.key}
-								item={item}
-								approvals={approvals}
-								fromEnd={userFromEnd.get(item.key) ?? 0}
-								endsTurn={endsTurn(shown, i, running)}
-								onEdit={onEdit}
-								editInPlace={editInPlace}
-							/>
-						))}
-						{waitingForModel ? (
-							<div className="model-activity" role="status">
-								<IconBrain size={14} className="thinking-live" />
-								<span className="shimmer">{waitingForModelLabel(chat)}</span>
-							</div>
+							) : null}
+							{chat.loaded && items.length === 0 && emptyText ? <div className="placeholder">{emptyText}</div> : null}
+							{chat.loaded && items.length === 0 && !emptyText ? (
+								<div className="placeholder new-chat">
+									<div className="new-chat-icon">
+										<IconSparkles size={26} />
+									</div>
+									<h2>开始新的对话</h2>
+									<p>在下方输入任务，Agent 将在该工作区中读写文件、运行命令。高风险操作会先请求你批准。</p>
+								</div>
+							) : null}
+							{shown.map((item, i) => (
+								<ItemView
+									key={item.key}
+									item={item}
+									approvals={approvals}
+									fromEnd={userFromEnd.get(item.key) ?? 0}
+									endsTurn={endsTurn(shown, i, running)}
+									onEdit={onEdit}
+									editInPlace={editInPlace}
+								/>
+							))}
+							{waitingForModel ? (
+								<div className="model-activity" role="status">
+									<IconBrain size={14} className="thinking-live" />
+									<span className="shimmer">{waitingForModelLabel(chat)}</span>
+								</div>
+							) : null}
+						</div>
+						{showJump ? (
+							<button
+								type="button"
+								className="jump-bottom"
+								onClick={() => {
+									const el = scroller.current;
+									if (el) el.scrollTop = el.scrollHeight;
+									stick.current = true;
+									setShowJump(false);
+								}}
+							>
+								<IconArrowDown size={14} />
+								回到底部
+							</button>
 						) : null}
 					</div>
-					{showJump ? (
-						<button
-							type="button"
-							className="jump-bottom"
-							onClick={() => {
-								const el = scroller.current;
-								if (el) el.scrollTop = el.scrollHeight;
-								stick.current = true;
-								setShowJump(false);
-							}}
-						>
-							<IconArrowDown size={14} />
-							回到底部
-						</button>
-					) : null}
-				</div>
-			</MarkdownFiles>
+				</MarkdownFiles>
+			</TranscriptImagesContext.Provider>
 		</SubagentScopeContext.Provider>
 	);
 }

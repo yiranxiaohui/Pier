@@ -3,6 +3,7 @@ import {
 	type ChatState,
 	type ChatView,
 	cacheableChatState,
+	hasConversation,
 	localTimeZone,
 	requestCodexSpeed,
 	stripImageHints,
@@ -292,6 +293,11 @@ const NO_PAGE = {
  * resumes from it, so the host sends only what is new instead of the whole transcript.
  */
 const MAX_CACHED_CHATS = 16;
+/**
+ * Recent messages a session opens with; earlier ones load as the transcript is scrolled up, so a
+ * long session (on another computer above all) opens about as fast as a short one.
+ */
+const TRANSCRIPT_TAIL = 120;
 /** How long a live chat may disagree with its host's session list before it follows the session again. */
 const CHAT_CHECK_DELAY_MS = 3000;
 /** Minimum time between two such attempts for one chat. */
@@ -1252,6 +1258,7 @@ export class PierStore {
 			...(token ? { token } : {}),
 			client: { name: "pier-desktop", version: APP_VERSION, platform: navigator.platform || "desktop" },
 			requestTimeoutMs: 60_000,
+			imageRefs: true,
 		});
 		this.clients.set(LOCAL_NODE, client);
 		const current = () => this.localClient === client;
@@ -1314,6 +1321,7 @@ export class PierStore {
 			...(this.localToken ? { token: this.localToken } : {}),
 			client: { name: "pier-desktop", version: APP_VERSION, platform: navigator.platform || "desktop" },
 			requestTimeoutMs: 60_000,
+			imageRefs: true,
 			heartbeatMs: 25_000,
 			reconnect: { initialDelayMs: 500, maxDelayMs: 10_000 },
 		});
@@ -3404,7 +3412,7 @@ export class PierStore {
 	async switchAgent(session: SessionSummary, runtime: AgentRuntimeId, draft: Draft): Promise<boolean> {
 		const workspaceId = session.workspaceId;
 		const chat = this.chats.get(session.id)?.chat;
-		const empty = !!chat?.loaded && !chat.messages.some((m) => m.role === "user" || m.role === "assistant");
+		const empty = !!chat?.loaded && !hasConversation(chat);
 		const pending = empty
 			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
 			: undefined;
@@ -3515,6 +3523,7 @@ export class PierStore {
 					onError: (m) => this.toast("error", m),
 				},
 				cached,
+				{ tail: TRANSCRIPT_TAIL },
 			);
 			this.chats.set(session.id, chat);
 			this.chatNodes.set(chat, node);

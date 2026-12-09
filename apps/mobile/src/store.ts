@@ -1,4 +1,4 @@
-import { ChatController, type ChatView, localTimeZone, usageSince } from "@pier/chat-state";
+import { ChatController, type ChatView, hasConversation, localTimeZone, usageSince } from "@pier/chat-state";
 import {
 	CLOSE_DEVICE_REVOKED,
 	type ClientState,
@@ -869,7 +869,7 @@ export class MobileStore {
 		if (!conn || !client) return undefined;
 		const workspaceId = session.workspaceId;
 		const chat = conn.chats.get(session.id)?.chat;
-		const empty = !!chat?.loaded && !chat.messages.some((m) => m.role === "user" || m.role === "assistant");
+		const empty = !!chat?.loaded && !hasConversation(chat);
 		const pending = empty
 			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
 			: undefined;

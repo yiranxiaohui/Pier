@@ -1,4 +1,4 @@
-# Pier 协议 v1.84
+# Pier 协议 v1.85
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -65,7 +65,8 @@
   "protocolVersion": "1.30",
   "client": { "name": "pier-desktop", "version": "0.1.0", "platform": "darwin" },
   "token": "<本地 token>",       // 本地连接必填；远程连接由加密通道认证，不需要
-  "coalesceMs": 50               // 可选：合并流式增量的窗口（0–1000ms，默认 0）
+  "coalesceMs": 50,              // 可选：合并流式增量的窗口（0–1000ms，默认 0）
+  "imageRefs": true              // 可选（1.85）：转录中较大的图片以引用发送，见 §5「图片引用」
 }}
 // → { protocolVersion, host: HostInfo, connectionId, device?: { id, name } }   // device 仅远程连接
 ```
@@ -335,9 +336,11 @@ SubagentInfo = {
 | `session.rewind`（1.72） | `{ sessionId, entryId }` | `{ session }`；在**原会话**中回到 `entryId`（`session.forkPoints` 中的用户消息）之前：这条消息及之后的对话从会话中移除，下一条消息接着它的上一条继续，会话 ID 不变，各运行时的做法见上文「回退」。Agent 已修改的文件不会还原。运行中或有待回答的请求 → `CONFLICT`；`entryId` 不在 `forkPoints` 中 → `BAD_REQUEST`；运行时不支持（`capabilities.rewind` 不为 `true`）→ `UNSUPPORTED`。成功后 Host 重新开始这个会话的事件日志（新的 `epoch`），向所有订阅者发送 `session.snapshot`，并广播 `session.listChanged`。客户端编辑已发送的消息时先调用它，再用 `session.prompt` 发送修改后的消息 |
 | `session.handoff`（1.81） | `{ workspaceId, sessionId, runtime?, name? }` | `{ session, handoff: HandoffInfo }`；让 `runtime`（默认 `pi`）的 Agent 在新会话中接续 `sessionId`，见上文「交给其他 Agent 继续」。源会话未打开时先打开它；源会话运行中或有待回答的请求 → `CONFLICT`；工作区中没有该会话或会话属于其他工作区 → `NOT_FOUND`；目标运行时未知 → `NOT_FOUND`、不可用 → `CONFLICT`。`runtime` 可以与源会话相同。新会话的 `pendingHandoff` 指向源会话，原会话不变。成功后广播 `session.listChanged` |
 | `session.rename` | `{ sessionId, name }` | `{ session }` |
-| `session.subscribe` | `{ sessionId, workspaceId?, sinceSeq?, epoch?, known?: { count, fingerprint } }`（`known` 1.27，`workspaceId` 1.63） | `{ mode: "replay"\|"snapshot", currentSeq, epoch }`，见 §5。带 `workspaceId` 时（1.63），会话不在活跃池中就先像 `session.open` 一样打开它，客户端因此不必先调用 `session.open`（少一次往返）；不带时对未打开的会话返回 `NOT_FOUND`。旧版 Host 忽略 `workspaceId` |
+| `session.subscribe` | `{ sessionId, workspaceId?, sinceSeq?, epoch?, known?: { count, fingerprint }, tail? }`（`known` 1.27，`workspaceId` 1.63，`tail` 1.85） | `{ mode: "replay"\|"snapshot", currentSeq, epoch }`，见 §5。带 `workspaceId` 时（1.63），会话不在活跃池中就先像 `session.open` 一样打开它，客户端因此不必先调用 `session.open`（少一次往返）；不带时对未打开的会话返回 `NOT_FOUND`。旧版 Host 忽略 `workspaceId`。`tail`（1–10000，1.85）是快照至少要带的最近消息数，更早的消息留给 `session.messages`，见 §5「长转录」；旧版 Host 忽略它，照常发完整转录 |
 | `session.unsubscribe` | `{ sessionId }` | `{ unsubscribed }` |
-| `session.snapshot` | `{ sessionId }` | `SessionSnapshot`（一次性读取，不影响订阅） |
+| `session.snapshot` | `{ sessionId, tail? }` | `SessionSnapshot`（一次性读取，不影响订阅）；`tail` 同 `session.subscribe`（1.85） |
+| `session.messages`（1.85） | `{ sessionId, before, limit?, fingerprint? }` | `TranscriptPage = { messages, start, omittedUsage? }`：转录中第 `start` 到 `before`（不含）条消息，供快照省略了开头的客户端向上翻看。约 `limit` 条（默认 100，最多 1000）：起点向前移到不会把工具结果和它的调用分开的位置，剩下不到 `limit` 的四分之一时一并返回（`start: 0`）。`omittedUsage` 是 `start` 之前消息的用量（`TranscriptUsage`），`start` 为 0 时省略。`fingerprint` 是客户端所持第 `before` 条消息的指纹（`messageFingerprint`）；转录此后已变化（压缩、回退）、指纹不符或 `before` 超出转录时 → `CONFLICT`，客户端应重新获取快照。消息形式与快照相同（不含提供商签名，`imageRefs` 时图片为引用） |
+| `session.image`（1.85） | `{ sessionId, ref }` | `SessionImage = { mimeType, data }`：会话转录中以引用发送的图片（`ImageRef`，见 §5「图片引用」）的 Base64 数据。Host 会再到会话的转录中查找它，所以引用在 Host 重启、会话重新打开后仍然有效；会话中已没有这张图片时 → `NOT_FOUND` |
 | `session.commands` | `{ sessionId }` | `{ commands: { name, description?, argumentHint?, source: "extension"\|"prompt"\|"skill" }[] }`；会话的 Agent 运行时在 `session.prompt` 中处理的斜杠命令：扩展命令、提示词模板和 `skill:<名称>`（pi 设置 `enableSkillCommands: false` 时不列出 skill，但手动输入仍然有效）。`name` 不含开头的 `/`（1.5） |
 | `session.reload` | `{ sessionId }` | `{ reloaded: true }`；重新加载 settings、扩展、skills、提示词模板、主题与上下文文件，相当于 pi 的 `/reload`。Agent 运行中或有待回答的对话框时 → `CONFLICT`（1.5） |
 
@@ -717,6 +720,8 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
   - 带 `sinceSeq` 且 `epoch` 与当前一致、缺口仍在缓冲内 → `mode: "replay"`，随后按序补发 `seq > sinceSeq` 的事件；
   - 否则 → `mode: "snapshot"`，随后发送一个 `session.snapshot`，再接实时事件。
   - **已有的转录前缀**（1.27）：客户端可在 `known` 中说明它已有转录的前 `count` 条消息，以及最后一条的指纹 `fingerprint`（`@pier/protocol` 的 `messageFingerprint`：消息按键排序的规范 JSON 的 64 位哈希，16 位十六进制）。需要发快照且 Host 转录的第 `count` 条消息指纹一致时，快照的 `messages` 只含其后的消息，并带 `messagesFrom: count`；客户端保留自己的前 `count` 条再接上。不一致（压缩、换分支或缓存过旧）时照常发完整快照。旧版 Host 忽略 `known`。手机端把看过的会话缓存在本地，下次打开时用 `sinceSeq/epoch` 只补发错过的事件；会话已被 Host 重新加载（新的 epoch）时，用 `known` 只下载新增的消息。
+- **长转录**（1.85）：订阅（或 `session.snapshot`）带 `tail` 且转录比 `tail` 长出四分之一以上时，快照只带最近约 `tail` 条消息，并带 `omittedMessages`（省略的条数，`messages` 从这一下标开始）和 `omittedUsage`（被省略消息的用量）；起点同样向前移到不会把工具结果和它的调用分开的位置。客户端不持有被省略的消息，往上翻看时用 `session.messages` 按页读取，并用 `omittedUsage` 显示整个会话的用量。`known` 照常按整段转录计数：持有第 `s` 条起的消息的客户端，`count` 为 `s` 加上它持有的条数。`known` 匹配时，若之后的消息不比 `tail` 多出太多，Host 照常只发新增的消息（`messagesFrom`），客户端保留自己持有的那一段；否则发上面这样的末尾快照，客户端丢弃缓存。旧版 Host 忽略 `tail`。桌面端用 `tail: 120`，手机端目前不带 `tail`。
+- **图片引用**（1.85）：`host.hello` 带 `imageRefs: true` 的连接收到的转录消息中，Base64 不少于 8 KiB 的图片换成 `ImageRef = { type: "image", mimeType, data: "", ref, size, width?, height? }`：`ref` 由图片类型和数据决定，同一张图片的引用总是相同；`size` 是图片文件的字节数，`width` / `height` 是 Host 能从 PNG、GIF、JPEG、WebP 文件头读出的像素尺寸，客户端可据此预留位置。快照、`session.messages`、`session.subagentTranscript` 以及 `message_start` / `message_end`、`turn_end`、`agent_end`、`tool_execution_update` / `tool_execution_end` 事件都使用这种形式，指纹（`known`）也按它计算。客户端在图片接近可见区域时用 `session.image` 取得数据。更小的图片和不带 `imageRefs` 的连接（包括旧版客户端）照常内联。
 - **顺序保证**：订阅响应先于补发事件或快照到达；补发 / 快照之后才是订阅期间产生的实时事件。快照的 `seq` 表示它已包含到该 seq 为止的全部事件，之后的事件从 `seq + 1` 开始。
 - 客户端应记录每个会话最后应用的 `seq` 与 `epoch`，并**丢弃 `seq <= lastSeq` 的事件**。`@pier/client` 自动完成这些：断线后指数退避重连，重新 `host.hello`，再用 `sinceSeq/epoch` 重新订阅；若会话已不在活跃池中，1.63 起的 Host 在订阅时直接重新打开（订阅带 `workspaceId`），旧版 Host 返回 `NOT_FOUND` 时客户端先 `session.open` 再从快照开始。
 - **增量合并**：`host.hello` 指定 `coalesceMs > 0` 时，同一会话、同一内容块、相同类型（`text_delta` / `thinking_delta` / `toolcall_delta`）的连续增量在窗口内合并为一帧，合并帧携带最后一条的 `seq`。其他任何帧到来前都会先刷出待合并的帧，顺序不变。建议手机端使用约 50ms。
@@ -728,8 +733,10 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 {
   session: SessionSummary;     // 含 state
   seq: number; epoch: string;
-  messages: AgentMessage[];    // 完整转录（含 system 消息，客户端可自行过滤）；带 messagesFrom 时只含从该下标起的消息
+  messages: AgentMessage[];    // 完整转录（含 system 消息，客户端可自行过滤）；带 messagesFrom / omittedMessages 时只含从该下标起的消息
   messagesFrom?: number;       // 订阅时 known 前缀一致（1.27）：客户端保留自己的前 messagesFrom 条
+  omittedMessages?: number;    // 订阅带 tail 且转录更长（1.85）：省略了前 omittedMessages 条，客户端也不持有它们
+  omittedUsage?: TranscriptUsage; // 被省略消息的用量（1.85）：{ input, output, cacheRead, cacheWrite, cost, lastContext, compactedAt? }
   streamingMessage?: AgentMessage; // 正在流式输出的部分消息
   pendingToolCalls: string[];
   pendingUi: UiRequest[];      // 仍待回答的对话框 / 审批

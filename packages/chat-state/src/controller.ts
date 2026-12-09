@@ -6,17 +6,21 @@ import type {
 	ModelInfo,
 	SessionCommandInfo,
 	SessionContextInfo,
+	SessionImage,
 	SessionSummary,
 	ThinkingLevel,
 	UiResponse,
 } from "@pier/protocol";
-import { knownMessages } from "@pier/protocol";
+import { messageFingerprint } from "@pier/protocol";
+import { imageLoader } from "./images.ts";
 import {
 	applySnapshot,
 	type ChatState,
 	clearResync,
 	dismissNotice,
 	initialChatState,
+	knownTranscript,
+	prependMessages,
 	reduceChat,
 	withoutSuggestion,
 } from "./reducer.ts";
@@ -46,7 +50,23 @@ export interface ChatView {
 	chat: ChatState;
 	/** Failure to open or subscribe to the session. */
 	error?: string;
+	/** Whether earlier messages of the transcript are being read (`loadEarlier`). */
+	loadingEarlier?: boolean;
 }
+
+/** How a chat follows its session's transcript. */
+export interface ChatOptions {
+	/**
+	 * Recent messages to load when opening a session (1.85): the ones before are read with
+	 * `loadEarlier`. Without it the whole transcript loads at once.
+	 */
+	tail?: number;
+	/** About how many earlier messages `loadEarlier` reads at a time (default {@link EARLIER_PAGE}). */
+	page?: number;
+}
+
+/** Earlier messages `loadEarlier` reads at a time by default. */
+export const EARLIER_PAGE = 100;
 
 export interface ChatHooks {
 	onReplaced(previousId: string, session: SessionSummary): void;
@@ -79,6 +99,7 @@ export class ChatController {
 	private commandsLoading: Promise<CommandList> | undefined;
 	private starting: Promise<void> | undefined;
 	private recovering: Promise<boolean> | undefined;
+	private earlier: Promise<boolean> | undefined;
 	readonly workspaceId: string;
 
 	constructor(
@@ -87,6 +108,7 @@ export class ChatController {
 		private readonly hooks: ChatHooks,
 		/** State kept from an earlier visit (`cacheableChatState`): shown at once and resumed from. */
 		cached?: ChatState,
+		private readonly options: ChatOptions = {},
 	) {
 		this.workspaceId = session.workspaceId;
 		this.view = {
@@ -140,7 +162,8 @@ export class ChatController {
 				// Only the events since the cached state when the host still has them, otherwise a
 				// snapshot without the transcript prefix this device already has.
 				...(chat.loaded && chat.epoch ? { resume: { seq: chat.seq, epoch: chat.epoch } } : {}),
-				known: () => (this.view.chat.loaded ? knownMessages(this.view.chat.messages) : undefined),
+				known: () => (this.view.chat.loaded ? knownTranscript(this.view.chat) : undefined),
+				...(this.options.tail ? { tail: this.options.tail } : {}),
 			});
 			if (this.disposed) await sub.unsubscribe();
 			else this.sub = sub;
@@ -170,12 +193,62 @@ export class ChatController {
 
 	private async resync(): Promise<void> {
 		try {
-			const snapshot = await this.client.request("session.snapshot", { sessionId: this.sessionId });
+			const snapshot = await this.client.request("session.snapshot", {
+				sessionId: this.sessionId,
+				...(this.options.tail ? { tail: this.options.tail } : {}),
+			});
 			this.update({ ...this.view, chat: applySnapshot(this.view.chat, snapshot) });
 		} catch (error) {
 			if (sessionNotOpen(error)) void this.recover();
 			else this.hooks.onError(`刷新会话失败：${message(error)}`);
 		}
+	}
+
+	/** Whether the transcript starts with messages this view does not hold yet (1.85). */
+	get hasEarlier(): boolean {
+		return (this.view.chat.omittedMessages ?? 0) > 0;
+	}
+
+	/**
+	 * Read the messages before the ones this view holds (1.85), about a page of them. Resolves to
+	 * whether it read any; when the transcript changed meanwhile, it loads the session again.
+	 */
+	loadEarlier(): Promise<boolean> {
+		if (this.earlier) return this.earlier;
+		const chat = this.view.chat;
+		const before = chat.omittedMessages ?? 0;
+		const first = chat.messages[0];
+		if (this.disposed || !chat.loaded || !before || !first) return Promise.resolve(false);
+		const run = (async () => {
+			try {
+				const page = await this.client.request("session.messages", {
+					sessionId: this.sessionId,
+					before,
+					limit: this.options.page ?? EARLIER_PAGE,
+					fingerprint: messageFingerprint(first),
+				});
+				const current = this.view.chat;
+				const next = prependMessages(current, page, before, first);
+				this.update({ ...this.view, chat: next, loadingEarlier: false });
+				return next !== current;
+			} catch (error) {
+				this.update({ ...this.view, loadingEarlier: false });
+				if ((error as { code?: unknown }).code === "CONFLICT") void this.resync();
+				else if (sessionNotOpen(error)) void this.recover();
+				else this.hooks.onError(`读取更早的消息失败：${message(error)}`);
+				return false;
+			} finally {
+				this.earlier = undefined;
+			}
+		})();
+		this.earlier = run;
+		this.update({ ...this.view, loadingEarlier: true });
+		return run;
+	}
+
+	/** The data of an image a message of this session carries as a reference (1.85). */
+	image(ref: string): Promise<SessionImage> {
+		return imageLoader(this.client).load(this.sessionId, ref);
 	}
 
 	/**

@@ -34,7 +34,8 @@ import { TerminalToggle } from "./TerminalPanel.tsx";
 import { type EditMessage, Transcript } from "./Transcript.tsx";
 
 function firstUserText(chat: ChatState): string {
-	const first = chat.messages.find((m) => m.role === "user");
+	// Without the start of a long transcript (1.85), the first message held is not the session's first.
+	const first = chat.omittedMessages ? undefined : chat.messages.find((m) => m.role === "user");
 	return first ? handoffDisplayText(userText((first as { content: unknown }).content)) : "";
 }
 
@@ -99,7 +100,7 @@ function Banners({ chat }: { chat: ChatState }) {
 	const canHandOff = chat.capabilities?.handoff === true && !!session && chat.runState === "idle";
 	return (
 		<>
-			{pendingHandoff && !chat.messages.some((m) => m.role === "user") ? (
+			{pendingHandoff && !chat.omittedMessages && !chat.messages.some((m) => m.role === "user") ? (
 				<div className="banner info">
 					<IconRefresh size={15} />
 					<span>
@@ -346,6 +347,7 @@ export function SessionView({ session }: { session: SessionSummary }) {
 		(item, fromEnd, edit) => store.resendEdited(session, item, fromEnd, edit),
 		[store, session],
 	);
+	const loadEarlier = useCallback(() => controller?.loadEarlier() ?? Promise.resolve(false), [controller]);
 
 	if (!controller || !view) {
 		return (
@@ -392,6 +394,8 @@ export function SessionView({ session }: { session: SessionSummary }) {
 				scope={scope}
 				onEdit={canEdit ? editMessage : undefined}
 				editInPlace={editInPlace}
+				onLoadEarlier={loadEarlier}
+				loadingEarlier={view.loadingEarlier === true}
 			/>
 			<div className="session-bottom">
 				<Banners chat={chat} />

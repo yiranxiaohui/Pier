@@ -22,8 +22,15 @@ export interface ThinkingPart {
 
 export interface ImagePart {
 	type: "image";
+	/** Base64; empty when the image is sent as a reference (`ref`, 1.85). */
 	data: string;
 	mimeType: string;
+	/** Set for an image sent as a reference (`ImageRef`, 1.85): `session.image` returns its data. */
+	ref?: string;
+	/** With `ref`: the image file's size in bytes, and its dimensions when known. */
+	size?: number;
+	width?: number;
+	height?: number;
 }
 
 export interface ToolCallPart {

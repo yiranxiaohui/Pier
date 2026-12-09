@@ -29,8 +29,8 @@ import {
 	IconWrench,
 	IconX,
 } from "./Icons.tsx";
-import { ImageThumb } from "./ImageLightbox.tsx";
 import { CopyButton } from "./Markdown.tsx";
+import { TranscriptImage } from "./TranscriptImage.tsx";
 
 const STATUS_LABEL: Record<ToolBlock["status"], string> = {
 	generating: "生成中",
@@ -233,7 +233,7 @@ export function ToolImages({ result }: { result: unknown }) {
 		<div className="tool-images">
 			{images.map((image, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: positional result images.
-				<ImageThumb key={i} src={`data:${image.mimeType};base64,${image.data}`} alt="工具返回的图片" />
+				<TranscriptImage key={i} image={image} alt="工具返回的图片" where="tool" />
 			))}
 		</div>
 	);

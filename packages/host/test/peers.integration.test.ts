@@ -12,11 +12,18 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { CLOSE_DEVICE_REVOKED, PierClient, pairWithHost, type WebSocketLike } from "@pier/client";
 import { formatPairingUri, generateKeyPair, keyFingerprint, parsePairingUri } from "@pier/crypto";
-import type { EventFrame, PairingRequest, PeerInfo, SessionSnapshot, WorkspaceInfo } from "@pier/protocol";
+import {
+	type EventFrame,
+	messageFingerprint,
+	type PairingRequest,
+	type PeerInfo,
+	type SessionSnapshot,
+	type WorkspaceInfo,
+} from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { CLOSE_PEER_UNKNOWN, CLOSE_PEER_UNREACHABLE } from "../src/peers/peers.ts";
-import { fauxAssistantMessage, Recorder, startTestHost, type TestHost, TOKEN } from "./helpers.ts";
+import { fauxAssistantMessage, noisePng, Recorder, startTestHost, type TestHost, TOKEN } from "./helpers.ts";
 
 const REMOTE = { enabled: true, port: 0, bindHost: "127.0.0.1", mdns: false } as const;
 
@@ -87,10 +94,11 @@ describe("computer-to-computer (peers)", () => {
 	}
 
 	/** A desktop client of A that talks to B through A's local gateway. */
-	function viaA(peerId: string, token = TOKEN): PierClient {
+	function viaA(peerId: string, token = TOKEN, options: { imageRefs?: boolean } = {}): PierClient {
 		const client = new PierClient({
 			url: `${a.url}/peer/${encodeURIComponent(peerId)}`,
 			token,
+			...options,
 			client: { name: "pier-desktop", version: "0.0.0" },
 			reconnect: { initialDelayMs: 20, maxDelayMs: 60 },
 		});
@@ -386,6 +394,50 @@ describe("computer-to-computer (peers)", () => {
 		expect(size).toBeGreaterThan(answer.length);
 		// Uncompressed, the snapshot alone would take more than `size` (base64 adds a third).
 		expect(Math.max(...aReceived)).toBeLessThan(size / 3);
+	});
+
+	it("opens a long session of the other computer by its end, with its images by reference", async () => {
+		const image = noisePng(64, 48);
+		const { session } = await bDesktop.request("session.create", { workspaceId: bWorkspace.id });
+		const run = new Recorder();
+		await bDesktop.subscribe(session.id, run.handler);
+		for (const [i, images] of [
+			[{ type: "image" as const, data: image, mimeType: "image/png" }],
+			[],
+			[],
+			[],
+		].entries()) {
+			b.faux.setResponses([fauxAssistantMessage(`answer ${i}`)]);
+			const from = run.mark();
+			await bDesktop.request("session.prompt", { sessionId: session.id, text: `question ${i}`, images });
+			await run.waitForType("agent_settled", from);
+		}
+		const full = await bDesktop.request("session.snapshot", { sessionId: session.id });
+
+		const remote = viaA((await pair()).id, TOKEN, { imageRefs: true });
+		await remote.connect();
+		const rec = new Recorder();
+		await remote.subscribe(session.id, rec.handler, { tail: 2 });
+		const snapshot = (await rec.waitForType("session.snapshot")).event.snapshot as SessionSnapshot;
+		const omitted = snapshot.omittedMessages ?? 0;
+		expect(omitted).toBeGreaterThan(0);
+		expect(snapshot.messages).toEqual(full.messages.slice(omitted));
+		expect(JSON.stringify(rec.frames)).not.toContain(image.slice(0, 100));
+
+		const page = await remote.request("session.messages", {
+			sessionId: session.id,
+			before: omitted,
+			fingerprint: messageFingerprint(snapshot.messages[0]),
+		});
+		expect(page.start).toBe(0);
+		const part = page.messages
+			.flatMap((m) => ((m as { content?: unknown }).content as Array<Record<string, unknown>> | undefined) ?? [])
+			.find((p) => p.type === "image");
+		expect(part).toMatchObject({ data: "", width: 64, height: 48 });
+		expect(await remote.request("session.image", { sessionId: session.id, ref: String(part?.ref) })).toEqual({
+			mimeType: "image/png",
+			data: image,
+		});
 	});
 
 	it("creates files and empty folders on the peer through the local desktop gateway", async () => {

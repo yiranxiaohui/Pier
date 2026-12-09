@@ -1,16 +1,20 @@
-import type {
-	AgentRuntimeCapabilities,
-	CodexSpeed,
-	EventFrame,
-	ModelInfo,
-	QueueState,
-	SessionContextInfo,
-	SessionProgressState,
-	SessionRunState,
-	SessionSnapshot,
-	SessionSummary,
-	SubagentInfo,
-	UiRequest,
+import {
+	type AgentRuntimeCapabilities,
+	type CodexSpeed,
+	type EventFrame,
+	type KnownMessages,
+	knownMessages,
+	type ModelInfo,
+	type QueueState,
+	type SessionContextInfo,
+	type SessionProgressState,
+	type SessionRunState,
+	type SessionSnapshot,
+	type SessionSummary,
+	type SubagentInfo,
+	type TranscriptPage,
+	type TranscriptUsage,
+	type UiRequest,
 } from "@pier/protocol";
 import type { AnyMessage, AssistantMessage, ThinkingPart, ToolCallPart } from "./messages.ts";
 
@@ -48,8 +52,15 @@ export interface ChatState {
 	loaded: boolean;
 	seq: number;
 	epoch?: string;
-	/** Finalized transcript messages. */
+	/** Finalized transcript messages; without the first `omittedMessages` of them. */
 	messages: AnyMessage[];
+	/**
+	 * Messages at the start of the transcript this state does not hold (1.85): the snapshot left
+	 * them out, and `session.messages` reads them: `messages[0]` is the message at this index.
+	 */
+	omittedMessages?: number;
+	/** Token usage of the omitted messages (1.85), so the whole session's usage still shows. */
+	omittedUsage?: TranscriptUsage;
 	/** Assistant message currently being streamed. */
 	streaming?: AssistantMessage;
 	tools: Record<string, ToolExecution>;
@@ -112,10 +123,25 @@ export function initialChatState(sessionId: string, session?: SessionSummary): C
 
 /** Replace the state with a snapshot (keeps client-local notices). */
 export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): ChatState {
-	// A snapshot that leaves out the transcript prefix the client said it has (1.27).
-	const from = snapshot.messagesFrom ?? 0;
-	if (from > state.messages.length) return { ...state, needsResync: true };
-	const messages = [...state.messages.slice(0, from), ...(snapshot.messages as AnyMessage[])];
+	let messages: AnyMessage[];
+	let omitted = 0;
+	let omittedUsage: TranscriptUsage | undefined;
+	if (snapshot.omittedMessages) {
+		// Only the end of a long transcript (1.85); the rest is read when wanted.
+		messages = [...(snapshot.messages as AnyMessage[])];
+		omitted = snapshot.omittedMessages;
+		omittedUsage = snapshot.omittedUsage;
+	} else {
+		// A snapshot that leaves out the transcript prefix the client said it has (1.27).
+		const from = snapshot.messagesFrom ?? 0;
+		const start = state.omittedMessages ?? 0;
+		if (from && (from < start || from > start + state.messages.length)) return { ...state, needsResync: true };
+		messages = [...(from ? state.messages.slice(0, from - start) : []), ...(snapshot.messages as AnyMessage[])];
+		if (from) {
+			omitted = start;
+			omittedUsage = state.omittedUsage;
+		}
+	}
 	const tools: Record<string, ToolExecution> = {};
 	const streaming = snapshot.streamingMessage as AssistantMessage | undefined;
 	const calls = new Map<string, ToolCallPart>();
@@ -136,6 +162,8 @@ export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): Chat
 		seq: snapshot.seq,
 		epoch: snapshot.epoch,
 		messages,
+		...(omitted ? { omittedMessages: omitted } : {}),
+		...(omitted && omittedUsage ? { omittedUsage } : {}),
 		tools,
 		runState: snapshot.session.state,
 		pendingUi: [...snapshot.pendingUi],
@@ -159,6 +187,42 @@ export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): Chat
 	if (snapshot.suggestion) next.suggestion = snapshot.suggestion;
 	if (snapshot.progress) next.progress = snapshot.progress;
 	return next;
+}
+
+/**
+ * What the state holds of the transcript, for `session.subscribe`'s `known` (1.27): its messages
+ * counted from the start of the transcript, including the omitted ones it does not hold (1.85).
+ */
+export function knownTranscript(state: ChatState): KnownMessages | undefined {
+	const known = knownMessages(state.messages);
+	return known && { count: known.count + (state.omittedMessages ?? 0), fingerprint: known.fingerprint };
+}
+
+/**
+ * Put earlier messages of the transcript (`session.messages`, 1.85) in front of the ones the state
+ * holds. `before` and `first` are the omitted count and first message the request was made for;
+ * when the state moved on since (a new snapshot), it stays as it is.
+ */
+export function prependMessages(
+	state: ChatState,
+	page: TranscriptPage,
+	before: number,
+	first: AnyMessage | undefined,
+): ChatState {
+	if ((state.omittedMessages ?? 0) !== before || state.messages[0] !== first) return state;
+	if (page.start < 0 || page.start >= before || page.messages.length !== before - page.start) return state;
+	const { omittedMessages: _o, omittedUsage: _u, ...rest } = state;
+	return {
+		...rest,
+		messages: [...(page.messages as AnyMessage[]), ...state.messages],
+		...(page.start ? { omittedMessages: page.start } : {}),
+		...(page.start && page.omittedUsage ? { omittedUsage: page.omittedUsage } : {}),
+	};
+}
+
+/** Whether the session has a conversation yet: a user or assistant message, held or omitted (1.85). */
+export function hasConversation(state: ChatState): boolean {
+	return (state.omittedMessages ?? 0) > 0 || state.messages.some((m) => m.role === "user" || m.role === "assistant");
 }
 
 /** `state` without its prompt suggestion (the same object when it has none). */

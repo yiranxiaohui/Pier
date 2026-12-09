@@ -44,6 +44,8 @@ export class Connection implements SessionSubscriber {
 	readonly connectionId = randomUUID();
 	authenticated = false;
 	client: ClientInfo | undefined;
+	/** Whether the client takes larger transcript images as references (`host.hello`, 1.85). */
+	imageRefs = false;
 	readonly subscriptions = new Set<ManagedSession>();
 	private coalescer: DeltaCoalescer | undefined;
 	private closed = false;

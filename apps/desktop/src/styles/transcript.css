@@ -342,6 +342,38 @@ button.user-edit-cancel {
 	color: var(--accent-text);
 }
 
+/* Earlier messages of a long transcript load on scrolling up (1.85); the button reads them at once. */
+.transcript-earlier {
+	display: flex;
+	justify-content: center;
+	margin: 0 0 18px;
+}
+
+.transcript-earlier button {
+	gap: 6px;
+	padding: 5px 12px;
+	border-radius: 999px;
+	font-size: 12px;
+	color: var(--text-faint);
+}
+
+/* A transcript image on its way from the session's computer, the size it will take. */
+.message-image.image-pending {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	max-width: 100%;
+	color: var(--text-faint);
+	background: var(--bg-hover);
+	cursor: default;
+}
+
+.message-image.image-pending button {
+	gap: 4px;
+	padding: 3px 8px;
+	font-size: 12px;
+}
+
 /* ---- thinking -------------------------------------------------------------------- */
 
 .thinking {

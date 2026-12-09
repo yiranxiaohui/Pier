@@ -187,6 +187,9 @@ function handoffSourceOf(block: HandoffBlock): HandoffSource {
 /** Unauthenticated connections are closed after this long without a successful `host.hello`. */
 export const HELLO_TIMEOUT_MS = 10_000;
 
+/** Messages `session.messages` returns when the client does not say how many (1.85). */
+const DEFAULT_TRANSCRIPT_PAGE = 100;
+
 /**
  * How long `session.abort` waits for the run to stop. Past it the request fails with `TIMEOUT`, so
  * that the client says the agent did not stop instead of waiting until its own request times out.
@@ -1383,8 +1386,9 @@ export class PierHost implements RequestHandler {
 		sinceSeq?: number,
 		epoch?: string,
 		known?: KnownMessages,
+		tail?: number,
 	) {
-		const pending = session.subscribe(ctx.connection, sinceSeq, epoch, known);
+		const pending = session.subscribe(ctx.connection, sinceSeq, epoch, known, tail);
 		ctx.connection.subscriptions.add(session);
 		ctx.after(pending.start);
 		return pending.result;
@@ -1579,6 +1583,7 @@ export class PierHost implements RequestHandler {
 				ctx.connection.authenticated = true;
 				ctx.connection.client = params.client;
 				ctx.connection.setCoalesceWindow(params.coalesceMs ?? 0);
+				ctx.connection.imageRefs = params.imageRefs === true;
 				return {
 					protocolVersion: PROTOCOL_VERSION,
 					host: this.info(),
@@ -2036,6 +2041,7 @@ export class PierHost implements RequestHandler {
 					params.sinceSeq,
 					params.epoch,
 					params.known,
+					params.tail,
 				);
 			},
 			"session.unsubscribe": (ctx, params) => {
@@ -2044,7 +2050,21 @@ export class PierHost implements RequestHandler {
 				ctx.connection.subscriptions.delete(session);
 				return { unsubscribed: session.unsubscribe(ctx.connection.connectionId) };
 			},
-			"session.snapshot": (_ctx, params) => this.pool.require(params.sessionId).snapshot(),
+			"session.snapshot": (ctx, params) =>
+				this.pool.require(params.sessionId).snapshot(undefined, {
+					...(params.tail ? { tail: params.tail } : {}),
+					...(ctx.connection.imageRefs ? { imageRefs: true } : {}),
+				}),
+			"session.messages": (ctx, params) =>
+				this.pool
+					.require(params.sessionId)
+					.messagesBefore(
+						params.before,
+						params.limit ?? DEFAULT_TRANSCRIPT_PAGE,
+						params.fingerprint,
+						ctx.connection.imageRefs,
+					),
+			"session.image": (_ctx, params) => this.pool.require(params.sessionId).image(params.ref),
 			"session.commands": async (_ctx, params) => ({
 				commands: await this.pool.require(params.sessionId).commands(),
 			}),
@@ -2077,8 +2097,10 @@ export class PierHost implements RequestHandler {
 				return { aborted: true as const };
 			},
 			"session.compact": (_ctx, params) => this.pool.require(params.sessionId).compact(params.instructions),
-			"session.subagentTranscript": (_ctx, params) =>
-				this.pool.require(params.sessionId).subagentTranscript(params.subagentId, params.from ?? 0),
+			"session.subagentTranscript": (ctx, params) =>
+				this.pool
+					.require(params.sessionId)
+					.subagentTranscript(params.subagentId, params.from ?? 0, ctx.connection.imageRefs),
 			"session.subagentStop": async (_ctx, params) => ({
 				stopped: await this.pool.require(params.sessionId).stopSubagents(params.subagentId),
 			}),
