@@ -27,7 +27,7 @@ import { type StunServer, startStunServer } from "./stun.ts";
 
 export type { RegistrationPolicy, RelaySettings } from "./store.ts";
 
-export const RELAY_VERSION = "0.3.26";
+export const RELAY_VERSION = "0.3.27";
 
 export interface RelayServerOptions {
 	/** TCP port for HTTP / WebSocket (default 7480; 0 picks a free port). */

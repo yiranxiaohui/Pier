@@ -54,7 +54,7 @@ import {
 import { RemoteTerminal } from "./terminal.ts";
 import { peerConnectionFactory } from "./webrtc.ts";
 
-export const APP_VERSION = "0.3.26";
+export const APP_VERSION = "0.3.27";
 
 /** Live session subscriptions kept for quick back-and-forth navigation. */
 /** The first message of a session that continues another one with another agent (1.81). */
