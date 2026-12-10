@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-/** Native resources shared by the desktop and mobile managers (1.38). */
-export const ResourceRuntimeSchema = z.enum(["pi", "claude-code", "codex"]);
+/** Native resources shared by the desktop and mobile managers (1.38; OpenCode since 1.86). */
+export const ResourceRuntimeSchema = z.enum(["pi", "claude-code", "codex", "opencode"]);
 export type ResourceRuntime = z.infer<typeof ResourceRuntimeSchema>;
 export const ResourceScopeSchema = z.enum(["user", "project", "local"]);
 export type ResourceScope = z.infer<typeof ResourceScopeSchema>;

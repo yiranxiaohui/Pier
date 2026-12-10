@@ -30,6 +30,9 @@ import {
 	codexRelayChanges,
 	codexRelayRemovalChanges,
 	codexRelayState,
+	openCodeRelayChanges,
+	openCodeRelayRemovalChanges,
+	openCodeRelayState,
 	type RelayGroup,
 	type RelayKeyOwner,
 	relayModels,
@@ -98,7 +101,8 @@ function SiteHeader({ site }: { site: AccountSite }) {
 			<div className="provider-main">
 				<div className="account-hero-title">{site.name}</div>
 				<div className="muted small">
-					Pier 的模型服务由{site.name}提供。登录后可以查看余额，并把各分组的令牌一键配置到 pi、Claude Code 或 Codex。
+					Pier 的模型服务由{site.name}提供。登录后可以查看余额，并把各分组的令牌一键配置到 pi、Claude Code、Codex 或
+					OpenCode。
 				</div>
 			</div>
 		</div>
@@ -662,17 +666,18 @@ function ratioText(ratio: NewApiGroup["ratio"]): string | undefined {
 	return typeof ratio === "number" ? `${Number(ratio.toFixed(4))} 倍率` : String(ratio);
 }
 
-/** Claude Code's and Codex's user configuration on the managed computer, when it could be read. */
+/** The agents' user configuration on the managed computer, when it could be read. */
 interface AgentConfigs {
 	claude?: AgentConfigResult | undefined;
 	codex?: AgentConfigResult | undefined;
+	opencode?: AgentConfigResult | undefined;
 }
 
 /** Pointing Claude Code and Codex at a group needs protocol 1.25 (key references in `agentConfig.update`). */
 const AGENT_RELAY_MINOR = 25;
 
-/** Read both user files, again whenever Pier changes one of them. */
-function useAgentConfigs(enabled: boolean): AgentConfigs | undefined {
+/** Read the supported user files, again whenever Pier changes one of them. */
+function useAgentConfigs(enabled: boolean, openCodeSupported: boolean): AgentConfigs | undefined {
 	const store = useStore();
 	const version = useAppState((s) => s.agentConfigVersion);
 	const node = useAppState((s) => s.settingsNode);
@@ -687,13 +692,14 @@ function useAgentConfigs(enabled: boolean): AgentConfigs | undefined {
 		void Promise.all([
 			store.getAgentConfig("claude-code").catch(() => undefined),
 			store.getAgentConfig("codex").catch(() => undefined),
-		]).then(([claude, codex]) => {
-			if (live) setConfigs({ claude, codex });
+			openCodeSupported ? store.getAgentConfig("opencode").catch(() => undefined) : undefined,
+		]).then(([claude, codex, opencode]) => {
+			if (live) setConfigs({ claude, codex, opencode });
 		});
 		return () => {
 			live = false;
 		};
-	}, [store, enabled, version, node]);
+	}, [store, enabled, openCodeSupported, version, node]);
 	return configs;
 }
 
@@ -987,14 +993,16 @@ function ClaudeRelayRow({
 	);
 }
 
-/** Add the group as a Codex provider with the token and make it Codex's current one. */
-function CodexRelayRow({
+/** Configure a named provider and its default model on the managed computer. */
+function ProviderRelayRow({
+	runtime,
 	group,
 	loaded,
 	config,
 	takeToken,
 	onRemoved,
 }: {
+	runtime: "codex" | "opencode";
 	group: RelayGroup;
 	/** The group's models are known (otherwise they are read from the token when writing). */
 	loaded: boolean;
@@ -1004,8 +1012,11 @@ function CodexRelayRow({
 	onRemoved: () => void;
 }) {
 	const store = useStore();
-	const models = codexModels(group);
-	const state = codexRelayState(userSettings(config), group);
+	const openCode = runtime === "opencode";
+	const label = openCode ? "OpenCode" : "Codex";
+	const modelsOf = openCode ? (g: RelayGroup) => g.models.map(({ id }) => ({ id, suited: true })) : codexModels;
+	const models = modelsOf(group);
+	const state = (openCode ? openCodeRelayState : codexRelayState)(userSettings(config), group);
 	const initial =
 		(state.current && state.model && models.some((m) => m.id === state.model) ? state.model : undefined) ??
 		models[0]?.id ??
@@ -1016,28 +1027,34 @@ function CodexRelayRow({
 	const busy = action.busy || removal.busy;
 	const error = action.error ?? removal.error;
 	const chosen = models.find((m) => m.id === model) ?? models[0];
-	const path = userPath(config, "~/.codex/config.toml");
+	const path = userPath(config, openCode ? "~/.config/opencode/opencode.json" : "~/.codex/config.toml");
 	const unusable = loaded && !models.length;
 
 	const write = () =>
 		void action.run(async () => {
 			removal.setError(undefined);
 			const used = await takeToken();
-			const target = withTokenModels(group, used);
-			const list = codexModels(target);
-			const pick = list.find((m) => m.id === model) ?? list[0];
+			const target = withTokenModels(openCode ? { ...group, models: [] } : group, used);
+			const list = modelsOf(target);
+			const pick = list.find((m) => m.id === chosen?.id) ?? (openCode && chosen ? undefined : list[0]);
+			if (!pick && openCode && chosen) throw new Error(`所选令牌当前无法使用 ${chosen.id}，请重新选择模型`);
 			if (!pick) throw new Error(`${group.name} 没有返回可用的模型`);
-			await store.updateAgentUserConfig("codex", codexRelayChanges(target, used.keyRef, pick.id));
-			store.toast("info", `已把 Codex 接入${group.name}（${pick.id}），新建的会话生效`);
+			const changes = openCode
+				? openCodeRelayChanges(target, used.keyRef, pick.id, userSettings(await store.getAgentConfig(runtime)))
+				: codexRelayChanges(target, used.keyRef, pick.id);
+			await store.updateAgentUserConfig(runtime, changes);
+			store.toast("info", `已把 ${label} 接入${group.name}（${pick.id}），新建的会话生效`);
 		});
 
 	const remove = () =>
 		void removal.run(async () => {
 			action.setError(undefined);
-			const changes = codexRelayRemovalChanges(group, userSettings(config));
+			const changes = openCode
+				? openCodeRelayRemovalChanges(group, userSettings(await store.getAgentConfig(runtime)))
+				: codexRelayRemovalChanges(group, userSettings(config));
 			if (!changes.length) return;
 			onRemoved();
-			await store.updateAgentUserConfig("codex", changes);
+			await store.updateAgentUserConfig(runtime, changes);
 			store.toast("info", `已从 ${path} 移除服务商 ${group.id}，新建的会话生效`);
 		});
 
@@ -1046,14 +1063,16 @@ function CodexRelayRow({
 			<div className="provider-row account-agent-row">
 				<div className="provider-main">
 					<div className="provider-name">
-						Codex
+						{label}
 						{state.current ? <InUse /> : state.defined ? <InUse label="已添加" /> : null}
 						<NotInstalled config={config} />
 					</div>
 					<div className="muted small">
-						{chosen && !chosen.suited
-							? "Codex 用 Responses API 调用模型，这个模型的渠道需要支持它（OpenAI 类模型最合适）。"
-							: `在 ${path} 中添加服务商 ${group.id}（Responses API）并设为当前，同时设置默认模型。`}
+						{openCode
+							? `将分组模型添加到 ${path}，使用所选令牌并设置默认模型。`
+							: chosen && !chosen.suited
+								? "Codex 用 Responses API 调用模型，这个模型的渠道需要支持它（OpenAI 类模型最合适）。"
+								: `在 ${path} 中添加服务商 ${group.id}（Responses API）并设为当前，同时设置默认模型。`}
 					</div>
 				</div>
 				<div className="row-actions">
@@ -1096,7 +1115,7 @@ function CodexRelayRow({
 	);
 }
 
-/** Where a group is configured: pi's provider, Claude Code's and Codex's user configuration. */
+/** Where a group is configured: pi's provider, The agents' user configuration. */
 interface GroupTargets {
 	provider?: ProviderInfo | undefined;
 	relay: RelayGroup;
@@ -1108,6 +1127,7 @@ interface GroupTargets {
 	codex: boolean;
 	/** Codex has a provider entry for the group (even when it is not the current one). */
 	codexDefined: boolean;
+	openCodeDefined: boolean;
 }
 
 /** Whose token Claude Code sends: this group's or another group's, when it is one of the account's. */
@@ -1159,6 +1179,7 @@ function groupTargets(
 		claudeOwner,
 		codex: codex?.current ?? false,
 		codexDefined: codex?.defined ?? false,
+		openCodeDefined: openCodeRelayState(userSettings(agents?.opencode), relay).defined,
 	};
 }
 
@@ -1182,7 +1203,7 @@ function GroupRow({
 	provider?: ProviderInfo | undefined;
 	/** Why pi's providers could not be read (e.g. pi is not installed); the group works without pi. */
 	piUnavailable?: string | undefined;
-	/** Claude Code's and Codex's configuration, when the host can point them at the group. */
+	/** Agent configurations available on the selected Host. */
 	agents?: AgentConfigs | undefined;
 	/** Just added: open the choice of where to configure it. */
 	fresh?: boolean;
@@ -1199,19 +1220,18 @@ function GroupRow({
 	const [open, setOpen] = useState(fresh === true);
 	const [confirmRemove, setConfirmRemove] = useState(false);
 	const removal = useAction();
-	// Models read from a token, for Claude Code and Codex while the group is not added to pi.
-	const [fetched, setFetched] = useState<RelayGroup["models"] | undefined>();
-	const [fetchError, setFetchError] = useState<string | undefined>();
-	const fetching = useRef(false);
+	// Model access can differ between two tokens in the same group.
+	const [fetched, setFetched] = useState<{ tokenId: number; models?: RelayGroup["models"]; error?: string }>();
 	const chooseToken = (value: number | "new") => {
 		saveAccountTokenChoice(selectionKey, value);
 		setChoice(value);
-		setFetchError(undefined);
 	};
 	const selected = resolveAccountTokenChoice(choice, entry.tokens);
+	const tokenData = fetched?.tokenId === selected ? fetched : undefined;
+	const fetchError = tokenData?.error;
 	const ratio = ratioText(entry.ratio);
-	const targets = groupTargets(entry, overview, provider, agents, fetched);
-	const configured = provider !== undefined || targets.claude || targets.codexDefined;
+	const targets = groupTargets(entry, overview, provider, agents, tokenData?.models);
+	const configured = provider !== undefined || targets.claude || targets.codexDefined || targets.openCodeDefined;
 
 	/** A key reference for the chosen token, creating the token first when asked to. */
 	const takeToken = async (): Promise<TakenToken> => {
@@ -1224,27 +1244,33 @@ function GroupRow({
 		} else tokenId = selected;
 		const used = await store.account("account.useToken", { tokenId });
 		const models = tokenRelayModels(used.models);
-		if (models.length) setFetched(models);
+		if (models.length) setFetched({ tokenId, models });
 		return used;
 	};
 
-	// Claude Code and Codex need the group's models: read them from an existing token (a new one
-	// is created only when the user configures something).
-	const needModels = open && agents !== undefined && !targets.loaded && selected !== "new" && !fetchError;
+	// OpenCode publishes the chosen token's exact catalog. A new token is created only on "接入".
+	const needModels =
+		open && selected !== "new" && agents !== undefined && (!targets.loaded || !!agents.opencode) && !tokenData;
 	useEffect(() => {
-		if (!needModels || fetching.current || typeof selected !== "number") return;
-		fetching.current = true;
+		if (!needModels || typeof selected !== "number") return;
+		let live = true;
 		void store
 			.account("account.useToken", { tokenId: selected })
 			.then((used) => {
+				if (!live) return;
 				const models = tokenRelayModels(used.models);
-				if (models.length) setFetched(models);
-				else setFetchError(used.modelsError ?? "这个令牌没有返回可用的模型");
+				setFetched(
+					models.length
+						? { tokenId: selected, models }
+						: { tokenId: selected, error: used.modelsError ?? "这个令牌没有返回可用的模型" },
+				);
 			})
-			.catch((e: unknown) => setFetchError(errorText(e)))
-			.finally(() => {
-				fetching.current = false;
+			.catch((e: unknown) => {
+				if (live) setFetched({ tokenId: selected, error: errorText(e) });
 			});
+		return () => {
+			live = false;
+		};
 	}, [store, needModels, selected]);
 
 	return (
@@ -1259,6 +1285,7 @@ function GroupRow({
 						{provider ? <span className="mini-tag accent">pi</span> : null}
 						{targets.claude ? <span className="mini-tag accent">Claude Code</span> : null}
 						{targets.codex ? <span className="mini-tag accent">Codex</span> : null}
+						{targets.openCodeDefined ? <span className="mini-tag accent">OpenCode</span> : null}
 					</div>
 					<div className="muted small">
 						{[
@@ -1289,11 +1316,11 @@ function GroupRow({
 						className={["account-agents-toggle", open ? "open" : "", configured || open ? "" : "primary"]
 							.filter(Boolean)
 							.join(" ")}
-						title={agents ? "选择把这个分组配置到 pi、Claude Code 或 Codex" : "把这个分组配置到 pi"}
+						title="选择要接入这个分组的 Agent"
 						aria-expanded={open}
 						onClick={() => setOpen((v) => !v)}
 					>
-						{agents ? "配置到 pi / Claude Code / Codex" : "配置到 pi"}
+						{agents ? "配置到 Agent" : "配置到 pi"}
 						<IconChevronDown size={12} className="account-agents-chevron" />
 					</button>
 					{onRemove ? (
@@ -1309,8 +1336,8 @@ function GroupRow({
 										? "再次点击确认移除"
 										: configured
 											? piUnavailable
-												? "移除此分组，并清除它在 Claude Code 和 Codex 中的接入配置（无法读取 pi 的配置，不会改动 pi）"
-												: "移除此分组，并清除它在 pi、Claude Code 和 Codex 中的接入配置"
+												? "移除此分组，并清除已读取的 Agent 接入配置（pi 配置不可用）"
+												: "移除此分组及其 Agent 接入配置"
 											: "从列表移除此分组"
 							}
 							onBlur={() => setConfirmRemove(false)}
@@ -1362,7 +1389,8 @@ function GroupRow({
 								takeToken={takeToken}
 								onRemoved={onKeep}
 							/>
-							<CodexRelayRow
+							<ProviderRelayRow
+								runtime="codex"
 								key={`codex-${targets.loaded}`}
 								group={targets.relay}
 								loaded={targets.loaded}
@@ -1370,6 +1398,17 @@ function GroupRow({
 								takeToken={takeToken}
 								onRemoved={onKeep}
 							/>
+							{agents.opencode ? (
+								<ProviderRelayRow
+									runtime="opencode"
+									key={`opencode-${selected}-${!!tokenData?.models}`}
+									group={{ ...targets.relay, models: tokenData?.models ?? [] }}
+									loaded={tokenData?.models !== undefined}
+									config={agents.opencode}
+									takeToken={takeToken}
+									onRemoved={onKeep}
+								/>
+							) : null}
 						</>
 					) : null}
 					<p className="muted small">
@@ -1380,8 +1419,8 @@ function GroupRow({
 						) : fetchError ? (
 							`读取模型失败：${fetchError}。接入时会再读取一次。`
 						) : null}
-						使用上方选择的令牌，密钥由 Pier Host 直接写入配置（Claude Code / Codex 的配置文件与终端中的 claude / codex
-						共用）。之后可以在「Agent 配置」中查看和修改。
+						使用上方选择的令牌，密钥由 Pier Host 直接写入配置，与终端中的对应 Agent 共用。之后可以在「Agent
+						配置」中查看和修改。
 					</p>
 				</div>
 			) : null}
@@ -1458,7 +1497,7 @@ function Dashboard({
 	const target = useSettingsTarget();
 	const [confirm, setConfirm] = useState(false);
 	const agentsSupported = !target.hostInfo || hostSpeaksMinor(target.hostInfo, AGENT_RELAY_MINOR);
-	const agents = useAgentConfigs(agentsSupported);
+	const agents = useAgentConfigs(agentsSupported, hostSpeaksMinor(target.hostInfo, 62));
 	const { site, user } = overview;
 	const entries = useMemo(() => groupEntries(overview), [overview]);
 	const byId = new Map(providers?.providers.map((p) => [p.id, p]));
@@ -1471,7 +1510,7 @@ function Dashboard({
 	const providerOf = (entry: GroupEntry) => findYunlianGroupProvider(byId, entry.name, groupNames, site.name);
 	const isConfigured = (entry: GroupEntry) => {
 		const targets = groupTargets(entry, overview, providerOf(entry), agents);
-		return targets.provider !== undefined || targets.claude || targets.codexDefined;
+		return targets.provider !== undefined || targets.claude || targets.codexDefined || targets.openCodeDefined;
 	};
 	const shown = entries.filter((e) => isConfigured(e) || picked.includes(e.name));
 	const addable = entries.filter((e) => !e.unavailable && !isConfigured(e) && !picked.includes(e.name));
@@ -1611,7 +1650,7 @@ function Dashboard({
 				<p className="muted small settings-note">
 					这里列出已添加和已配置的分组。点「添加分组」选择要使用的分组，再选择它的令牌（或新建令牌），然后选择配置到哪个
 					Agent： pi（添加为服务商「{site.name} · 分组名」，可以在「Agent 配置 → pi → 模型与服务商」中查看和编辑）
-					{agents ? "、Claude Code 或 Codex（写入它们的用户配置文件），同一个分组可以同时接入多个。" : "。"}
+					{agents ? "，或写入下方所选 Agent 的用户配置。同一个分组可以同时接入多个 Agent。" : "。"}
 				</p>
 				<div className="provider-list">
 					{picking && addable.length ? (
@@ -1679,6 +1718,13 @@ function Dashboard({
 									const codexChanges = agents?.codex ? codexRelayRemovalChanges(relay, userSettings(agents.codex)) : [];
 									if (claudeChanges.length) await store.updateAgentUserConfig("claude-code", claudeChanges);
 									if (codexChanges.length) await store.updateAgentUserConfig("codex", codexChanges);
+									if (agents?.opencode) {
+										const changes = openCodeRelayRemovalChanges(
+											relay,
+											userSettings(await store.getAgentConfig("opencode")),
+										);
+										if (changes.length) await store.updateAgentUserConfig("opencode", changes);
+									}
 									const provider = providerOf(entry);
 									if (provider?.custom) await store.removeAccountGroupProvider(provider);
 									setPicked((list) => list.filter((name) => name !== entry.name));

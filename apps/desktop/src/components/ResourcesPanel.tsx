@@ -6,6 +6,7 @@ import {
 	pluginContentsLabel,
 	RESOURCE_RUNTIME_LABEL,
 	RESOURCE_SCOPE_LABEL,
+	resourceRuntimes,
 } from "@pier/client";
 import type {
 	McpServerInfo,
@@ -25,7 +26,6 @@ import { Modal } from "./Modal.tsx";
 import { Select } from "./Select.tsx";
 import { SettingRow, SettingsCard, SettingsGroup, Switch } from "./SettingsUi.tsx";
 
-const RUNTIMES: ResourceRuntime[] = ["pi", "claude-code", "codex"];
 type ResourceTab = "skills" | "mcp" | "plugins";
 const TAB_LABEL: Record<ResourceTab, string> = { skills: "Skills", mcp: "MCP", plugins: "插件" };
 const LIST_METHOD = { skills: "skills.list", mcp: "mcp.list", plugins: "plugins.list" } as const;
@@ -37,7 +37,9 @@ export function ResourcesSettings() {
 	const workspaces = useSettingsWorkspaces();
 	const version = useAppState((s) => s.agentConfigVersion + s.extensionsVersion);
 	const info = useAppState((s) => s.nodes[s.settingsNode]?.hostInfo);
-	const [runtime, setRuntime] = useState<ResourceRuntime>("pi");
+	const runtimes = resourceRuntimes(Boolean(hostSpeaksMinor(info, 86)));
+	const [selectedRuntime, setRuntime] = useState<ResourceRuntime>("pi");
+	const runtime = runtimes.includes(selectedRuntime) ? selectedRuntime : "pi";
 	const [selectedTab, setTab] = useState<ResourceTab>("skills");
 	const [workspaceId, setWorkspaceId] = useState("");
 	const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -139,11 +141,10 @@ export function ResourcesSettings() {
 	return (
 		<>
 			<p className="settings-intro">
-				管理这台电脑上 pi、Claude Code 与 Codex 的技能和 MCP 服务器，以及 Claude Code 的插件。选择 Agent
-				后可查看全局配置及工作区配置。
+				管理所选 Agent 的技能和 MCP 服务器，以及 Claude Code 的插件。选择 Agent 后可查看全局配置及工作区配置。
 			</p>
 			<div className="segmented extension-tabs" role="tablist" aria-label="Agent">
-				{RUNTIMES.map((r) => (
+				{runtimes.map((r) => (
 					<button
 						type="button"
 						role="tab"
@@ -775,14 +776,13 @@ function McpEditor({
 						onChange={(transport) => setDraft((old) => ({ ...old, transport }))}
 						options={[
 							...(server &&
-							runtime === "pi" &&
-							server.scope === "project" &&
+							(runtime === "opencode" || (runtime === "pi" && server.scope === "project")) &&
 							!server.config.command &&
 							!server.config.url
-								? [{ value: "inherit" as const, label: "继承同名全局服务器" }]
+								? [{ value: "inherit" as const, label: "继承同名服务器" }]
 								: []),
 							{ value: "stdio", label: "stdio（启动本地程序）" },
-							{ value: "http", label: "Streamable HTTP" },
+							{ value: "http", label: runtime === "opencode" ? "远程（HTTP / SSE）" : "Streamable HTTP" },
 							...(runtime === "claude-code" ? [{ value: "sse" as const, label: "SSE" }] : []),
 						]}
 					/>
@@ -794,7 +794,9 @@ function McpEditor({
 						{field("env", "环境变量（JSON）", true)}
 					</>
 				) : draft.transport === "inherit" ? (
-					<p className="muted small">继承全局连接配置，仅修改启用状态与工具展示方式。</p>
+					<p className="muted small">
+						{runtime === "opencode" ? "继承同名服务器的连接配置。" : "继承全局连接配置，仅修改启用状态与工具展示方式。"}
+					</p>
 				) : (
 					<>
 						{field("url", "服务器 URL", false, "https://example.com/mcp")}

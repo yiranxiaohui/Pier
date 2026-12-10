@@ -68,7 +68,11 @@ async function startHarness(site: string | AccountLine[]): Promise<Harness> {
 				localToken: TOKEN,
 				remote: { enabled: false },
 				...(typeof site === "string" ? { accountSite: site } : { accountLines: site }),
-				agentConfigDirs: { "claude-code": join(root, "claude"), codex: join(root, "codex") },
+				agentConfigDirs: {
+					"claude-code": join(root, "claude"),
+					codex: join(root, "codex"),
+					opencode: join(root, "opencode"),
+				},
 			});
 			const gateway = await startLocalGateway(host);
 			const connect = async () => {
@@ -447,7 +451,7 @@ describe("personal center", () => {
 		expect(await t.client.request("account.logout", {})).toEqual({ loggedOut: false });
 	});
 
-	it("writes a group's key into Claude Code and Codex from a key reference", async () => {
+	it("writes a group's key into Claude Code, Codex and OpenCode from a key reference", async () => {
 		await start({ variant: "modern" });
 		await t.client.request("account.login", { username: "alice", password: PASSWORD });
 		const used = await t.client.request("account.useToken", { tokenId: 2 });
@@ -495,6 +499,13 @@ describe("personal center", () => {
 		expect(readFileSync(join(t.root, "codex", "config.toml"), "utf8")).toContain(
 			`experimental_bearer_token = "sk-${TOKEN_KEY_B}"`,
 		);
+		await t.client.request("agentConfig.update", {
+			runtime: "opencode",
+			scope: "user",
+			changes: [{ path: ["provider", "yunlian-vip", "options", "apiKey"], apiKeyRef: used.keyRef }],
+		});
+		const openCode = JSON.parse(readFileSync(join(t.root, "opencode", "opencode.json"), "utf8"));
+		expect(openCode.provider["yunlian-vip"].options.apiKey).toBe(`sk-${TOKEN_KEY_B}`);
 	});
 
 	it("registers with an email code and signs in", async () => {

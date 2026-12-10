@@ -11,6 +11,9 @@ import {
 	codexRelayRemovalChanges,
 	codexRelayState,
 	maskedKeyMatches,
+	openCodeRelayChanges,
+	openCodeRelayRemovalChanges,
+	openCodeRelayState,
 	type RelayGroup,
 	relayModels,
 	tokenRelayModels,
@@ -35,6 +38,43 @@ const group: RelayGroup = {
 		],
 	}),
 };
+
+describe("pointing OpenCode at a group", () => {
+	it("maps mixed catalogs to native endpoints, retains model limits and uses a host key reference", () => {
+		const settings = { provider: { [group.id]: { models: { "gpt-5": { limit: { context: 100000 } } } } } };
+		const edits = openCodeRelayChanges(group, "key-ref", "gpt-5-codex", settings);
+		const field = (path: string[]) => edits.find((e) => JSON.stringify(e.path) === JSON.stringify(path));
+		expect(field(["model"])?.value).toBe(`${group.id}/gpt-5-codex`);
+		expect(field(["provider", group.id, "options", "apiKey"])).toEqual({
+			path: ["provider", group.id, "options", "apiKey"],
+			apiKeyRef: "key-ref",
+		});
+		expect(field(["provider", group.id, "options", "baseURL"])).not.toHaveProperty("value");
+		expect(field(["provider", group.id, "models"])?.value).toMatchObject({
+			"gpt-5": {
+				limit: { context: 100000 },
+				provider: { npm: "@ai-sdk/openai-compatible", api: "https://api.example.com/v1" },
+			},
+			"gpt-5-codex": { provider: { npm: "@ai-sdk/openai", api: "https://api.example.com/v1" } },
+			"claude-sonnet-4-5-20250929": { provider: { npm: "@ai-sdk/anthropic", api: "https://api.example.com/v1" } },
+			"gemini-2.5-pro": { provider: { npm: "@ai-sdk/google", api: "https://api.example.com/v1beta" } },
+		});
+	});
+	it("keeps model IDs containing slashes and removes only this group's selections", () => {
+		const settings = {
+			model: `${group.id}/org/model`,
+			small_model: "another-group/fast",
+			enabled_providers: [group.id, "other"],
+			provider: { [group.id]: {}, other: {} },
+		};
+		expect(openCodeRelayState(settings, group)).toEqual({ defined: true, current: true, model: "org/model" });
+		expect(openCodeRelayRemovalChanges(group, settings)).toEqual([
+			{ path: ["provider", group.id] },
+			{ path: ["model"] },
+			{ path: ["enabled_providers"], value: ["other"] },
+		]);
+	});
+});
 
 describe("pointing Claude Code at a group", () => {
 	it("offers the Anthropic models and picks the newest of each family", () => {

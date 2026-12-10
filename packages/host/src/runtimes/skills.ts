@@ -21,6 +21,7 @@ import {
 	type SkillDocument,
 	type SkillInfo,
 } from "@pier/protocol";
+import { openCodePermissions, openCodeSkillEnabled, openCodeSkillPermission } from "../opencode/skill-permissions.ts";
 import type { ExtensionManager, ExtensionTarget } from "../pi/extensions.ts";
 import type { AgentConfigFiles } from "./agent-config.ts";
 import type { ClaudePlugins } from "./claude-plugins.ts";
@@ -97,8 +98,28 @@ function safe(path: string, root: string): boolean {
 
 export class SkillManager {
 	constructor(private readonly options: Options) {}
-	private roots(runtime: ResourceRuntime, target?: ExtensionTarget): SkillRoot[] {
+	private roots(runtime: Exclude<ResourceRuntime, "pi">, target?: ExtensionTarget): SkillRoot[] {
 		const { home, configs } = this.options;
+		if (runtime === "opencode") {
+			const roots: SkillRoot[] = [];
+			const add = (dir: string, scope: ResourceScope, shared: boolean) => {
+				roots.push({ path: join(dir, "skills"), scope, shared });
+				if (!shared) roots.push({ path: join(dir, "skill"), scope, shared });
+			};
+			add(configs.configDir(runtime), "user", false);
+			add(join(home, ".opencode"), "user", false);
+			add(join(home, ".agents"), "user", true);
+			add(join(home, ".claude"), "user", true);
+			if (target) {
+				for (let at = resolve(target.path); ; at = dirname(at)) {
+					add(join(at, ".opencode"), "project", false);
+					add(join(at, ".agents"), "project", true);
+					add(join(at, ".claude"), "project", true);
+					if (existsSync(join(at, ".git")) || at === dirname(at)) break;
+				}
+			}
+			return roots;
+		}
 		const roots: SkillRoot[] =
 			runtime === "claude-code"
 				? [{ path: join(configs.configDir(runtime), "skills"), scope: "user", shared: false }]
@@ -120,11 +141,11 @@ export class SkillManager {
 		}
 		return roots;
 	}
-	private configFiles(runtime: "claude-code" | "codex", target?: ExtensionTarget) {
+	private configFiles(runtime: Exclude<ResourceRuntime, "pi">, target?: ExtensionTarget) {
 		return this.options.configs
 			.scopes(runtime)
 			.filter((s) => s === "user" || target)
-			.map((s) => this.options.configs.read(runtime, s, target?.path));
+			.flatMap((s) => this.options.configs.readLayers(runtime, s, target?.path));
 	}
 	async list(runtime: ResourceRuntime, target?: ExtensionTarget): Promise<ResourceList<SkillInfo>> {
 		const errors: string[] = [];
@@ -151,6 +172,7 @@ export class SkillManager {
 			return { items, errors };
 		}
 		const files = this.configFiles(runtime, target);
+		const permission = openCodePermissions(files.map((f) => f.settings?.permission));
 		for (const file of files) if (file.error) errors.push(`无法解析技能配置：${file.path}`);
 		const denied = files.flatMap((f) => strings(object(f.settings?.permissions).deny));
 		const isDenied = (name: string) =>
@@ -162,7 +184,17 @@ export class SkillManager {
 			return Array.isArray(value) ? value.map(object) : [];
 		});
 		const visited = new Set<string>();
-		for (const root of this.roots(runtime, target)) {
+		const roots = this.roots(runtime, target);
+		if (runtime === "opencode") {
+			for (const file of files) {
+				for (const value of strings(object(file.settings?.skills).paths)) {
+					const path = value.startsWith("~/") ? join(this.options.home, value.slice(2)) : value;
+					if (isAbsolute(path) || target)
+						roots.push({ path: resolve(target?.path ?? "", path), scope: file.scope, shared: true });
+				}
+			}
+		}
+		for (const root of roots) {
 			const walk = (dir: string, depth: number) => {
 				if (!existsSync(dir) || depth > 20) return;
 				try {
@@ -173,15 +205,17 @@ export class SkillManager {
 					if (existsSync(path)) {
 						const meta = metadata(this.readText(path), basename(dir));
 						const enabled =
-							runtime === "claude-code"
-								? !isDenied(meta.name)
-								: overrides
-										.filter(
-											(o) =>
-												typeof o.path === "string" &&
-												[resolve(o.path), resolve(o.path, "SKILL.md")].includes(resolve(path)),
-										)
-										.at(-1)?.enabled !== false;
+							runtime === "opencode"
+								? openCodeSkillEnabled(permission, meta.name)
+								: runtime === "claude-code"
+									? !isDenied(meta.name)
+									: overrides
+											.filter(
+												(o) =>
+													typeof o.path === "string" &&
+													[resolve(o.path), resolve(o.path, "SKILL.md")].includes(resolve(path)),
+											)
+											.at(-1)?.enabled !== false;
 						const editable = safe(path, root.path);
 						items.push({
 							runtime,
@@ -190,7 +224,7 @@ export class SkillManager {
 							path,
 							enabled,
 							editable,
-							deletable: editable,
+							deletable: editable && dir !== root.path,
 							shared: root.shared,
 						});
 						return;
@@ -267,7 +301,11 @@ export class SkillManager {
 		const workspacePath = target?.path ?? "";
 		const root =
 			scope === "project"
-				? join(workspacePath, runtime === "pi" ? ".pi" : runtime === "codex" ? ".agents" : ".claude", "skills")
+				? join(
+						workspacePath,
+						{ pi: ".pi", codex: ".agents", "claude-code": ".claude", opencode: ".opencode" }[runtime],
+						"skills",
+					)
 				: runtime === "pi"
 					? join(this.options.agentDir, "skills")
 					: runtime === "codex"
@@ -339,6 +377,17 @@ export class SkillManager {
 			return { changed: enabled !== skill.enabled };
 		}
 		const scope = skill.scope === "project" && target ? "project" : "user";
+		if (runtime === "opencode") {
+			if (skill.enabled === enabled) return { changed: false };
+			const files = this.configFiles(runtime, target);
+			const selected = files.findLast((f) => f.scope === scope);
+			if (!selected) throw new PierProtocolError("BAD_REQUEST", "找不到该范围的 OpenCode 配置");
+			const permission = openCodeSkillPermission(files, selected, skill.name, enabled);
+			const { changed } = this.options.configs.update(runtime, scope, target?.path, [
+				{ path: ["permission"], value: permission },
+			]);
+			return { changed };
+		}
 		const file = this.options.configs.read(runtime, scope, target?.path);
 		if (runtime === "codex") {
 			const current = object(file.settings?.skills).config;

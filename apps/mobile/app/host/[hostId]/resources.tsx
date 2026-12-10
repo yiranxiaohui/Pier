@@ -6,6 +6,7 @@ import {
 	pluginContentsLabel,
 	RESOURCE_RUNTIME_LABEL,
 	RESOURCE_SCOPE_LABEL,
+	resourceRuntimes,
 } from "@pier/client";
 import {
 	type McpServerInfo,
@@ -26,7 +27,6 @@ import { useMobileState, useStore } from "../../../src/store.ts";
 import { MONO, usePalette } from "../../../src/theme.ts";
 
 type Editor = { kind: "skill"; doc?: SkillDocument } | { kind: "import" } | { kind: "mcp"; server?: McpServerInfo };
-const RUNTIMES: ResourceRuntime[] = ["pi", "claude-code", "codex"];
 type ResourceTab = "skills" | "mcp" | "plugins";
 const TAB_LABEL: Record<ResourceTab, string> = { skills: "Skills", mcp: "MCP", plugins: "插件" };
 const LIST_METHOD = { skills: "skills.list", mcp: "mcp.list", plugins: "plugins.list" } as const;
@@ -41,7 +41,9 @@ export default function ResourcesScreen() {
 	const protocol = parseProtocolVersion(host.info?.protocolVersion ?? "");
 	const supported = protocol && (protocol.major > 1 || (protocol.major === 1 && protocol.minor >= 38));
 	const online = host.hostId === hostId && host.connection === "open";
-	const [runtime, setRuntime] = useState<ResourceRuntime>("pi");
+	const runtimes = resourceRuntimes(Boolean(protocol && (protocol.major > 1 || protocol.minor >= 86)));
+	const [selectedRuntime, setRuntime] = useState<ResourceRuntime>("pi");
+	const runtime = runtimes.includes(selectedRuntime) ? selectedRuntime : "pi";
 	const [selectedTab, setTab] = useState<ResourceTab>("skills");
 	const [workspaceId, setWorkspaceId] = useState("");
 	const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -137,7 +139,7 @@ export default function ResourcesScreen() {
 				) : (
 					<>
 						<View style={styles.row}>
-							{RUNTIMES.map((r) => (
+							{runtimes.map((r) => (
 								<Button
 									key={r}
 									title={RESOURCE_RUNTIME_LABEL[r]}
@@ -573,8 +575,7 @@ function ResourceEditor({
 									"http",
 									...(runtime === "claude-code" ? ["sse"] : []),
 									...(editor.server &&
-									runtime === "pi" &&
-									editor.server.scope === "project" &&
+									(runtime === "opencode" || (runtime === "pi" && editor.server.scope === "project")) &&
 									!editor.server.config.command &&
 									!editor.server.config.url
 										? ["inherit"]
@@ -583,7 +584,9 @@ function ResourceEditor({
 							).map((t) => (
 								<Button
 									key={t}
-									title={t === "inherit" ? "继承全局" : t}
+									title={
+										t === "inherit" ? "继承同名服务器" : t === "http" && runtime === "opencode" ? "远程 HTTP / SSE" : t
+									}
 									small
 									disabled={busy}
 									variant={draft.transport === t ? "primary" : "secondary"}
@@ -598,7 +601,7 @@ function ResourceEditor({
 								{field("env", "环境变量（JSON）", true)}
 							</>
 						) : draft.transport === "inherit" ? (
-							<Muted>继承同名全局服务器的连接配置。</Muted>
+							<Muted>继承同名服务器的连接配置。</Muted>
 						) : (
 							<>
 								{field("url", "服务器 URL")}

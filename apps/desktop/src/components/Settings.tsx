@@ -185,7 +185,7 @@ const GROUPS: Array<{ title: string; items: SectionDef[] }> = [
 				id: "resources",
 				label: "Skills 与 MCP",
 				icon: IconPuzzle,
-				keywords: "skills 技能 mcp 服务器 管理 claude codex pi 添加 导入 编辑 启用 停用 测试连接",
+				keywords: "skills 技能 mcp 服务器 管理 opencode claude codex pi 添加 导入 编辑 启用 停用 测试连接",
 				online: true,
 			},
 			{

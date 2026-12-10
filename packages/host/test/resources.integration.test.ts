@@ -30,7 +30,7 @@ import {
 } from "./helpers.ts";
 
 const body = "---\nname: demo\ndescription: Demo skill\n---\n\nUse the demo.\n";
-const runtimes: ResourceRuntime[] = ["pi", "claude-code", "codex"];
+const runtimes: ResourceRuntime[] = ["pi", "claude-code", "codex", "opencode"];
 const fixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
 
 describe("unified Skills and MCP", () => {
@@ -48,7 +48,7 @@ describe("unified Skills and MCP", () => {
 		t = await startTestHost({
 			fileSettings: true,
 			resourceHome: root,
-			agentConfigDirs: { "claude-code": claude, codex },
+			agentConfigDirs: { "claude-code": claude, codex, opencode: join(root, "opencode") },
 		});
 		client = await t.connect();
 		workspace = (await client.request("workspace.add", { path: t.workspaceDir })).workspace;
@@ -194,60 +194,69 @@ describe("unified Skills and MCP", () => {
 		expect(repaired.items).toHaveLength(3);
 		expect(repaired.items.some((s) => broken.some((path) => s.path === join(path, "SKILL.md")))).toBe(true);
 	});
-	it.each(runtimes)("preserves unrelated config while managing %s MCP servers", async (runtime) => {
-		const configPath =
-			runtime === "pi"
-				? join(t.host.env.agentDir, "mcp.json")
-				: runtime === "codex"
-					? join(codex, "config.toml")
-					: join(root, ".claude.json");
-		mkdirSync(dirname(configPath), { recursive: true });
-		writeFileSync(
-			configPath,
-			runtime === "codex" ? '# keep comment\nmodel = "my-model"\n' : JSON.stringify({ keep: { nested: 42 } }),
-		);
-		const saved = await client.request("mcp.save", {
-			runtime,
-			scope: "user",
-			name: "demo",
-			create: true,
-			config: {
-				command: process.execPath,
-				args: [fixture],
-				env: { PIER_MCP_TEST_MARKER: join(root, "marker") },
-				startup_timeout_sec: 20,
-			},
-		});
-		await expect(
-			client.request("mcp.save", { runtime, scope: "user", name: "demo", create: true, config: { command: "other" } }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
-		const disabled = await client.request("mcp.setEnabled", {
-			runtime,
-			scope: "user",
-			name: "demo",
-			enabled: false,
-			expectedRevision: saved.revision,
-		});
-		expect(disabled.enabled).toBe(false);
-		expect(disabled.config.startup_timeout_sec).toBe(20);
-		await expect(
-			client.request("mcp.delete", { runtime, scope: "user", name: "demo", expectedRevision: saved.revision }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
-		const enabled = await client.request("mcp.setEnabled", {
-			runtime,
-			scope: "user",
-			name: "demo",
-			enabled: true,
-			expectedRevision: disabled.revision,
-		});
-		expect(enabled.enabled).toBe(true);
-		await client.request("mcp.delete", { runtime, scope: "user", name: "demo", expectedRevision: enabled.revision });
-		const text = readFileSync(configPath, "utf8");
-		if (runtime === "codex") {
-			expect(text).toContain("# keep comment");
-			expect(parseToml(text).model).toBe("my-model");
-		} else expect(JSON.parse(text).keep).toEqual({ nested: 42 });
-	});
+	it.each(["pi", "claude-code", "codex"] as const)(
+		"preserves unrelated config while managing %s MCP servers",
+		async (runtime) => {
+			const configPath =
+				runtime === "pi"
+					? join(t.host.env.agentDir, "mcp.json")
+					: runtime === "codex"
+						? join(codex, "config.toml")
+						: join(root, ".claude.json");
+			mkdirSync(dirname(configPath), { recursive: true });
+			writeFileSync(
+				configPath,
+				runtime === "codex" ? '# keep comment\nmodel = "my-model"\n' : JSON.stringify({ keep: { nested: 42 } }),
+			);
+			const saved = await client.request("mcp.save", {
+				runtime,
+				scope: "user",
+				name: "demo",
+				create: true,
+				config: {
+					command: process.execPath,
+					args: [fixture],
+					env: { PIER_MCP_TEST_MARKER: join(root, "marker") },
+					startup_timeout_sec: 20,
+				},
+			});
+			await expect(
+				client.request("mcp.save", {
+					runtime,
+					scope: "user",
+					name: "demo",
+					create: true,
+					config: { command: "other" },
+				}),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			const disabled = await client.request("mcp.setEnabled", {
+				runtime,
+				scope: "user",
+				name: "demo",
+				enabled: false,
+				expectedRevision: saved.revision,
+			});
+			expect(disabled.enabled).toBe(false);
+			expect(disabled.config.startup_timeout_sec).toBe(20);
+			await expect(
+				client.request("mcp.delete", { runtime, scope: "user", name: "demo", expectedRevision: saved.revision }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			const enabled = await client.request("mcp.setEnabled", {
+				runtime,
+				scope: "user",
+				name: "demo",
+				enabled: true,
+				expectedRevision: disabled.revision,
+			});
+			expect(enabled.enabled).toBe(true);
+			await client.request("mcp.delete", { runtime, scope: "user", name: "demo", expectedRevision: enabled.revision });
+			const text = readFileSync(configPath, "utf8");
+			if (runtime === "codex") {
+				expect(text).toContain("# keep comment");
+				expect(parseToml(text).model).toBe("my-model");
+			} else expect(JSON.parse(text).keep).toEqual({ nested: 42 });
+		},
+	);
 	it("keeps same-named Claude user and local servers separate when disabled", async () => {
 		const user = await client.request("mcp.save", {
 			runtime: "claude-code",
@@ -463,6 +472,105 @@ describe("unified Skills and MCP", () => {
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(readFileSync(piPath, "utf8")).toBe('{"mcpServers":[]}');
 	});
+	it("manages native OpenCode MCP definitions, JSONC and a project enablement override", async () => {
+		const user = { runtime: "opencode" as const, scope: "user" as const, name: "echo" };
+		const project = { ...user, scope: "project" as const, workspaceId: workspace.id };
+		const path = join(root, "opencode", "opencode.jsonc");
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, '{\n  // keep this comment\n  "model": "other/main",\n}\n');
+		const lower = join(root, "opencode", "opencode.json");
+		writeFileSync(lower, JSON.stringify({ mcp: { existing: { type: "remote", url: "https://example.test/mcp" } } }));
+		const existing = (await client.request("mcp.list", { runtime: "opencode" })).items.find(
+			(s) => s.name === "existing",
+		);
+		expect(existing?.path).toBe(lower);
+		await client.request("mcp.setEnabled", {
+			...user,
+			name: "existing",
+			enabled: false,
+			expectedRevision: existing?.revision ?? "",
+		});
+		expect(JSON.parse(readFileSync(lower, "utf8")).mcp.existing.enabled).toBe(false);
+		expect(readFileSync(path, "utf8")).not.toContain("existing");
+		const marker = join(root, "marker");
+		const native = {
+			type: "local",
+			command: [process.execPath, fixture],
+			environment: { PIER_MCP_TEST_MARKER: marker },
+			timeout: 17000,
+		};
+		const saved = await client.request("mcp.save", { ...user, config: native, create: true });
+		expect(saved.path).toBe(path);
+		expect(saved.config).toEqual({ ...native, enabled: true });
+		expect(existsSync(marker)).toBe(false);
+		const disabled = await client.request("mcp.save", {
+			...project,
+			config: { enabled: false },
+			enabled: false,
+			create: true,
+		});
+		expect(disabled.config).toEqual({ enabled: false });
+		expect((await client.request("mcp.test", project)).tools).toEqual([{ name: "echo" }]);
+		expect(existsSync(marker)).toBe(true);
+		const enabled = await client.request("mcp.setEnabled", {
+			...project,
+			enabled: true,
+			expectedRevision: disabled.revision,
+		});
+		expect(enabled.config).toEqual({ enabled: true });
+		await expect(
+			client.request("mcp.delete", { ...project, expectedRevision: disabled.revision }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		await client.request("mcp.delete", { ...project, expectedRevision: enabled.revision });
+		await expect(
+			client.request("mcp.save", {
+				...user,
+				config: { type: "local", command: "node" },
+				expectedRevision: saved.revision,
+			}),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		await client.request("mcp.delete", { ...user, expectedRevision: saved.revision });
+		expect(readFileSync(path, "utf8")).toContain("// keep this comment");
+		expect(readFileSync(path, "utf8")).toContain('"model": "other/main"');
+	});
+
+	it("discovers OpenCode and shared skills and preserves wildcard permissions across scopes", async () => {
+		const runtime = "opencode" as const;
+		const project = { runtime, workspaceId: workspace.id };
+		const userPath = join(root, "opencode", "opencode.json");
+		mkdirSync(dirname(userPath), { recursive: true });
+		writeFileSync(userPath, JSON.stringify({ permission: { bash: "ask", skill: "deny" } }));
+		writeFileSync(join(root, "opencode", "opencode.jsonc"), '{ "instructions": [] }');
+		for (const [base, name] of [
+			[join(root, ".agents", "skills"), "shared"],
+			[join(root, "opencode", "skill"), "legacy"],
+		] as const) {
+			const dir = join(base, name);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "SKILL.md"), body.replace("name: demo", `name: ${name}`));
+		}
+		const { skill } = await client.request("skills.save", { ...project, scope: "project", name: "demo", text: body });
+		expect(skill.path).toBe(join(t.workspaceDir, ".opencode", "skills", "demo", "SKILL.md"));
+		expect(skill.enabled).toBe(false);
+		await client.request("skills.setEnabled", { ...project, path: skill.path, enabled: true });
+		const { items } = await client.request("skills.list", project);
+		expect(items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ name: "demo", enabled: true, scope: "project" }),
+				expect.objectContaining({ name: "legacy", enabled: false, shared: false }),
+				expect.objectContaining({ name: "shared", enabled: false, shared: true }),
+			]),
+		);
+		const settings = JSON.parse(readFileSync(join(t.workspaceDir, "opencode.json"), "utf8"));
+		expect(settings.permission.skill).toEqual({ "*": "deny", demo: "allow" });
+		expect(JSON.parse(readFileSync(userPath, "utf8")).permission).toEqual({ bash: "ask", skill: "deny" });
+		const shadowed = JSON.stringify({ permission: { skill: { demo: "allow", "*": "deny" } } });
+		writeFileSync(join(t.workspaceDir, "opencode.json"), shadowed);
+		await expect(
+			client.request("skills.setEnabled", { ...project, path: skill.path, enabled: true }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(readFileSync(join(t.workspaceDir, "opencode.json"), "utf8")).toBe(shadowed);
+	});
 	it("tests a real stdio MCP connection and returns a sanitized failure", async () => {
 		await client.request("mcp.save", {
 			runtime: "pi",
@@ -486,7 +594,7 @@ describe("unified Skills and MCP", () => {
 		expect(failed.ok).toBe(false);
 		expect(JSON.stringify(failed)).not.toContain("do-not-display");
 	});
-	it("tests Streamable HTTP with configured headers", async () => {
+	it.each(["codex", "opencode"] as const)("tests %s Streamable HTTP with configured headers", async (runtime) => {
 		let header: string | string[] | undefined;
 		http = createServer((req, res) => {
 			header = req.headers["x-test"];
@@ -521,13 +629,18 @@ describe("unified Skills and MCP", () => {
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const port = (http.address() as { port: number }).port;
 		await client.request("mcp.save", {
-			runtime: "codex",
+			runtime,
 			scope: "user",
 			name: "web",
-			config: { url: `http://127.0.0.1:${port}/mcp`, http_headers: { "X-Test": "sample" } },
+			config: {
+				url: `http://127.0.0.1:${port}/mcp`,
+				...(runtime === "opencode"
+					? { type: "remote", headers: { "X-Test": "sample" }, oauth: false }
+					: { http_headers: { "X-Test": "sample" } }),
+			},
 			create: true,
 		});
-		expect((await client.request("mcp.test", { runtime: "codex", scope: "user", name: "web" })).ok).toBe(true);
+		expect((await client.request("mcp.test", { runtime, scope: "user", name: "web" })).ok).toBe(true);
 		expect(header).toBe("sample");
 	});
 	it.each(["direct", "codemode"])(

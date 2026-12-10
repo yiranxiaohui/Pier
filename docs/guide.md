@@ -298,24 +298,27 @@ Agent 把任务委派给 subagent 时，对话中会出现一张 Subagent 卡片
 
 ### Skills 与 MCP
 
-桌面端「设置 → Skills 与 MCP」与手机端电脑页面的同名入口，可选择 pi、Claude Code 或 Codex，并查看全局资源及所选工作区的项目资源；支持管理已配对的电脑（目标 Host 需要协议 1.38）。
+桌面端「设置 → Skills 与 MCP」与手机端电脑页面的同名入口，可以管理本机或已配对电脑上的全局和项目资源。pi、Claude Code 和 Codex 需要目标 Host 协议 1.38，OpenCode 需要 1.86。
 
 - **Skills**：查看、搜索、新建、编辑 `SKILL.md`、从目标电脑的本地技能目录导入（保留脚本和资源）、启用 / 停用及删除。pi 使用自己的资源设置；Claude Code 使用 `~/.claude/skills` 和项目 / 祖先目录的 `.claude/skills`，停用通过 `permissions.deny` 的 `Skill(name)` 与 `Skill(name *)` 规则实现；Codex 使用共享的 `~/.agents/skills`、项目 / 祖先目录的 `.agents/skills` 和兼容的 `CODEX_HOME/skills`，启用状态写入原生 `skills.config`。扩展包内技能可查看并通过包管理启用 / 停用；系统技能和符号链接技能不能编辑或直接删除。独立技能删除到 Pier 回收站，删除共享目录中的技能会影响其他读取同一目录的工具。pi 的 npm / Git 扩展包安装、更新与仓库搜索继续在「Agent 配置 → pi → 扩展」中操作。
+- **OpenCode 技能**写入用户配置目录的 `skills/<名称>/SKILL.md` 或工作区的 `.opencode/skills/<名称>/SKILL.md`。列表也会显示兼容的 `skill/`、共享的 `.agents/skills`、`.claude/skills` 和 `skills.paths` 中的本地技能。启用和停用通过 OpenCode 的 `permission.skill` 生效。
 - **插件（Claude Code）**：列出用 `/plugin` 或 `claude plugin install` 安装的 Claude Code 插件，显示版本、安装范围、插件市场、作者、包含的技能 / 命令 / Agent / MCP 服务器 / Hooks 与安装目录，并可启用或停用（写入设置的 `enabledPlugins`：已有某一级设置决定该插件时写在那里，否则写入安装范围的设置，与 `claude plugin enable / disable` 相同）。目标 Host 协议 1.75 起还可以卸载：点插件右侧的删除图标（手机端为「卸载」）并确认后，Host 在这台电脑上运行 `claude plugin uninstall`，从列表显示的安装范围卸载该插件，并清理它的启用设置；默认同时删除插件数据，可勾选「保留插件数据」。卸载需要这台电脑上能找到 Claude Code；由组织托管设置安装的插件不能卸载。全局安装的插件总是显示，项目 / 本地范围安装的插件在「查看范围」选中对应工作区时显示。已启用插件的技能以「插件名:技能名」出现在 Skills 中，可查看及启用 / 停用，不能编辑或删除；插件的 MCP 服务器以 `plugin:插件名:服务器名` 出现在 MCP 中，随插件启用或停用。插件的安装与更新仍在 Claude Code 中完成。需要目标 Host 协议 1.74。
-- **MCP**：添加、编辑、启用 / 停用、删除服务器及测试连接；支持 stdio 与 Streamable HTTP，Claude Code 还支持 SSE。参数每行一个，环境变量和请求头使用 JSON，高级选项会保留。pi 写入 `~/.pi/agent/mcp.json` / `.pi/mcp.json`，并在 Pier 会话中加载 SDK 内置 MCP、codemode 与 tool-search 扩展；新服务器默认直接展示工具，已有工具展示设置保留。Claude Code 写入 `~/.claude.json`（全局 / 本地）或 `.mcp.json`（项目）；停用时将定义存入 `~/.pier/resources/disabled-mcp.json` 并从活动配置移除，启用时恢复。Codex 写入 `config.toml` 的 `mcp_servers`，保留注释和其他设置，项目配置仍需受信任的工作区。
+- **MCP**：添加、编辑、启用 / 停用、删除服务器及测试连接；支持 stdio 与 Streamable HTTP，Claude Code 和 OpenCode 还支持 SSE。OpenCode 在全局或工作区的 `opencode.json(c)` 中保存 `mcp`，本地服务器使用 `local`，远程服务器使用 `remote`。参数每行一个，环境变量和请求头使用 JSON，高级选项会保留。pi 写入 `~/.pi/agent/mcp.json` / `.pi/mcp.json`，并在 Pier 会话中加载 SDK 内置 MCP、codemode 与 tool-search 扩展；新服务器默认直接展示工具，已有工具展示设置保留。Claude Code 写入 `~/.claude.json`（全局 / 本地）或 `.mcp.json`（项目）；停用时将定义存入 `~/.pier/resources/disabled-mcp.json` 并从活动配置移除，启用时恢复。Codex 写入 `config.toml` 的 `mcp_servers`，保留注释和其他设置，项目配置仍需受信任的工作区。
 
 MCP 测试会连接目标电脑上的服务器，stdio 测试会启动配置的程序；结果显示本次连接与工具发现情况，不代表 Agent 会话的持续连接状态。测试不回传子进程日志或凭据。需要 OAuth、原生凭据助手或远程执行器的服务器继续由对应 Agent 完成登录 / 凭据解析；连接测试不启动登录流程。pi 的 MCP 工具与资源调用按工作区策略审批，空闲会话在修改后重新加载，运行中的会话完成后执行 `/reload`；Claude Code / Codex 修改后需新建或重新打开会话。编辑器检测文件版本冲突，不覆盖外部修改。
 
 ### 一键接入云链API
 
-在「设置 → 个人中心」中添加一个分组并选择令牌后，在「配置到 pi / Claude Code / Codex」中选择要接入的 Agent，同一个令牌可以同时接入多个（密钥由 Host 直接写入；Claude Code 与 Codex 写入全局配置，需要协议 1.25）：
+在「设置 → 个人中心」中添加一个分组并选择令牌后，在「配置到 Agent」中选择要接入的 Agent，同一个令牌可以同时接入多个（密钥由 Host 直接写入；Claude Code 与 Codex 写入全局配置，需要协议 1.25）：
 
 - **pi**：读取令牌可用的全部模型，添加为服务商「云链API · 分组名」，可以在「Agent 配置 → pi → 模型与服务商」中查看和编辑。
 
 - **Claude Code**：`ANTHROPIC_BASE_URL` 设为站点地址、`ANTHROPIC_AUTH_TOKEN` 设为令牌，opus / sonnet / haiku 别名各自对应分组中该系列最新的模型，可选指定默认模型；同时移除会改用其他凭据或模型的 `ANTHROPIC_API_KEY`、`apiKeyHelper`、`ANTHROPIC_MODEL`、`ANTHROPIC_SMALL_FAST_MODEL`。
 - **Codex**：添加服务商 `[model_providers.<分组 ID>]`（站点的 `/v1`、Responses API、`experimental_bearer_token`），设为当前服务商并设置默认模型。Codex 只用 Responses API，模型所在的渠道需要支持它（OpenAI 类模型排在前面）。
 
-已配置的分组会标出「pi」「Claude Code」「Codex」，之后可以在「Agent 配置」中查看和修改。
+- **OpenCode** 在用户配置中添加该分组的服务商和所选令牌可用的模型。选择默认模型后点「接入」，Pier 会按各模型的接口设置连接方式，并把默认模型写成 `分组 ID/模型 ID`。需要目标 Host 协议 1.62。
+
+已配置的分组会标出对应的 Agent 名称，之后可以在「Agent 配置」中查看和修改。
 
 ### pi 的配置
 

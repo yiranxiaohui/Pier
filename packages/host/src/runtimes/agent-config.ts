@@ -63,9 +63,9 @@ const LAYOUTS: Record<AgentConfigRuntime, Layout> = {
 	},
 };
 
-function filePath(directory: string, spec: FileSpec): string {
-	const found = spec.prefer?.find((name) => existsSync(join(directory, name)));
-	return join(directory, found ?? spec.name);
+function filePaths(directory: string, spec: FileSpec): string[] {
+	const found = spec.prefer?.map((name) => join(directory, name)).filter(existsSync);
+	return found?.length ? found : [join(directory, spec.name)];
 }
 
 function isObject(value: unknown): value is JsonObject {
@@ -305,13 +305,24 @@ export class AgentConfigFiles {
 		return [...LAYOUTS[runtime].scopes];
 	}
 
-	pathFor(runtime: AgentConfigRuntime, scope: AgentConfigScope, workspacePath?: string): string {
+	private paths(runtime: AgentConfigRuntime, scope: AgentConfigScope, workspacePath?: string): string[] {
 		const layout = LAYOUTS[runtime];
-		if (scope === "user") return filePath(this.configDir(runtime), layout.user);
+		if (scope === "user") return filePaths(this.configDir(runtime), layout.user);
 		const spec = layout.workspace[scope];
 		if (!spec) throw new PierProtocolError("BAD_REQUEST", `${runtime} has no ${scope} settings`);
 		if (!workspacePath) throw new PierProtocolError("BAD_REQUEST", `The ${scope} scope needs a workspaceId`);
-		return filePath(workspacePath, spec);
+		return filePaths(workspacePath, spec);
+	}
+
+	pathFor(runtime: AgentConfigRuntime, scope: AgentConfigScope, workspacePath?: string): string {
+		return this.paths(runtime, scope, workspacePath)[0] as string;
+	}
+
+	/** All files contributing resources in this scope, in OpenCode's merge order. */
+	readLayers(runtime: AgentConfigRuntime, scope: AgentConfigScope, workspacePath?: string): AgentConfigFile[] {
+		return this.paths(runtime, scope, workspacePath)
+			.reverse()
+			.map((path) => this.describe(runtime, scope, path, this.readText(path)));
 	}
 
 	read(runtime: AgentConfigRuntime, scope: AgentConfigScope, workspacePath?: string): AgentConfigFile {
@@ -325,9 +336,13 @@ export class AgentConfigFiles {
 		scope: AgentConfigScope,
 		workspacePath: string | undefined,
 		changes: SettingsChange[],
+		sourcePath?: string,
 	): { file: AgentConfigFile; changed: boolean } {
 		const format = this.format(runtime);
-		const path = this.pathFor(runtime, scope, workspacePath);
+		const paths = this.paths(runtime, scope, workspacePath);
+		if (sourcePath !== undefined && !paths.includes(sourcePath))
+			throw new PierProtocolError("CONFLICT", "配置文件已移动，请刷新后重试");
+		const path = sourcePath ?? (paths[0] as string);
 		if (format === "toml") for (const change of changes) checkTomlValue(change.value, change.path);
 		const current = this.readText(path);
 		const { settings, error } = parseText(format, current ?? "");
@@ -383,7 +398,7 @@ export class AgentConfigFiles {
 	private writeText(path: string, text: string): void {
 		try {
 			mkdirSync(dirname(path), { recursive: true });
-			writeFileSync(path, text, "utf8");
+			writeFileSync(path, text, { encoding: "utf8", mode: 0o600 });
 		} catch (error) {
 			throw accessError(path, error);
 		}

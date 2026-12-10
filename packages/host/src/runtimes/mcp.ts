@@ -25,10 +25,16 @@ interface Store {
 	doc: JsonObject;
 	servers: JsonObject;
 	key: string[];
+	/** OpenCode may define servers in several JSON/JSONC files in the same scope. */
+	sources?: Map<string, string>;
 }
 
 function piOverride(config: JsonObject): boolean {
 	return config.command === undefined && config.url === undefined && config.type === undefined;
+}
+
+function openCodeOverride(config: JsonObject): boolean {
+	return Object.keys(config).every((key) => key === "enabled");
 }
 
 function validatePiOptions(config: JsonObject): void {
@@ -62,7 +68,76 @@ function piNativeConfig(config: JsonObject): McpServerConfig {
 	} as unknown as McpServerConfig;
 }
 
+function validateUrl(url: string): void {
+	try {
+		if (!["http:", "https:"].includes(new URL(url).protocol)) throw new Error();
+	} catch {
+		throw new PierProtocolError("BAD_REQUEST", "MCP URL 必须使用 http 或 https");
+	}
+}
+
+function validateStringMap(config: JsonObject, key: string): void {
+	const value = config[key];
+	if (
+		value !== undefined &&
+		(!value ||
+			typeof value !== "object" ||
+			Array.isArray(value) ||
+			Object.values(value).some((v) => typeof v !== "string"))
+	)
+		throw new PierProtocolError("BAD_REQUEST", `${key} 必须是字符串键值表`);
+}
+
+function validateOpenCodeMcp(config: JsonObject): void {
+	if (config.enabled !== undefined && typeof config.enabled !== "boolean")
+		throw new PierProtocolError("BAD_REQUEST", "enabled 必须是布尔值");
+	if (openCodeOverride(config)) return;
+	if (config.timeout !== undefined && !(Number.isInteger(config.timeout) && Number(config.timeout) > 0))
+		throw new PierProtocolError("BAD_REQUEST", "timeout 必须是正整数（毫秒）");
+	let fields: string[];
+	if (config.type === "local") {
+		if (
+			!Array.isArray(config.command) ||
+			typeof config.command[0] !== "string" ||
+			!config.command[0].trim() ||
+			config.command.some((arg) => typeof arg !== "string")
+		)
+			throw new PierProtocolError("BAD_REQUEST", "OpenCode 本地服务器的 command 需要包含启动命令和参数的字符串数组");
+		validateStringMap(config, "environment");
+		if (config.cwd !== undefined && typeof config.cwd !== "string")
+			throw new PierProtocolError("BAD_REQUEST", "cwd 必须是目录路径");
+		fields = ["command", "environment", "cwd"];
+	} else if (config.type === "remote") {
+		if (typeof config.url !== "string" || !config.url.trim())
+			throw new PierProtocolError("BAD_REQUEST", "请输入 OpenCode 远程服务器的 URL");
+		if (!/^\{(?:env|file):[^}]+\}/.test(config.url)) validateUrl(config.url);
+		validateStringMap(config, "headers");
+		if (config.oauth !== undefined && config.oauth !== false) {
+			const auth = config.oauth;
+			if (
+				!auth ||
+				typeof auth !== "object" ||
+				Array.isArray(auth) ||
+				Object.entries(auth).some(([key, value]) =>
+					key === "callbackPort"
+						? !Number.isInteger(value) || value < 1 || value > 65535
+						: !["clientId", "clientSecret", "scope", "redirectUri"].includes(key) || typeof value !== "string",
+				)
+			)
+				throw new PierProtocolError("BAD_REQUEST", "oauth 需要是 false 或有效的 OpenCode OAuth 配置");
+		}
+		fields = ["url", "headers", "oauth"];
+	} else throw new PierProtocolError("BAD_REQUEST", "OpenCode MCP 类型需要是 local 或 remote");
+	const allowed = new Set(["type", "enabled", "timeout", ...fields]);
+	const unknown = Object.keys(config).find((key) => !allowed.has(key));
+	if (unknown) throw new PierProtocolError("BAD_REQUEST", `OpenCode ${config.type} MCP 不支持字段 ${unknown}`);
+}
+
 export function validateMcpConfig(runtime: ResourceRuntime, config: JsonObject): void {
+	if (runtime === "opencode") {
+		validateOpenCodeMcp(config);
+		return;
+	}
 	if (runtime === "pi") validatePiOptions(config);
 	const command = typeof config.command === "string" && config.command.trim();
 	const url = typeof config.url === "string" && config.url.trim();
@@ -71,11 +146,7 @@ export function validateMcpConfig(runtime: ResourceRuntime, config: JsonObject):
 	if (command && config.type !== undefined && config.type !== "stdio")
 		throw new PierProtocolError("BAD_REQUEST", "命令服务器需要 stdio 类型");
 	if (url) {
-		try {
-			if (!["http:", "https:"].includes(new URL(String(url)).protocol)) throw new Error();
-		} catch {
-			throw new PierProtocolError("BAD_REQUEST", "MCP URL 必须使用 http 或 https");
-		}
+		validateUrl(url);
 		if (config.type !== undefined && !["http", "sse", "streamable-http"].includes(String(config.type)))
 			throw new PierProtocolError("BAD_REQUEST", "不支持的 MCP 传输类型");
 		if (runtime === "codex" && config.type === "sse")
@@ -85,17 +156,7 @@ export function validateMcpConfig(runtime: ResourceRuntime, config: JsonObject):
 	}
 	if (config.args !== undefined && (!Array.isArray(config.args) || config.args.some((a) => typeof a !== "string")))
 		throw new PierProtocolError("BAD_REQUEST", "args 必须是字符串数组");
-	for (const key of ["env", "headers", "http_headers", "env_http_headers"]) {
-		const value = config[key];
-		if (
-			value !== undefined &&
-			(!value ||
-				typeof value !== "object" ||
-				Array.isArray(value) ||
-				Object.values(value).some((v) => typeof v !== "string"))
-		)
-			throw new PierProtocolError("BAD_REQUEST", `${key} 必须是字符串键值表`);
-	}
+	for (const key of ["env", "headers", "http_headers", "env_http_headers"]) validateStringMap(config, key);
 	if (
 		config.env_vars !== undefined &&
 		(!Array.isArray(config.env_vars) ||
@@ -124,13 +185,28 @@ export class McpManager {
 		if (scope === "local" && runtime !== "claude-code")
 			throw new PierProtocolError("BAD_REQUEST", "仅 Claude Code MCP 支持本地范围");
 		const workspacePath = target?.path ?? "";
-		if (runtime === "codex") {
-			const file = this.options.configs.read(runtime, scope, target?.path);
-			if (!file.settings) throw new PierProtocolError("CONFLICT", `无法读取 TOML 配置：${file.path}`);
-			const servers = file.settings.mcp_servers;
-			if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers)))
-				throw new PierProtocolError("CONFLICT", `MCP 配置结构无效：${file.path}`);
-			return { path: file.path, doc: file.settings, servers: object(file.settings.mcp_servers), key: ["mcp_servers"] };
+		if (runtime === "codex" || runtime === "opencode") {
+			const files = this.options.configs.readLayers(runtime, scope, target?.path);
+			const key = runtime === "codex" ? "mcp_servers" : "mcp";
+			const servers: JsonObject = Object.create(null);
+			const sources = new Map<string, string>();
+			for (const file of files) {
+				if (!file.settings) throw new PierProtocolError("CONFLICT", `无法读取 MCP 配置：${file.path}`);
+				const entries = file.settings[key];
+				if (entries !== undefined && (!entries || typeof entries !== "object" || Array.isArray(entries)))
+					throw new PierProtocolError("CONFLICT", `MCP 配置结构无效：${file.path}`);
+				for (const [name, config] of Object.entries(object(entries))) {
+					servers[name] = config;
+					sources.set(name, file.path);
+				}
+			}
+			return {
+				path: this.options.configs.pathFor(runtime, scope, target?.path),
+				doc: {},
+				servers,
+				sources,
+				key: [key],
+			};
 		}
 		let path: string;
 		let key: string[] = ["mcpServers"];
@@ -197,7 +273,7 @@ export class McpManager {
 						runtime,
 						scope,
 						name,
-						path: store.path,
+						path: store.sources?.get(name) ?? store.path,
 						config,
 						enabled,
 						revision: revision(JSON.stringify({ config, enabled })),
@@ -301,7 +377,18 @@ export class McpManager {
 		target?: ExtensionTarget,
 	): McpServerInfo {
 		const server = this.require(runtime, scope, name, target);
-		if (runtime === "pi" && scope === "project" && piOverride(server.config)) {
+		if (runtime === "opencode" && openCodeOverride(server.config)) {
+			const scopes = this.scopes(runtime, scope === "project" ? target : undefined).reverse();
+			for (const layerScope of scopes) {
+				for (const file of this.options.configs.readLayers(runtime, layerScope, target?.path).reverse()) {
+					const config = object(object(file.settings?.mcp)[name]);
+					if (!openCodeOverride(config))
+						return { ...server, path: file.path, config: { ...config, enabled: server.enabled } };
+				}
+			}
+			throw new PierProtocolError("NOT_FOUND", "找不到该 OpenCode MCP 继承的连接配置");
+		}
+		if (scope === "project" && runtime === "pi" && piOverride(server.config)) {
 			const global = this.require(runtime, "user", name);
 			return { ...server, config: { ...global.config, ...server.config } };
 		}
@@ -321,10 +408,14 @@ export class McpManager {
 		config: JsonObject | undefined,
 		target?: ExtensionTarget,
 	): void {
-		if (runtime === "codex") {
-			this.options.configs.update(runtime, scope, target?.path, [
-				{ path: ["mcp_servers", name], ...(config ? { value: config } : {}) },
-			]);
+		if (runtime === "codex" || runtime === "opencode") {
+			this.options.configs.update(
+				runtime,
+				scope,
+				target?.path,
+				[{ path: [...store.key, name], ...(config ? { value: config } : {}) }],
+				store.sources?.get(name),
+			);
 			return;
 		}
 		let node = store.doc;
@@ -405,10 +496,8 @@ export class McpManager {
 			throw new PierProtocolError("CONFLICT", "该 MCP 已存在或已被修改，请刷新后重试");
 		if (!current && expectedRevision) throw new PierProtocolError("CONFLICT", "该 MCP 已被删除，请刷新后重试");
 		const native = { ...config };
-		if (runtime === "codex") {
-			delete native.type;
-			native.enabled = enabled;
-		}
+		if (runtime === "codex") delete native.type;
+		if (runtime === "codex" || runtime === "opencode") native.enabled = enabled;
 		if (runtime === "pi") {
 			native.enabled = enabled;
 			if (create && !piOverride(config) && native.exposure === undefined) native.exposure = "direct";

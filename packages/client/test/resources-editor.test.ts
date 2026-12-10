@@ -1,7 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { mcpConfig, mcpDraft } from "../src/resources-editor.ts";
+import { mcpConfig, mcpDraft, resourceRuntimes } from "../src/resources-editor.ts";
 
 describe("unified MCP forms", () => {
+	it("round trips OpenCode local and remote definitions in the desktop and mobile form", () => {
+		expect(resourceRuntimes(true)).toContain("opencode");
+		expect(resourceRuntimes(false)).not.toContain("opencode");
+		for (const config of [
+			{
+				type: "local",
+				command: ["node", "a path/with spaces.js", "--port", "3"],
+				environment: { USER: "{env:USER}" },
+				timeout: 2000,
+			},
+			{ type: "remote", url: "https://example.com", headers: { Authorization: "{env:TOKEN}" }, oauth: false },
+		]) {
+			const draft = mcpDraft({
+				runtime: "opencode",
+				name: "demo",
+				scope: "user",
+				revision: "x",
+				path: "/tmp/demo",
+				enabled: true,
+				config,
+			});
+			expect(mcpConfig(draft, "opencode")).toEqual(config);
+		}
+	});
 	it("retains native advanced settings and maps HTTP headers between agents", () => {
 		const draft = mcpDraft({
 			name: "docs",

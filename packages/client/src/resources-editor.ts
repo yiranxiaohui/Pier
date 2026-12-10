@@ -4,7 +4,12 @@ export const RESOURCE_RUNTIME_LABEL: Record<ResourceRuntime, string> = {
 	pi: "pi",
 	"claude-code": "Claude Code",
 	codex: "Codex",
+	opencode: "OpenCode",
 };
+
+export function resourceRuntimes(openCodeSupported: boolean): ResourceRuntime[] {
+	return openCodeSupported ? ["pi", "claude-code", "codex", "opencode"] : ["pi", "claude-code", "codex"];
+}
 export const RESOURCE_SCOPE_LABEL: Record<ResourceScope, string> = {
 	user: "全局",
 	project: "项目",
@@ -45,23 +50,27 @@ export interface McpDraft {
 
 export function mcpDraft(server?: McpServerInfo): McpDraft {
 	const config = server?.config ?? {};
+	const openCode = server?.runtime === "opencode";
+	const command = openCode && Array.isArray(config.command) ? config.command[0] : config.command;
+	const args = openCode && Array.isArray(config.command) ? config.command.slice(1) : config.args;
 	const advanced = { ...config };
 	for (const key of ["type", "command", "url", "args", "env", "headers", "http_headers", "enabled"])
 		delete advanced[key];
+	if (openCode) delete advanced.environment;
 	return {
 		name: server?.name ?? "",
 		transport:
-			server?.runtime === "pi" && server.scope === "project" && !config.command && !config.url
+			(server?.runtime === "pi" || openCode) && !config.command && !config.url
 				? "inherit"
 				: config.command
 					? "stdio"
 					: config.type === "sse"
 						? "sse"
 						: "http",
-		command: typeof config.command === "string" ? config.command : "",
+		command: typeof command === "string" ? command : "",
 		url: typeof config.url === "string" ? config.url : "",
-		args: Array.isArray(config.args) ? config.args.join("\n") : "",
-		env: JSON.stringify(config.env ?? {}, null, 2),
+		args: Array.isArray(args) ? args.join("\n") : "",
+		env: JSON.stringify((openCode ? config.environment : config.env) ?? {}, null, 2),
 		headers: JSON.stringify(config.headers ?? config.http_headers ?? {}, null, 2),
 		advanced: JSON.stringify(advanced, null, 2),
 	};
@@ -88,17 +97,25 @@ function jsonObject(text: string, label: string, stringsOnly = false): Record<st
 export function mcpConfig(draft: McpDraft, runtime: ResourceRuntime): Record<string, unknown> {
 	const config = jsonObject(draft.advanced, "高级配置");
 	for (const key of ["type", "command", "url", "args", "env", "headers", "http_headers", "enabled"]) delete config[key];
+	if (runtime === "opencode") delete config.environment;
 	if (draft.transport === "inherit") {
-		if (runtime !== "pi") throw new Error("只有 pi 项目 MCP 支持继承全局配置");
+		if (runtime !== "pi" && runtime !== "opencode") throw new Error("这个 Agent 不支持继承 MCP 配置");
 		return config;
 	}
 	if (draft.transport === "stdio") {
 		if (!draft.command.trim()) throw new Error("请输入启动命令");
-		config.command = draft.command.trim();
-		config.args = draft.args ? draft.args.split("\n").map((s) => s.replace(/\r$/, "")) : [];
+		const args = draft.args ? draft.args.split("\n").map((s) => s.replace(/\r$/, "")) : [];
 		const env = jsonObject(draft.env, "环境变量", true);
-		if (Object.keys(env).length) config.env = env;
-		if (runtime !== "codex") config.type = "stdio";
+		if (runtime === "opencode") {
+			config.type = "local";
+			config.command = [draft.command.trim(), ...args];
+			if (Object.keys(env).length) config.environment = env;
+		} else {
+			config.command = draft.command.trim();
+			config.args = args;
+			if (Object.keys(env).length) config.env = env;
+			if (runtime !== "codex") config.type = "stdio";
+		}
 	} else {
 		if (draft.transport === "sse" && runtime !== "claude-code")
 			throw new Error("这个 Agent 仅支持 stdio 和 Streamable HTTP");
@@ -106,7 +123,7 @@ export function mcpConfig(draft: McpDraft, runtime: ResourceRuntime): Record<str
 		config.url = draft.url.trim();
 		const headers = jsonObject(draft.headers, "请求头", true);
 		if (Object.keys(headers).length) config[runtime === "codex" ? "http_headers" : "headers"] = headers;
-		if (runtime !== "codex") config.type = draft.transport;
+		if (runtime !== "codex") config.type = runtime === "opencode" ? "remote" : draft.transport;
 	}
 	return config;
 }
