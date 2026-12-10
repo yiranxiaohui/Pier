@@ -1,7 +1,7 @@
 {
 	"version": 1,
-	"updatedAt": "2026-12-04T03:22:14.746Z",
-	"source": "@earendil-works/pi-ai 1.8.0",
+	"updatedAt": "2026-12-10T16:59:58.774Z",
+	"source": "@earendil-works/pi-ai 1.9.0",
 	"models": [
 		{"provider":"anthropic","id":"claude-fable-5","cost":{"input":10,"output":50,"cacheRead":1,"cacheWrite":12.5}},
 		{"provider":"anthropic","id":"claude-fable-5-1","cost":{"input":10,"output":50,"cacheRead":0.25,"cacheWrite":12.5}},
@@ -54,7 +54,7 @@
 		{"provider":"openai","id":"gpt-5.6-terra","cost":{"input":2,"output":12,"cacheRead":0.2,"cacheWrite":2.5,"tiers":[{"input":4,"output":18,"cacheRead":0.4,"cacheWrite":5,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6-astra","cost":{"input":10,"output":50,"cacheRead":1,"cacheWrite":12.5,"tiers":[{"input":20,"output":75,"cacheRead":2,"cacheWrite":25,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6-astra-healthcare","cost":{"input":10,"output":50,"cacheRead":1,"cacheWrite":0,"tiers":[{"input":20,"output":75,"cacheRead":2,"cacheWrite":0,"inputTokensAbove":272000}]}},
-		{"provider":"openai","id":"gpt-6-cyber","cost":{"input":20,"output":100,"cacheRead":2,"cacheWrite":25,"tiers":[{"input":40,"output":150,"cacheRead":4,"cacheWrite":25,"inputTokensAbove":272000}]}},
+		{"provider":"openai","id":"gpt-6-cyber","cost":{"input":20,"output":100,"cacheRead":2,"cacheWrite":25,"tiers":[{"input":40,"output":150,"cacheRead":4,"cacheWrite":50,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6-luna","cost":{"input":0.1,"output":0.5,"cacheRead":0.01,"cacheWrite":0.125,"tiers":[{"input":0.2,"output":0.75,"cacheRead":0.02,"cacheWrite":0.25,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6-sol","cost":{"input":2,"output":10,"cacheRead":0.2,"cacheWrite":2.5,"tiers":[{"input":4,"output":15,"cacheRead":0.4,"cacheWrite":5,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6.1-sol","cost":{"input":2,"output":10,"cacheRead":0.1,"cacheWrite":2.5,"tiers":[{"input":4,"output":15,"cacheRead":0.2,"cacheWrite":5,"inputTokensAbove":272000}]}},
@@ -152,6 +152,7 @@
 		{"provider":"minimax","id":"MiniMax-M2.7-highspeed","cost":{"input":0.6,"output":2.4,"cacheRead":0.06,"cacheWrite":0.375}},
 		{"provider":"minimax","id":"MiniMax-M3","cost":{"input":0.3,"output":1.2,"cacheRead":0.06,"cacheWrite":0,"tiers":[{"input":0.6,"output":2.4,"cacheRead":0.12,"cacheWrite":0,"inputTokensAbove":512000}]}},
 		{"provider":"minimax","id":"MiniMax-M3.1-Flash","cost":{"input":0.15,"output":0.6,"cacheRead":0.015,"cacheWrite":0}},
+		{"provider":"minimax","id":"MiniMax-M4","cost":{"input":0.8,"output":3.1,"cacheRead":0.05,"cacheWrite":0}},
 		{"provider":"xiaomi","id":"mimo-v2.6-flash","cost":{"input":0.14,"output":0.28,"cacheRead":0.0028,"cacheWrite":0}},
 		{"provider":"xiaomi","id":"mimo-v2.6-pro","cost":{"input":0.435,"output":0.87,"cacheRead":0.0036,"cacheWrite":0}},
 		{"provider":"xiaomi","id":"mimo-v2.6-pro-ultraspeed","cost":{"input":4.35,"output":8.7,"cacheRead":0.036,"cacheWrite":0}}
