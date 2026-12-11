@@ -113,6 +113,8 @@ const MODELS = [
 ];
 
 const active = new Map();
+/** Commands left running in background terminals: `{ threadId, turnId, item }`. */
+const background = [];
 /** Ids of the prediction forks (`experimentalPredictionMode`), oldest first. */
 const predictions = [];
 
@@ -271,13 +273,31 @@ function spawnOne(thread, turn, text, complete, index, pause) {
 
 async function runTurn(thread, turn, text) {
 	const threadId = thread.id;
-	const turnId = turn.id;
+	// With "switch" Codex runs the turn under another id than `turn/start` answered, without
+	// `turn/started`: Pier does not see the turn it runs start.
+	const turnId = active.get(threadId)?.turnId ?? turn.id;
 	const cancelled = () => active.get(threadId)?.interrupted === true;
 	const complete = (item) => {
 		turn.items.push(item);
 		notify("item/completed", { threadId, turnId, item, completedAtMs: Date.now() });
 	};
-	notify("turn/started", { threadId, turn: { ...turn, items: [] } });
+	if (!text.includes("switch")) notify("turn/started", { threadId, turn: { ...turn, items: [] } });
+	if (text.includes("background")) {
+		// A command left running in a background terminal: it ends after the turn (`fake/finishBackground`).
+		const item = {
+			type: "commandExecution",
+			id: id("cmd"),
+			command: "sleep 600; echo bg done",
+			cwd: thread.cwd,
+			status: "inProgress",
+			commandActions: [],
+			aggregatedOutput: null,
+			exitCode: null,
+			durationMs: null,
+		};
+		notify("item/started", { threadId, turnId, item, startedAtMs: Date.now() });
+		background.push({ threadId, turnId, item });
+	}
 	if (text.includes("delegate")) await spawnChild(thread, turn, text, complete);
 	if (text.includes("run")) {
 		const item = {
@@ -434,7 +454,7 @@ async function runTurn(thread, turn, text) {
 		turn.status = "failed";
 		turn.error = { message: "exceeded retry limit, last status: 429 Too Many Requests" };
 	}
-	notify("turn/completed", { threadId, turn });
+	notify("turn/completed", { threadId, turn: { ...turn, id: turnId } });
 	if (text.includes("stale-tail")) {
 		// A tool call of the failed turn completes after `turn/completed`, without a start event.
 		const item = {
@@ -596,7 +616,10 @@ const handlers = {
 		thread.turns.push(turn);
 		thread.lastTurnParams = params;
 		if (params.serviceTier !== undefined) thread.serviceTier = params.serviceTier ?? "default";
-		active.set(thread.id, { turnId: turn.id, steered: [] });
+		// With "deaf" the thread behaves like an older Codex that never answers an interrupt of a turn
+		// that already ended.
+		if (text.includes("deaf")) thread.deaf = true;
+		active.set(thread.id, { turnId: text.includes("switch") ? id("turn") : turn.id, steered: [] });
 		setTimeout(() => {
 			notify("item/started", { threadId: thread.id, turnId: turn.id, item: userItem, startedAtMs: Date.now() });
 			void runTurn(thread, turn, text);
@@ -611,8 +634,43 @@ const handlers = {
 		return { turnId: run.turnId };
 	},
 	"turn/interrupt": (params) => {
+		// Like Codex: fails for a turn it does not run.
 		const run = active.get(params.threadId);
-		if (run) run.interrupted = true;
+		if (!run && threads.get(params.threadId)?.deaf) return new Promise(() => {});
+		if (!run) throw new Error("no active turn to interrupt");
+		if (run.turnId !== params.turnId) {
+			throw new Error(`expected active turn id ${params.turnId} but found ${run.turnId}`);
+		}
+		run.interrupted = true;
+		return {};
+	},
+	// Test helper: the commands left running in background terminals end, after their turns.
+	"fake/finishBackground": () => {
+		for (const { threadId, turnId, item } of background.splice(0)) {
+			notify("item/completed", {
+				threadId,
+				turnId,
+				item: { ...item, status: "failed", exitCode: 2, aggregatedOutput: "late output\n" },
+				completedAtMs: Date.now(),
+			});
+		}
+		return {};
+	},
+	// Test helper: a tool call of a turn this connection never saw completes (one from before Pier
+	// opened the thread).
+	"fake/ghostItem": (params) => {
+		const item = {
+			type: "commandExecution",
+			id: id("cmd"),
+			command: "ghost",
+			cwd: threads.get(params.threadId)?.cwd ?? dir,
+			status: "completed",
+			commandActions: [],
+			aggregatedOutput: "boo\n",
+			exitCode: 0,
+			durationMs: 1,
+		};
+		notify("item/completed", { threadId: params.threadId, turnId: "turn-ghost", item, completedAtMs: Date.now() });
 		return {};
 	},
 	// Test helper: the approval decision a sub-agent got.

@@ -914,6 +914,73 @@ describe("Codex runtime", () => {
 		expect(state().runState).toBe("idle");
 	});
 
+	it("stops a turn that already ended in a Codex that does not answer the interrupt", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "vanish deaf" });
+		await expect.poll(() => rec.text()).toContain("Reply to vanish deaf");
+		expect(state().runState).not.toBe("idle");
+		const started = Date.now();
+		await client.request("session.abort", { sessionId: session.id });
+		// Answered once the run ended here, long before the unanswered request would time out.
+		expect(Date.now() - started).toBeLessThan(10_000);
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		expect(state().runState).toBe("idle");
+	});
+
+	it("stops the turn Codex runs when it is not the turn Pier saw start", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "switch wait" });
+		await rec.waitForType("agent_start");
+		await expect.poll(() => runtime().server().request("fake/lastTurn", { threadId: session.id })).not.toBeNull();
+		await client.request("session.abort", { sessionId: session.id });
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		// Codex really stopped, and its run does not show up again afterwards.
+		await expect
+			.poll(async () => {
+				const read = await runtime().server().request<{ thread: { status: { type: string } } }>("thread/read", {
+					threadId: session.id,
+				});
+				return read.thread.status.type;
+			})
+			.toBe("idle");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(rec.types().filter((type) => type === "agent_start")).toHaveLength(1);
+		expect(state().runState).toBe("idle");
+	});
+
+	it("stays idle when a background command ends many turns after the turn that started it", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "background" });
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		for (let turn = 0; turn < 40; turn++) {
+			const from = rec.mark();
+			await client.request("session.prompt", { sessionId: session.id, text: `again ${turn}` });
+			await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle", from);
+		}
+		const from = rec.mark();
+		await runtime().server().request("fake/finishBackground", {});
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(rec.types(from)).not.toContain("agent_start");
+		expect(state().runState).toBe("idle");
+		const snapshot = await client.request("session.snapshot", { sessionId: session.id });
+		expect(JSON.stringify(snapshot.messages)).not.toContain("late output");
+	}, 30_000);
+
+	it("ends a run that a late event of a turn Pier never saw began", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		await client.request("session.prompt", { sessionId: session.id, text: "hello" });
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle");
+		const from = rec.mark();
+		await runtime().server().request("fake/ghostItem", { threadId: session.id });
+		await rec.waitForType("agent_start", from);
+		await rec.waitFor((frame) => frame.event.type === "session.status" && frame.event.state === "idle", from);
+		expect(state().runState).toBe("idle");
+	});
+
 	describe("with a custom provider", () => {
 		let provider: Server;
 		let requests: Array<{ url: string | undefined; authorization: string | undefined }>;

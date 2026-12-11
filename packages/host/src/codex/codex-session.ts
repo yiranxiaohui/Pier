@@ -79,12 +79,17 @@ type Json = Record<string, unknown>;
 /** How long a thread may take to unload before it is resumed with a new context limit. */
 const UNLOAD_TIMEOUT_MS = 5000;
 /**
- * How long a turn may still look running after Codex reported the thread idle (or after it was
- * interrupted) before Pier asks Codex again and ends it: `turn/completed` normally comes right away.
+ * How long a turn may still look running after Codex reported the thread idle (or after stop was
+ * pressed, or after an event of a turn Pier did not see start began a run) before Pier asks Codex
+ * again and ends it: `turn/completed` normally comes right away.
  */
 const IDLE_CONFIRM_MS = 1500;
-/** Ended turns remembered, so their late events do not start the session running again. */
-const FINISHED_TURNS_KEPT = 32;
+/**
+ * Ended turns remembered, so their late events do not start the session running again. A command
+ * the agent left running in a background terminal reports its end with the id of the turn that
+ * started it, which may be many turns later.
+ */
+const FINISHED_TURNS_KEPT = 1024;
 
 /** Oldest Codex whose `thread/fork` has prediction mode (`experimentalPredictionMode`). */
 export const MIN_PREDICTION_VERSION = "0.165.0";
@@ -225,6 +230,8 @@ export class CodexSession extends ManagedSession {
 	private abortRequested = false;
 	/** Pending check whether Codex still runs the turn Pier shows running. */
 	private idleCheck: ReturnType<typeof setTimeout> | undefined;
+	/** Stops waiting for the running turn to end here (`finishTurn`). */
+	private turnEndWaiters: Array<() => void> = [];
 	/** Content index of streamed text and reasoning items. */
 	private readonly itemIndex = new Map<string, number>();
 	private readonly commandOutput = new Map<string, string>();
@@ -449,9 +456,16 @@ export class CodexSession extends ManagedSession {
 		// Codex can still report items (a tool call that finished late) or errors of a turn after its
 		// `turn/completed`; they must not start the session running again, nothing would end it.
 		if (turnId && this.finishedTurns.has(turnId) && (method.startsWith("item/") || method === "error")) return;
+		const wasRunning = this.running;
 		this.handleNotification(method, params);
 		// Events of a turn Pier did not see start: remember it, so stop and `turn/completed` find it.
-		if (turnId && !this.turnId && this.running && !this.finishedTurns.has(turnId)) this.turnId = turnId;
+		if (turnId && !this.turnId && this.running && !this.finishedTurns.has(turnId)) {
+			this.turnId = turnId;
+			// They began the run: a late event of a turn that ended before Pier remembers (a background
+			// command that finished long after its turn) leaves Codex running nothing, and nothing would
+			// end the run. Ask Codex soon whether the thread runs at all.
+			if (!wasRunning) this.scheduleIdleCheck();
+		}
 	}
 
 	private handleNotification(method: string, params: Json): void {
@@ -553,6 +567,8 @@ export class CodexSession extends ManagedSession {
 				const error = (params.error ?? {}) as Json;
 				const message = String(error.message ?? "Codex reported an error");
 				if (params.willRetry === true) {
+					// A retry shows the session running, which only the end of a run clears.
+					if (!this.running) this.ensureRunning();
 					// The response broke off and Codex requests it again. Codex drops the items it had not
 					// finished (the retry starts over), so the reply drops what they streamed too.
 					t.discard(this.itemIndex.values());
@@ -755,6 +771,8 @@ export class CodexSession extends ManagedSession {
 				return;
 			case "contextCompaction":
 				if (!this.compacting) {
+					// Codex compacts within a turn; ending the run ends the compaction too.
+					if (!this.running) this.ensureRunning();
 					this.compacting = true;
 					this.compactionReason = "threshold";
 					this.emit({ type: "compaction_start", reason: "threshold" });
@@ -1173,6 +1191,7 @@ export class CodexSession extends ManagedSession {
 		for (const q of this.queued) q.steer = false;
 		t.endRun(failure);
 		this.setRunState("idle");
+		this.releaseTurnEndWaiters();
 		// Before the next queued turn, which waits for the thread settings to change.
 		if (this.reloadForLimit && !this.compacting) this.reloadLater();
 		const next = this.queued.shift();
@@ -1371,7 +1390,11 @@ export class CodexSession extends ManagedSession {
 
 	async abort(): Promise<void> {
 		this.lastActivity = Date.now();
-		if (!this.running) return;
+		if (!this.running) {
+			// Shown running without a run (nothing Codex runs would end it): clear it.
+			if (this.state !== "idle" && !this.compacting) this.finishTurn();
+			return;
+		}
 		this.queued = [];
 		this.emitQueue();
 		this.bridge.cancelAll();
@@ -1385,16 +1408,53 @@ export class CodexSession extends ManagedSession {
 		this.finishTurn();
 	}
 
-	private async interrupt(turnId: string): Promise<void> {
-		try {
-			await this.host.server().request("turn/interrupt", { threadId: this.threadId, turnId });
-		} catch (error) {
-			this.host.log(`interrupting Codex failed: ${errorMessage(error)}`);
+	/**
+	 * Interrupt `turnId` and wait until it ended here or Codex answered. Codex answers once the turn
+	 * has ended (`turn/completed` comes with it) and fails for a turn it does not run.
+	 */
+	private async interrupt(turnId: string, retried = false): Promise<void> {
+		const answer = this.host
+			.server()
+			.request("turn/interrupt", { threadId: this.threadId, turnId })
+			.then(
+				() => "answered" as const,
+				(error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+			);
+		// Meanwhile check whether Codex still runs anything: an older Codex does not answer for a turn
+		// that already ended, and the request would only fail after minutes.
+		this.scheduleIdleCheck();
+		const result = await Promise.race([answer, this.untilTurnEnds().then(() => "ended" as const)]);
+		if (result === "ended") return;
+		if (result instanceof Error) {
+			const message = errorMessage(result);
+			// Codex runs another turn than the one Pier shows (it did not see that one start): stop it.
+			const active = /\bbut found (\S+)/.exec(message)?.[1];
+			if (active && active !== turnId && !retried && this.turnId === turnId && this.running) {
+				this.host.log(`Codex thread ${this.threadId} runs turn ${active}, not ${turnId}; interrupting that one`);
+				this.rememberFinished(turnId);
+				this.turnId = active;
+				return this.interrupt(active, true);
+			}
+			this.host.log(`interrupting Codex failed: ${message}`);
 			if (this.turnId === turnId) this.finishTurn();
 			return;
 		}
-		// The interrupted turn ends with `turn/completed`; one that had already ended in Codex never does.
+		// The interrupted turn ends with `turn/completed` right after the answer; one that had already
+		// ended in Codex never does (the idle check ends it). Answer the stop once the run ended here.
 		if (this.turnId === turnId) this.scheduleIdleCheck();
+		await Promise.race([this.untilTurnEnds(), delay(2 * IDLE_CONFIRM_MS, undefined, { ref: false })]);
+	}
+
+	/** Resolves when no run is going on here. */
+	private untilTurnEnds(): Promise<void> {
+		if (!this.running) return Promise.resolve();
+		return new Promise((resolve) => this.turnEndWaiters.push(resolve));
+	}
+
+	private releaseTurnEndWaiters(): void {
+		const waiters = this.turnEndWaiters;
+		this.turnEndWaiters = [];
+		for (const resolve of waiters) resolve();
 	}
 
 	override async compact(_instructions?: string): Promise<{ summary: string; tokensBefore: number }> {
@@ -1617,6 +1677,7 @@ export class CodexSession extends ManagedSession {
 
 	protected async disposeRuntime(): Promise<void> {
 		this.cancelIdleCheck();
+		this.releaseTurnEndWaiters();
 		this.offNotifications?.();
 		this.offExit?.();
 		this.unregister?.();
