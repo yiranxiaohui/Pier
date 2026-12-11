@@ -13,6 +13,7 @@ import type {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { type ModelInfo, PierProtocolError, type ThinkingLevel } from "@pier/protocol";
+import { bunImageScaler, createReadImagesExtension } from "./read-images.ts";
 import { PiLoader, type PiSdk, type PiState, piAgentDir } from "./sdk.ts";
 import { applyStreamIdleTimeout } from "./stream-idle-timeout.ts";
 
@@ -315,6 +316,7 @@ export class PiEnvironment {
 	}
 
 	async createRuntime(request: RuntimeRequest): Promise<AgentSessionRuntime> {
+		const { agent } = await this.ready();
 		const {
 			createAgentSessionFromServices,
 			createAgentSessionRuntime,
@@ -322,10 +324,11 @@ export class PiEnvironment {
 			createCodemodeExtension,
 			createMcpExtension,
 			createToolSearchExtension,
-		} = (await this.ready()).agent;
+		} = agent;
 		const isolated = this.options.isolated === true;
 		const extra = this.options.extraResources ?? {};
 		const loadMcpConfig = this.mcpConfig;
+		const imageScaler = bunImageScaler();
 		const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
 			const services = await createAgentSessionServices({
 				cwd,
@@ -335,6 +338,7 @@ export class PiEnvironment {
 				resourceLoaderOptions: {
 					extensionFactories: [
 						...request.extensions(),
+						...(imageScaler ? [createReadImagesExtension(agent, imageScaler)] : []),
 						...(loadMcpConfig
 							? [
 									{
