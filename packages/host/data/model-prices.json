@@ -1,7 +1,7 @@
 {
 	"version": 1,
 	"updatedAt": "2026-12-10T16:59:58.774Z",
-	"source": "@earendil-works/pi-ai 1.9.0",
+	"source": "@earendil-works/pi-ai 1.9.1",
 	"models": [
 		{"provider":"anthropic","id":"claude-fable-5","cost":{"input":10,"output":50,"cacheRead":1,"cacheWrite":12.5}},
 		{"provider":"anthropic","id":"claude-fable-5-1","cost":{"input":10,"output":50,"cacheRead":0.25,"cacheWrite":12.5}},
