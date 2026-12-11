@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeProjectKey } from "../src/claude/claude-runtime.ts";
 import type { ClaudeSdk } from "../src/claude/claude-session.ts";
@@ -9,6 +9,8 @@ type Json = Record<string, unknown>;
 export interface FakeTurnContext {
 	text: string;
 	sessionId: string;
+	/** The conversation before this prompt, as Claude Code would send it. */
+	history: Array<{ type: string; message: unknown }>;
 	canUseTool: (name: string, input: Json, toolUseID: string) => Promise<{ behavior: string; message?: string }>;
 	signal: AbortSignal;
 }
@@ -74,6 +76,45 @@ export class FakeClaude {
 		return join(dir, `${session.id}.jsonl`);
 	}
 
+	/**
+	 * A session whose file another program wrote (a native handoff), read like Claude Code reads
+	 * its session files: the user and assistant entries of the main chain.
+	 */
+	private adopt(id: string): FakeSession | undefined {
+		const known = this.sessions.get(id);
+		if (known) return known;
+		const projects = join(this.configDir, "projects");
+		if (!existsSync(projects)) return undefined;
+		for (const dir of readdirSync(projects)) {
+			const file = join(projects, dir, `${id}.jsonl`);
+			if (!existsSync(file)) continue;
+			const lines = readFileSync(file, "utf8")
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line) as Json);
+			const entries = lines
+				.filter((line) => (line.type === "user" || line.type === "assistant") && line.isSidechain !== true)
+				.map((line) => ({
+					type: String(line.type),
+					uuid: String(line.uuid),
+					message: line.message,
+					parent_tool_use_id: null,
+				}));
+			const session: FakeSession = {
+				id,
+				cwd: String(lines.find((line) => typeof line.cwd === "string")?.cwd ?? ""),
+				entries,
+				agents: new Map(),
+				agentIds: new Map(),
+				createdAt: Date.now(),
+				modifiedAt: Date.now(),
+			};
+			this.sessions.set(id, session);
+			return session;
+		}
+		return undefined;
+	}
+
 	private persist(session: FakeSession): void {
 		session.modifiedAt = Date.now();
 		writeFileSync(this.file(session), `${session.entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
@@ -96,7 +137,7 @@ export class FakeClaude {
 					cwd: s.cwd,
 					createdAt: s.createdAt,
 				}))) as never,
-		getSessionMessages: (async (id: string) => this.sessions.get(id)?.entries ?? []) as never,
+		getSessionMessages: (async (id: string) => this.adopt(id)?.entries ?? []) as never,
 		listSubagents: (async (id: string) => {
 			const session = this.sessions.get(id);
 			return [...(session?.agents.keys() ?? [])].map((toolUseId) => session?.agentIds.get(toolUseId) ?? toolUseId);
@@ -155,6 +196,7 @@ export class FakeClaude {
 		let abort = new AbortController();
 		// Like Claude Code: a new session cannot take the id of a stored one, and starts empty.
 		const fresh = options.resume === undefined;
+		if (!fresh) this.adopt(id);
 		const inUse = fresh && existsSync(this.file({ id, cwd }));
 		if (fresh && !inUse) this.sessions.delete(id);
 		// `resumeSessionAt`: the prompt continues after that entry, the ones after it leave the chain.
@@ -190,6 +232,7 @@ export class FakeClaude {
 					this.sessions.set(id, session);
 				}
 				const message = input.message as Json;
+				const history = session.entries.map((entry) => ({ type: entry.type, message: entry.message }));
 				session.entries.push({ type: "user", uuid: String(input.uuid), message, parent_tool_use_id: null });
 				this.persist(session);
 				const text = typeof message.content === "string" ? message.content : "";
@@ -201,6 +244,7 @@ export class FakeClaude {
 					for await (const reply of this.responder({
 						text,
 						sessionId: id,
+						history,
 						signal: abort.signal,
 						canUseTool: (name, toolInput, toolUseID) =>
 							canUseTool(name, toolInput, { signal: abort.signal, toolUseID, suggestions: [] }),

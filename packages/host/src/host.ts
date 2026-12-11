@@ -55,7 +55,7 @@ import {
 import { ContextLimitStore } from "./context-limits.ts";
 import { DiagnosticLog } from "./diagnostic-log.ts";
 import { GitService, samePath } from "./git.ts";
-import { buildHandoffRecord } from "./handoff.ts";
+import { buildHandoffRecord, buildNativeHandoffNote } from "./handoff.ts";
 import { HermesRuntime, type HermesRuntimeOptions } from "./hermes/hermes-runtime.ts";
 import { absoluteHostDirectory, listHostDirectories, listHostDrives } from "./host-directories.ts";
 import { hostFileTarget } from "./host-files.ts";
@@ -63,6 +63,12 @@ import { HostProcessManager } from "./host-processes.ts";
 import { HostStatsSampler } from "./host-stats.ts";
 import { errorMessage, type ManagedSession, runtimeName } from "./managed-session.ts";
 import { ModelPriceSync } from "./model-price-sync.ts";
+import {
+	buildConversation,
+	closeTurns,
+	conversationCharacters,
+	fitConversation,
+} from "./native-handoff/conversation.ts";
 import { LoopbackRelays } from "./oauth-loopback.ts";
 import { OpenCodeRuntime, type OpenCodeRuntimeOptions, opencodeConfigDir } from "./opencode/opencode-runtime.ts";
 import { detectPackageManagers } from "./package-managers.ts";
@@ -104,6 +110,7 @@ import { configureInstallationPath } from "./runtimes/installation-path.ts";
 import { McpManager } from "./runtimes/mcp.ts";
 import { testMcp } from "./runtimes/mcp-client.ts";
 import { SkillManager } from "./runtimes/skills.ts";
+import type { AgentRuntime } from "./runtimes/types.ts";
 import { ScheduledTasks } from "./scheduled-tasks.ts";
 import { SessionArchiveStore } from "./session-archive.ts";
 import { SessionPool } from "./session-pool.ts";
@@ -181,8 +188,21 @@ function pierUserAgent(): string {
 
 /** The source a handoff record names (1.81). */
 function handoffSourceOf(block: HandoffBlock): HandoffSource {
-	return { sessionId: block.sessionId ?? "", runtime: block.runtime, ...(block.title ? { title: block.title } : {}) };
+	return {
+		sessionId: block.sessionId ?? "",
+		runtime: block.runtime,
+		...(block.title ? { title: block.title } : {}),
+		...(block.mode ? { mode: block.mode } : {}),
+	};
 }
+
+/** Context window assumed for a native handoff (1.87) when the target's default model does not say. */
+const DEFAULT_HANDOFF_WINDOW = 200_000;
+/** Bounds of the tokens a converted conversation may take. */
+const MIN_HANDOFF_BUDGET = 16_000;
+const MAX_HANDOFF_BUDGET = 160_000;
+/** Longest record of the turns of a converted conversation that did not fit. */
+const EARLIER_RECORD_CHARS = 24_000;
 
 /** Unauthenticated connections are closed after this long without a successful `host.hello`. */
 export const HELLO_TIMEOUT_MS = 10_000;
@@ -1190,8 +1210,11 @@ export class PierHost implements RequestHandler {
 	}
 
 	/**
-	 * `session.handoff` (1.81): a new session of `runtime` whose first message will carry a record
-	 * of `sessionId` and of the workspace, so another agent continues where that one stopped.
+	 * `session.handoff` (1.81): a new session of `runtime` that continues `sessionId`. With
+	 * `mode: "native"` (1.87, the default for runtimes with `nativeHandoff`) the new session holds the
+	 * source's conversation in its own format and its first message carries a short note; when the
+	 * conversation cannot be converted, or with `mode: "record"`, its first message carries a record of
+	 * the source session and of the workspace instead.
 	 */
 	private async handoffSession(
 		params: ParsedMethodParams<"session.handoff">,
@@ -1204,6 +1227,7 @@ export class PierHost implements RequestHandler {
 				"The session is still running or waiting for an answer; let it finish or stop it before handing it off",
 			);
 		}
+		const target = this.pool.runtime(params.runtime);
 		const snapshot = source.snapshot();
 		const title = (snapshot.session.name?.trim() || snapshot.session.firstMessage.trim()).slice(0, 200) || undefined;
 		const [git, commits] = await Promise.all([
@@ -1213,8 +1237,79 @@ export class PierHost implements RequestHandler {
 				.then((result) => result.commits)
 				.catch(() => undefined),
 		]);
+		const agent = runtimeName(source.runtimeId);
+		const from: HandoffSource = { sessionId: source.id, runtime: source.runtimeId, ...(title ? { title } : {}) };
+		const name = params.name ?? `接续：${(title ?? "未命名会话").replace(/^(?:接续：)+/, "")}`.slice(0, 200);
+		let fallbackReason: string | undefined;
+		const nativeSupported = !!target.capabilities.nativeHandoff && !!target.importConversation;
+		if (params.mode === "native" && !nativeSupported) {
+			fallbackReason = `${target.name} cannot take a conversation in its own format`;
+		}
+		if (params.mode !== "record" && nativeSupported) {
+			const info = await target.info();
+			if (!info.available) {
+				throw new PierProtocolError("CONFLICT", info.reason ?? `${target.name} is not available on this computer`);
+			}
+			const conversation = buildConversation({
+				messages: snapshot.messages,
+				source: { runtime: source.runtimeId, agent, sessionId: source.id, ...(title ? { title } : {}) },
+				cwd: workspace.path,
+			});
+			if (conversation.turns.length) {
+				try {
+					fitConversation(conversation, {
+						budget: await this.handoffBudget(target, workspace.path),
+						record: (messages) => {
+							const record = buildHandoffRecord({
+								agent,
+								sessionId: source.id,
+								...(title ? { title } : {}),
+								messages,
+								workspacePath: workspace.path,
+								scope: "earlier",
+								maxChars: EARLIER_RECORD_CHARS,
+							});
+							return { body: record.body, omittedTurns: record.omittedTurns };
+						},
+					});
+					closeTurns(conversation);
+					const session = await this.pool.importConversation(workspace, target.id, conversation, name);
+					const native: HandoffSource = { ...from, mode: "native" };
+					session.setPendingHandoff(native, {
+						runtime: source.runtimeId,
+						sessionId: source.id,
+						...(title ? { title } : {}),
+						mode: "native",
+						body: buildNativeHandoffNote({
+							agent,
+							sessionId: source.id,
+							...(title ? { title } : {}),
+							workspacePath: workspace.path,
+							...(git ? { git } : {}),
+							...(commits?.length ? { commits } : {}),
+							summarizedTurns: conversation.summarizedTurns,
+						}),
+					});
+					return {
+						session,
+						handoff: {
+							source: native,
+							mode: "native",
+							turns: conversation.totalTurns,
+							nativeTurns: conversation.turns.length,
+							shortenedTurns: conversation.summarizedTurns,
+							omittedTurns: conversation.omittedTurns,
+							characters: conversationCharacters(conversation),
+						},
+					};
+				} catch (error) {
+					fallbackReason = errorMessage(error);
+					this.log(`handing ${source.id} to ${target.id} in its own format failed: ${fallbackReason}`);
+				}
+			}
+		}
 		const record = buildHandoffRecord({
-			agent: runtimeName(source.runtimeId),
+			agent,
 			sessionId: source.id,
 			...(title ? { title } : {}),
 			messages: snapshot.messages,
@@ -1223,8 +1318,6 @@ export class PierHost implements RequestHandler {
 			...(git ? { git } : {}),
 			...(commits?.length ? { commits } : {}),
 		});
-		const from: HandoffSource = { sessionId: source.id, runtime: source.runtimeId, ...(title ? { title } : {}) };
-		const name = params.name ?? `接续：${(title ?? "未命名会话").replace(/^(?:接续：)+/, "")}`.slice(0, 200);
 		const session = await this.pool.create(workspace, name, params.runtime);
 		session.setPendingHandoff(from, {
 			runtime: source.runtimeId,
@@ -1236,12 +1329,24 @@ export class PierHost implements RequestHandler {
 			session,
 			handoff: {
 				source: from,
+				mode: "record",
 				turns: record.turns,
 				shortenedTurns: record.shortenedTurns,
 				omittedTurns: record.omittedTurns,
 				characters: record.body.length,
+				...(fallbackReason ? { fallbackReason } : {}),
 			},
 		};
+	}
+
+	/**
+	 * Tokens a converted conversation may take in `runtime`'s context (1.87): half the window of the
+	 * model its new sessions start with, so that the work that follows has room.
+	 */
+	private async handoffBudget(runtime: AgentRuntime, cwd: string): Promise<number> {
+		const defaults = await runtime.newSessionDefaults(cwd).catch(() => undefined);
+		const window = defaults?.model?.contextWindow ?? DEFAULT_HANDOFF_WINDOW;
+		return Math.max(MIN_HANDOFF_BUDGET, Math.min(MAX_HANDOFF_BUDGET, Math.floor(window / 2)));
 	}
 
 	/**

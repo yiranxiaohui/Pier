@@ -323,7 +323,10 @@ function Divider({ icon, text }: { icon: IconName; text: string }) {
 	);
 }
 
-/** The record of another session a message carried (`session.handoff`, 1.81), folded. */
+/**
+ * The record of another session a message carried (`session.handoff`, 1.81), or the note of a native
+ * handoff (1.87) whose conversation is above it, folded.
+ */
 function HandoffRecord({ handoff }: { handoff: HandoffBlock }) {
 	const p = usePalette();
 	const [open, setOpen] = useState(false);
@@ -337,7 +340,8 @@ function HandoffRecord({ handoff }: { handoff: HandoffBlock }) {
 			>
 				<Icon name="swap-horizontal-outline" size={15} color={p.accentText} />
 				<Text style={[styles.handoffTitle, { color: p.text }]} numberOfLines={2}>
-					接续 {agentRuntimeLabel(handoff.runtime)} 的会话「{handoff.title || "未命名会话"}」
+					{handoff.mode === "native" ? "接着" : "接续"} {agentRuntimeLabel(handoff.runtime)} 的会话「
+					{handoff.title || "未命名会话"}」{handoff.mode === "native" ? "（上面是转换过来的对话）" : ""}
 				</Text>
 				<Icon name={open ? "chevron-up" : "chevron-down"} size={14} color={p.faint} />
 			</Pressable>

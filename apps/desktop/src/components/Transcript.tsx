@@ -417,13 +417,15 @@ function UserText({ text }: { text: string }) {
 }
 
 /**
- * The record of another session a message carried (`session.handoff`, 1.81): folded, with a way
- * back to that session when it is in the list.
+ * The record of another session a message carried (`session.handoff`, 1.81), or the note of a native
+ * handoff (1.87) whose conversation is above it: folded, with a way back to that session when it is
+ * in the list.
  */
 function HandoffRecord({ handoff }: { handoff: HandoffBlock }) {
 	const store = useStore();
 	const [open, setOpen] = useState(false);
 	const source = useAppState(() => (handoff.sessionId ? store.findSession(handoff.sessionId) : undefined));
+	const native = handoff.mode === "native";
 	return (
 		<div className={`user-context handoff-record${open ? " open" : ""}`}>
 			<div className="user-context-summary handoff-record-summary">
@@ -431,12 +433,21 @@ function HandoffRecord({ handoff }: { handoff: HandoffBlock }) {
 					type="button"
 					className="handoff-record-toggle"
 					aria-expanded={open}
-					title={open ? "收起交接记录" : "查看 Pier 交给 Agent 的交接记录"}
+					title={
+						open
+							? native
+								? "收起接续说明"
+								: "收起交接记录"
+							: native
+								? "查看 Pier 随这条消息交给 Agent 的接续说明"
+								: "查看 Pier 交给 Agent 的交接记录"
+					}
 					onClick={() => setOpen(!open)}
 				>
 					<IconRefresh size={13} />
 					<span className="handoff-record-label">
-						接续 {agentRuntimeLabel(handoff.runtime)} 的会话「{handoff.title || "未命名会话"}」
+						{native ? "接着" : "接续"} {agentRuntimeLabel(handoff.runtime)} 的会话「{handoff.title || "未命名会话"}」
+						{native ? "（上面是转换过来的对话）" : ""}
 					</span>
 					<IconChevronRight size={13} className="handoff-record-caret" />
 				</button>

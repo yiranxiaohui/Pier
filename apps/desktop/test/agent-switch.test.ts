@@ -30,6 +30,10 @@ const pendingSession = summary("pending", "codex", {
 	pendingHandoff: { sessionId: "source", runtime: "claude-code", title: "Login" },
 });
 const blank = summary("blank", "pi", { firstMessage: "", messageCount: 0 });
+const nativeSession = summary("native", "codex", {
+	name: "接续：Login",
+	pendingHandoff: { sessionId: "source", runtime: "claude-code", title: "Login", mode: "native" },
+});
 
 function setup() {
 	const store = new PierStore({ kind: "browser" } as Bridge);
@@ -47,7 +51,7 @@ function setup() {
 	store["clients"].set(LOCAL_NODE, { request } as unknown as PierClient);
 	store["set"]({
 		workspaceNodes: { workspace: LOCAL_NODE },
-		sessions: { workspace: [source, pendingSession, blank] },
+		sessions: { workspace: [source, pendingSession, blank, nativeSession] },
 	});
 	const chat = (session: SessionSummary, messages: unknown[]) =>
 		store["chats"].set(session.id, {
@@ -57,6 +61,7 @@ function setup() {
 	chat(source, [{ role: "user" }, { role: "assistant" }]);
 	chat(pendingSession, []);
 	chat(blank, []);
+	chat(nativeSession, [{ role: "user" }, { role: "assistant" }]);
 	return { store, request };
 }
 
@@ -129,6 +134,38 @@ describe("switching the agent of a session (1.81)", () => {
 		]);
 		expect(store.getState().selectedSessionId).toBe("continued");
 		expect(store.draft("continued").text).toBe(HANDOFF_PROMPT);
+	});
+
+	it("treats a converted conversation that has not continued like a pending handoff (1.87)", async () => {
+		let { store, request } = setup();
+		await store.switchAgent(nativeSession, "claude-code", { text: HANDOFF_PROMPT, images: [] });
+		await vi.runAllTimersAsync();
+		expect(calls(request)).toEqual([
+			["session.open", { workspaceId: "workspace", sessionId: "source" }],
+			["session.delete", { workspaceId: "workspace", sessionId: "native" }],
+		]);
+		expect(store.getState().selectedSessionId).toBe("source");
+
+		({ store, request } = setup());
+		await store.switchAgent(nativeSession, "pi", { text: "only the tests", images: [] });
+		await vi.runAllTimersAsync();
+		expect(calls(request)).toEqual([
+			["session.handoff", { workspaceId: "workspace", sessionId: "source" }],
+			["session.delete", { workspaceId: "workspace", sessionId: "native" }],
+		]);
+		expect(store.draft("continued").text).toBe("only the tests");
+
+		// Once it continued (no pending handoff), it is handed on as a conversation of its own.
+		({ store, request } = setup());
+		const continued = summary("native", "codex", { name: "接续：Login" });
+		store["set"]({ sessions: { workspace: [source, continued] } });
+		store["chats"].set("native", {
+			chat: { loaded: true, messages: [{ role: "user" }, { role: "assistant" }], session: continued },
+			dispose: vi.fn(),
+		} as unknown as ChatController);
+		await store.switchAgent(continued, "pi", { text: "", images: [] });
+		await vi.runAllTimersAsync();
+		expect(calls(request)).toEqual([["session.handoff", { workspaceId: "workspace", sessionId: "native" }]]);
 	});
 
 	it("opens a session's agent menu once", () => {

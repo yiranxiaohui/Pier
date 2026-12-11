@@ -68,6 +68,7 @@ export const CLAUDE_CAPABILITIES: AgentRuntimeCapabilities = {
 	fork: true,
 	rewind: true,
 	handoff: true,
+	nativeHandoff: true,
 	rename: true,
 	setModel: true,
 	thinking: true,

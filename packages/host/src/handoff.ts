@@ -44,6 +44,12 @@ export interface HandoffInput {
 	/** Latest commits of the workspace's repository, newest first. */
 	commits?: GitCommitInfo[];
 	maxChars?: number;
+	/**
+	 * `earlier`: a record of the first turns of a conversation that a native handoff (1.87) could
+	 * not keep as messages, put in front of the first turn it kept. It describes only those turns:
+	 * no workspace state and no end of the session, which the conversation after it shows.
+	 */
+	scope?: "earlier";
 }
 
 export interface HandoffRecord {
@@ -476,7 +482,7 @@ function renderBrief(turn: Turn, agent: string): string {
 	return parts.join("\n\n");
 }
 
-function workspaceSection(input: HandoffInput): string {
+function workspaceSection(input: Pick<HandoffInput, "workspacePath" | "git" | "commits">): string {
 	const lines = [`- 目录：${code(input.workspacePath)}`];
 	const git = input.git;
 	if (git?.repository) {
@@ -547,18 +553,23 @@ export function buildHandoffRecord(input: HandoffInput): HandoffRecord {
 	const turns = turnsOf(input.messages as AnyMessage[], input.workspacePath);
 	const userTurns = turns.filter((t) => t.number > 0).length;
 
-	const intro = `你将接手 ${agent} 在这个工作区中的工作并继续完成。以下是 Pier 根据那个会话整理的交接记录：「${agent}」的回复和操作都是对方做的，不是你做的；工具输出可能被截断。文件和 Git 的实际状态以磁盘为准：继续之前先核实相关文件，不要重复已经完成的步骤。`;
+	const earlier = input.scope === "earlier";
+	const intro = earlier
+		? `这是 ${agent} 在这个工作区中的会话较早的部分。为了控制上下文的长度，Pier 没有把这些轮次转换成消息，而是整理成了下面的记录：「${agent}」的回复和操作都是对方做的，工具输出可能被截断。之后的对话保留为消息。`
+		: `你将接手 ${agent} 在这个工作区中的工作并继续完成。以下是 Pier 根据那个会话整理的交接记录：「${agent}」的回复和操作都是对方做的，不是你做的；工具输出可能被截断。文件和 Git 的实际状态以磁盘为准：继续之前先核实相关文件，不要重复已经完成的步骤。`;
 	const source = (shortened: boolean) =>
 		[
 			"## 来源",
 			"",
 			`- Agent：${agent}`,
 			`- 会话：${input.title ? `「${oneLine(input.title, 120)}」` : "未命名"}（${code(input.sessionId)}）`,
-			`- 共 ${userTurns} 轮对话${shortened ? "；为控制篇幅，较早的轮次只保留了摘要或已省略" : ""}`,
+			earlier
+				? `- 这里是会话最初的 ${userTurns} 轮对话${shortened ? "；为控制篇幅，其中较早的轮次只保留了摘要或已省略" : ""}`
+				: `- 共 ${userTurns} 轮对话${shortened ? "；为控制篇幅，较早的轮次只保留了摘要或已省略" : ""}`,
 		].join("\n");
-	const workspace = workspaceSection(input);
+	const workspace = earlier ? "" : workspaceSection(input);
 	const changed = changedFilesSection(turns);
-	const end = endSection(turns, input.errorMessage, agent);
+	const end = earlier ? "" : endSection(turns, input.errorMessage, agent);
 	const fixed = [intro, source(true), workspace, changed ?? "", end];
 	const fixedLength = fixed.reduce((sum, s) => sum + s.length + 2, 0) + 40;
 	const budget = Math.max(4000, max - fixedLength);
@@ -630,11 +641,39 @@ export function buildHandoffRecord(input: HandoffInput): HandoffRecord {
 		...(changed ? [changed] : []),
 		`## 会话记录\n\n${history || "（没有对话）"}`,
 		end,
-	].join("\n\n");
+	]
+		.filter(Boolean)
+		.join("\n\n");
 	return {
 		body,
 		turns: userTurns,
 		shortenedTurns: levels.filter((level, i) => level === 1 && (turns[i] as Turn).number > 0).length,
 		omittedTurns: levels.filter((level) => level === 2).length,
 	};
+}
+
+export interface NativeHandoffNoteInput {
+	/** Display name of the source session's agent. */
+	agent: string;
+	sessionId: string;
+	title?: string;
+	workspacePath: string;
+	git?: GitStatus;
+	commits?: GitCommitInfo[];
+	/** Turns of the source that are in a record in front of the first converted message. */
+	summarizedTurns: number;
+}
+
+/**
+ * The note in front of the first message a session sends after a native handoff (1.87): where the
+ * conversation above came from, how it was converted, and the state of the workspace now.
+ */
+export function buildNativeHandoffNote(input: NativeHandoffNoteInput): string {
+	const agent = input.agent;
+	const session = input.title ? `「${oneLine(input.title, 120)}」` : "";
+	const summarized = input.summarizedTurns
+		? `；较早的 ${input.summarizedTurns} 轮对话整理成了第一条消息前面的记录`
+		: "";
+	const intro = `上面的对话来自 ${agent} 在这个工作区中的会话${session}（${code(input.sessionId)}），Pier 把它转换成了你的会话格式，由你接着完成其中的工作。其中的回复和工具调用都是 ${agent} 做的，不是你做的：能对应的工具调用换成了你的工具，没有对应工具的写成了文字，工具输出可能被截断${summarized}。文件和 Git 的实际状态以磁盘为准：继续之前先核实相关文件，不要重复已经完成的步骤。`;
+	return [intro, workspaceSection(input)].join("\n\n");
 }

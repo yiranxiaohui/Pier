@@ -3413,9 +3413,12 @@ export class PierStore {
 		const workspaceId = session.workspaceId;
 		const chat = this.chats.get(session.id)?.chat;
 		const empty = !!chat?.loaded && !hasConversation(chat);
-		const pending = empty
-			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
-			: undefined;
+		const listed =
+			this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff;
+		// A native handoff (1.87) that has not sent its first message holds only the converted
+		// conversation: it is replaced like an empty one, and its source handed on instead.
+		const replaceable = empty || listed?.mode === "native";
+		const pending = replaceable ? listed : undefined;
 		const typed =
 			!!draft.images.length || !!draft.contexts?.length || (!!draft.text.trim() && draft.text !== HANDOFF_PROMPT);
 		const result = await this.callWith(this.clientFor(workspaceId), "切换 Agent", async (c) => {
@@ -3435,8 +3438,8 @@ export class PierStore {
 		else if (handoff) this.saveDraft(next.id, { text: HANDOFF_PROMPT, images: [] });
 		this.upsertSession(next);
 		this.selectSession(next);
-		// The session that was replaced had nothing in it.
-		if (empty) void this.discardEmptySession(session);
+		// The session that was replaced had nothing in it (or only the conversation it was given).
+		if (replaceable) void this.discardEmptySession(session);
 		else void this.refreshSessions(workspaceId);
 		return true;
 	}

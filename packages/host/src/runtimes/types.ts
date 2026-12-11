@@ -7,6 +7,7 @@ import type {
 	WorkspaceInfo,
 } from "@pier/protocol";
 import type { ManagedSession, ManagedSessionOptions } from "../managed-session.ts";
+import type { ImportConversation } from "../native-handoff/conversation.ts";
 
 /** A session a runtime stored for a workspace, as shown in `session.list`. */
 export interface StoredSession {
@@ -76,6 +77,13 @@ export interface AgentRuntime {
 		position: "before" | "at",
 		options: ManagedSessionOptions,
 	): Promise<ForkResult>;
+	/**
+	 * Create a session that holds `conversation` in the runtime's own session format, as if this
+	 * agent had held it (`session.handoff` with `mode: "native"`, 1.87). Runtimes with
+	 * `capabilities.nativeHandoff` have it; it throws when the conversation cannot be stored, and
+	 * the host then hands off with a record instead. Nothing it stored is left behind on failure.
+	 */
+	importConversation?(options: ManagedSessionOptions, conversation: ImportConversation): Promise<ManagedSession>;
 	/**
 	 * Remove a stored session that is not open. Runtimes without their own way return false and
 	 * the pool moves the session file to Pier's trash.

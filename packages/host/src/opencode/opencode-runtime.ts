@@ -1,8 +1,12 @@
-import { homedir } from "node:os";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { OpencodeClient, Session } from "@opencode-ai/sdk/v2/client";
 import { type AgentRuntimeInfo, type ModelInfo, PierProtocolError, type WorkspaceInfo } from "@pier/protocol";
 import type { ManagedSessionOptions } from "../managed-session.ts";
+import type { ImportConversation } from "../native-handoff/conversation.ts";
+import { opencodeExport } from "../native-handoff/opencode.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import type { AgentRuntime, StoredSession, UsageRecord } from "../runtimes/types.ts";
 import { opencodePaths } from "./installer.ts";
@@ -177,6 +181,69 @@ export class OpenCodeRuntime implements AgentRuntime {
 		this.checkDirectory(data, params.directory);
 		const { data: messages } = await client.session.messages(params, { throwOnError: true });
 		return new OpenCodeSession(options, this, data, messages);
+	}
+
+	/**
+	 * A new OpenCode session holding the conversation (1.87): OpenCode creates the session, and its
+	 * own `opencode import` stores the converted messages, as it does for a file from `opencode export`.
+	 */
+	async importConversation(options: ManagedSessionOptions, conversation: ImportConversation): Promise<OpenCodeSession> {
+		const executable = this.executable();
+		if (!executable) throw new PierProtocolError("CONFLICT", "OpenCode is not installed on this computer");
+		const directory = options.workspace().path;
+		const client = await this.server.client();
+		const [defaults, { data: config }, { data: paths }] = await Promise.all([
+			this.newSessionDefaults(directory),
+			client.config.get({ directory }, { throwOnError: true }),
+			client.path.get({ directory }, { throwOnError: true }),
+		]);
+		if (!defaults.model) throw new Error("OpenCode has no default model for the converted messages");
+		const model = { providerID: defaults.model.provider, modelID: defaults.model.id };
+		const { data: session } = await client.session.create({ directory }, { throwOnError: true });
+		const params = { directory, sessionID: session.id };
+		const temporary = mkdtempSync(join(tmpdir(), "pier-opencode-"));
+		try {
+			const file = join(temporary, "session.json");
+			const data = opencodeExport(conversation, {
+				session: session as unknown as Record<string, unknown>,
+				model,
+				agent: config.default_agent ?? "build",
+				root: paths.worktree || directory,
+			});
+			writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
+			await new Promise<void>((done, fail) => {
+				execFile(
+					executable,
+					["import", file],
+					{
+						cwd: directory,
+						timeout: 120_000,
+						windowsHide: true,
+						env: { ...process.env, ...this.options.env },
+						shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
+					},
+					(error, stdout, stderr) => {
+						if (!error) return done();
+						const output = `${stdout}\n${stderr}`.trim().split("\n").filter(Boolean).at(-1);
+						fail(new Error(`opencode import failed: ${output ?? error.message}`));
+					},
+				);
+			});
+			const [{ data: stored }, { data: messages }] = await Promise.all([
+				client.session.get(params, { throwOnError: true }),
+				client.session.messages(params, { throwOnError: true }),
+			]);
+			const prompts = messages.filter((m) => m.info.role === "user").length;
+			if (prompts < conversation.turns.length) {
+				throw new Error(`OpenCode read ${prompts} of the ${conversation.turns.length} converted prompts`);
+			}
+			return new OpenCodeSession(options, this, stored, messages);
+		} catch (error) {
+			await client.session.delete(params).catch(() => {});
+			throw error;
+		} finally {
+			rmSync(temporary, { recursive: true, force: true });
+		}
 	}
 
 	private checkDirectory(session: Session, directory: string): void {

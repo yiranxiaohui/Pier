@@ -621,12 +621,17 @@ export const MethodParamsSchemas = {
 	 * Continue a session with another agent (1.81): create a session of `runtime` (default pi) in the
 	 * workspace, named after the source, whose first message carries a record of the source session
 	 * and the state of the workspace. The source session must not be running.
+	 *
+	 * `mode` (1.87): `native` (the default where the runtime has `nativeHandoff`) gives the new session
+	 * the source's conversation in the runtime's own session format, and falls back to a record when
+	 * the conversation cannot be converted; `record` always uses a record. Older hosts ignore it.
 	 */
 	"session.handoff": z.object({
 		workspaceId: Id,
 		sessionId: Id,
 		runtime: RuntimeId.optional(),
 		name: z.string().min(1).max(200).optional(),
+		mode: z.enum(["native", "record"]).optional(),
 	}),
 	"session.rename": z.object({ ...SessionRef, name: z.string().min(1).max(200) }),
 	"session.subscribe": z.object({

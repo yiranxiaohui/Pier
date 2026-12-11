@@ -4,6 +4,7 @@ import type { PierClient } from "@pier/client";
 import {
 	PierProtocolError,
 	PROTOCOL_VERSION,
+	parseHandoffPrompt,
 	type SessionSnapshot,
 	type SessionSummary,
 	type UiRequest,
@@ -12,6 +13,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { PIER_HOST_VERSION } from "../src/host.ts";
+import { messageText } from "./handoff-fixtures.ts";
 import {
 	deferred,
 	fauxAssistantMessage,
@@ -556,6 +558,7 @@ describe("sessions end to end", () => {
 		const { session, handoff } = await client.request("session.handoff", {
 			workspaceId: workspace.id,
 			sessionId: source.id,
+			mode: "record",
 		});
 		expect(session.id).not.toBe(source.id);
 		expect(session).toMatchObject({
@@ -565,6 +568,7 @@ describe("sessions end to end", () => {
 		});
 		expect(handoff).toMatchObject({
 			source: { sessionId: source.id, runtime: "pi", title: "Remember me" },
+			mode: "record",
 			turns: 1,
 			shortenedTurns: 0,
 			omittedTurns: 0,
@@ -622,6 +626,85 @@ describe("sessions end to end", () => {
 			client.request("session.handoff", { workspaceId: workspace.id, sessionId: "missing" }),
 			"NOT_FOUND",
 		);
+	});
+
+	it("hands a session off with its conversation in the agent's own format (1.87)", async () => {
+		const contexts: Array<Array<{ role: string; content?: unknown }>> = [];
+		t.faux.setResponses([
+			fauxAssistantMessage("I added the remember-me checkbox; tests still fail."),
+			(context) => {
+				contexts.push(context.messages as Array<{ role: string; content?: unknown }>);
+				return fauxAssistantMessage("continuing");
+			},
+			(context) => {
+				contexts.push(context.messages as Array<{ role: string; content?: unknown }>);
+				return fauxAssistantMessage("edited");
+			},
+		]);
+		const { session: source, rec } = await newSession();
+		await client.request("session.rename", { sessionId: source.id, name: "Remember me" });
+		await client.request("session.prompt", { sessionId: source.id, text: "add a remember-me option" });
+		await rec.waitForType("agent_settled");
+
+		const { session, handoff } = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: source.id,
+		});
+		expect(handoff).toMatchObject({
+			source: { sessionId: source.id, runtime: "pi", title: "Remember me", mode: "native" },
+			mode: "native",
+			turns: 1,
+			nativeTurns: 1,
+			shortenedTurns: 0,
+			omittedTurns: 0,
+		});
+		expect(handoff.fallbackReason).toBeUndefined();
+		expect(session).toMatchObject({
+			name: "接续：Remember me",
+			runtime: "pi",
+			pendingHandoff: { sessionId: source.id, runtime: "pi", mode: "native" },
+		});
+		// The new session holds the conversation itself, and the source is unchanged.
+		const converted = await client.request("session.snapshot", { sessionId: session.id });
+		expect(converted.messages.map((m) => (m as { role: string }).role)).toEqual(["user", "assistant"]);
+		expect(messageText(converted.messages[1])).toBe("I added the remember-me checkbox; tests still fail.");
+		const kept = (await client.request("session.snapshot", { sessionId: source.id })).messages;
+		expect(kept.filter((m) => ["user", "assistant"].includes((m as { role: string }).role))).toHaveLength(2);
+
+		const rec2 = new Recorder();
+		await client.subscribe(session.id, rec2.handler, { workspaceId: workspace.id });
+		await rec2.waitForType("session.snapshot");
+		await client.request("session.prompt", { sessionId: session.id, text: "继续" });
+		await rec2.waitForType("agent_settled");
+		// pi may add a system message (its prompt) to the context.
+		const seen = (contexts[0] ?? []).filter((m) => m.role !== "system");
+		expect(seen.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+		expect(messageText(seen[0])).toBe("add a remember-me option");
+		const sent = messageText(seen[2]);
+		expect(sent).toMatch(/^<pier-handoff from="pi" session="[^"]+" title="Remember me" mode="native">\n/);
+		expect(sent).toContain("上面的对话来自 pi 在这个工作区中的会话「Remember me」");
+		expect(sent).toContain("## 工作区现状（交接时）");
+		expect(sent.endsWith("</pier-handoff>\n\n继续")).toBe(true);
+		const after = await client.request("session.snapshot", { sessionId: session.id });
+		expect(after.session.pendingHandoff).toBeUndefined();
+		// Clients show the note folded, as a handoff record.
+		expect(parseHandoffPrompt(messageText(after.messages.at(-2)))).toMatchObject({
+			text: "继续",
+			handoff: { runtime: "pi", mode: "native" },
+		});
+
+		// Going back before the first new message brings the note back for the next one.
+		const { points } = await client.request("session.forkPoints", { sessionId: session.id });
+		expect(points.map((p) => p.text)).toEqual(["add a remember-me option", "继续"]);
+		await client.request("session.rewind", { sessionId: session.id, entryId: points[1]?.entryId ?? "" });
+		expect((await client.request("session.snapshot", { sessionId: session.id })).session.pendingHandoff).toMatchObject({
+			sessionId: source.id,
+			mode: "native",
+		});
+		const from = rec2.mark();
+		await client.request("session.prompt", { sessionId: session.id, text: "只修测试" });
+		await rec2.waitForType("agent_settled", from);
+		expect(messageText(contexts[1]?.at(-1))).toMatch(/^<pier-handoff [^>]*mode="native">\n[\s\S]*\n\n只修测试$/);
 	});
 
 	it("closes, reopens from the list, and refuses paths outside the workspace", async () => {

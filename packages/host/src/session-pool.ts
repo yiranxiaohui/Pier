@@ -17,6 +17,7 @@ import {
 import type { ConfigStore } from "./config.ts";
 import type { ContextLimitStore } from "./context-limits.ts";
 import type { ManagedSession, ManagedSessionOptions } from "./managed-session.ts";
+import type { ImportConversation } from "./native-handoff/conversation.ts";
 import type { ProgressStore } from "./progress-store.ts";
 import type { AgentRuntime, StoredSession } from "./runtimes/types.ts";
 import type { SessionArchiveStore } from "./session-archive.ts";
@@ -296,6 +297,43 @@ export class SessionPool {
 				await session.rename(name);
 			} catch (error) {
 				this.options.log?.(`naming the new session failed: ${error instanceof Error ? error.message : error}`);
+			}
+		}
+		return session;
+	}
+
+	/**
+	 * A new session of `runtimeId` holding `conversation` in the runtime's own format (`session.handoff`,
+	 * 1.87). Throws `UNSUPPORTED` for runtimes that cannot, and whatever the runtime throws.
+	 */
+	async importConversation(
+		workspace: WorkspaceInfo,
+		runtimeId: AgentRuntimeId,
+		conversation: ImportConversation,
+		name?: string,
+	): Promise<ManagedSession> {
+		const runtime = this.runtime(runtimeId);
+		if (!runtime.importConversation || !runtime.capabilities.nativeHandoff) {
+			throw new PierProtocolError("UNSUPPORTED", `${runtime.name} cannot take a conversation in its own format`);
+		}
+		const info = await runtime.info();
+		if (!info.available) {
+			throw new PierProtocolError("CONFLICT", info.reason ?? `${runtime.name} is not available on this computer`);
+		}
+		const limit = runtime.capabilities.contextLimit ? this.options.contextLimits?.defaultFor(runtime.id) : undefined;
+		const window = runtime.capabilities.sessionContextWindow
+			? this.options.contextWindows?.defaultFor(runtime.id)
+			: undefined;
+		const session = this.add(
+			await runtime.importConversation(this.sessionOptions(workspace, limit, window), conversation),
+		);
+		this.rememberLimit(session);
+		this.storedLists.delete(workspace.id);
+		if (name) {
+			try {
+				await session.rename(name);
+			} catch (error) {
+				this.options.log?.(`naming the converted session failed: ${error instanceof Error ? error.message : error}`);
 			}
 		}
 		return session;

@@ -1,6 +1,9 @@
+import { rmSync } from "node:fs";
 import type { AgentRuntimeInfo, ModelInfo, ThinkingLevel, WorkspaceInfo } from "@pier/protocol";
 import { PierProtocolError } from "@pier/protocol";
 import type { ManagedSession, ManagedSessionOptions } from "../managed-session.ts";
+import type { ImportConversation } from "../native-handoff/conversation.ts";
+import { piMessages } from "../native-handoff/pi.ts";
 import type { AgentRuntime, ForkResult, StoredSession, UsageRecord } from "../runtimes/types.ts";
 import { FileUsageCache } from "../runtimes/usage-files.ts";
 import type { PiEnvironment } from "./environment.ts";
@@ -80,6 +83,20 @@ export class PiRuntime implements AgentRuntime {
 		await this.env.ready();
 		const sessionManager = this.env.openSessionManager(stored.path, options.workspace().path);
 		return PiManagedSession.start(this.sessionOptions(options), sessionManager);
+	}
+
+	/** A new pi session file holding the conversation (1.87); pi writes it once it has a message. */
+	async importConversation(options: ManagedSessionOptions, conversation: ImportConversation): Promise<ManagedSession> {
+		await this.env.ready();
+		const sessionManager = this.env.newSessionManager(options.workspace().path);
+		try {
+			for (const message of piMessages(conversation)) sessionManager.appendMessage(message as never);
+			return await PiManagedSession.start(this.sessionOptions(options), sessionManager);
+		} catch (error) {
+			const file = sessionManager.getSessionFile();
+			if (file) rmSync(file, { force: true });
+			throw error;
+		}
 	}
 
 	async fork(

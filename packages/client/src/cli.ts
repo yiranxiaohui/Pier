@@ -159,11 +159,15 @@ const HELP_NOTES = [
 	"Esc or Ctrl+C interrupts the agent; Ctrl+C also clears the typed line.",
 ];
 
-/** The line for a message that carries the record of another session (`session.handoff`, 1.81). */
+/**
+ * The line for a message that carries the record of another session (`session.handoff`, 1.81), or
+ * the note of a native handoff (1.87).
+ */
 function handoffLine(handoff: HandoffBlock, runtimes: readonly AgentRuntimeInfo[]): string {
 	const title = handoff.title ? ` “${sanitize(flatLine(handoff.title, 80))}”` : "";
+	const kind = handoff.mode === "native" ? "handoff note, conversation above" : "handoff record";
 	return c.gray(
-		`  ↪ continues the ${runtimeName(handoff.runtime, runtimes)} session${title} (handoff record, ${handoff.body.length.toLocaleString("en-US")} characters)`,
+		`  ↪ continues the ${runtimeName(handoff.runtime, runtimes)} session${title} (${kind}, ${handoff.body.length.toLocaleString("en-US")} characters)`,
 	);
 }
 
@@ -1678,8 +1682,9 @@ class Cli {
 	}
 
 	/**
-	 * `/handoff [agent] [message]` (1.81): a new session of another agent whose first message
-	 * carries a record of the attached one; `message` is sent right away.
+	 * `/handoff [agent] [message]` (1.81): a new session of another agent that holds the attached
+	 * one's conversation in its own format (1.87) or whose first message carries a record of it;
+	 * `message` is sent right away.
 	 */
 	private async handoff(arg: string): Promise<void> {
 		const sessionId = this.requireSession();
@@ -1715,12 +1720,26 @@ class Cli {
 		});
 		await this.attach(session);
 		const shortened = handoff.shortenedTurns + handoff.omittedTurns;
-		this.say(
-			`The first message carries a record of ${handoff.turns} turn${handoff.turns === 1 ? "" : "s"}` +
+		const turns = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
+		if (handoff.mode === "native") {
+			this.say(
+				`${runtime.name} holds the conversation in its own format: ${turns(handoff.nativeTurns ?? handoff.turns)} of ${handoff.turns}` +
+					`${handoff.shortenedTurns ? ` (the ${handoff.shortenedTurns} oldest in a record in front of them)` : ""}. ` +
+					"The first message carries a short note about the handoff.",
+				c.gray,
+			);
+		} else {
+			const record =
+				`first message carries a record of ${turns(handoff.turns)}` +
 				`${shortened ? ` (${shortened} older ones shortened or left out)` : ""}, ` +
-				`${handoff.characters.toLocaleString("en-US")} characters.`,
-			c.gray,
-		);
+				`${handoff.characters.toLocaleString("en-US")} characters.`;
+			this.say(
+				handoff.fallbackReason
+					? `Could not convert the conversation (${sanitize(flatLine(handoff.fallbackReason, 160))}), so the ${record}`
+					: `The ${record}`,
+				c.gray,
+			);
+		}
 		if (!message) {
 			this.say("Type what the new agent should do next.", c.gray);
 			return;

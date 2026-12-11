@@ -62,6 +62,7 @@ export const CODEX_CAPABILITIES: AgentRuntimeCapabilities = {
 	fork: true,
 	rewind: true,
 	handoff: true,
+	nativeHandoff: true,
 	rename: true,
 	setModel: true,
 	thinking: true,

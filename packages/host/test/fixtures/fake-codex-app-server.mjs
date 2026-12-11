@@ -1,6 +1,6 @@
 // A small stand-in for `codex app-server` (newline-delimited JSON-RPC over stdio) used by the
 // Codex runtime tests. State lives in memory; rollout files are created in FAKE_CODEX_DIR.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -77,6 +77,88 @@ function newThread(cwd, extra = {}) {
 		archived: false,
 		...extra,
 	};
+	threads.set(threadId, thread);
+	return thread;
+}
+
+/** Rollout files under `CODEX_HOME/sessions`, like Codex finds a thread it does not know yet. */
+function findRollout(threadId, root = join(process.env.CODEX_HOME ?? dir, "sessions")) {
+	if (!existsSync(root)) return undefined;
+	for (const entry of readdirSync(root, { withFileTypes: true })) {
+		const path = join(root, entry.name);
+		if (entry.isDirectory()) {
+			const found = findRollout(threadId, path);
+			if (found) return found;
+		} else if (entry.name.endsWith(`-${threadId}.jsonl`)) return path;
+	}
+	return undefined;
+}
+
+const shellJoin = (argv) =>
+	argv.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
+
+/**
+ * A thread from a rollout written for it (a native handoff): its turns from the `item_completed`
+ * events, as Codex shows them, and the model-visible `response_item`s as its history.
+ */
+let rejectRollouts = false;
+function adoptRollout(threadId) {
+	const path = findRollout(threadId);
+	if (!path) return undefined;
+	if (rejectRollouts) throw new Error(`no rollout found for thread id ${threadId}`);
+	const lines = readFileSync(path, "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line));
+	const meta = lines.find((line) => line.type === "session_meta")?.payload;
+	if (meta?.history_mode !== "paginated") throw new Error("unsupported rollout");
+	const turns = [];
+	const history = [];
+	let turn;
+	for (const { type, payload } of lines) {
+		if (type === "response_item") history.push(payload);
+		if (type !== "event_msg") continue;
+		if (payload.type === "task_started") {
+			turn = { id: payload.turn_id, items: [], status: "completed", error: null, startedAt: payload.started_at };
+			turns.push(turn);
+		} else if (payload.type === "item_completed" && turn) {
+			const item = payload.item;
+			if (item.type === "UserMessage")
+				turn.items.push({
+					type: "userMessage",
+					id: item.id,
+					content: item.content.map((c) => (c.type === "image" ? { type: "image", url: c.image_url } : c)),
+				});
+			else if (item.type === "AgentMessage")
+				turn.items.push({ type: "agentMessage", id: item.id, text: item.content.map((c) => c.text).join("") });
+			else if (item.type === "CommandExecution")
+				turn.items.push({
+					type: "commandExecution",
+					id: item.id,
+					command: shellJoin(item.command),
+					cwd: item.cwd.replace(/^file:\/\//, ""),
+					status: item.status,
+					aggregatedOutput: item.aggregated_output,
+					exitCode: item.exit_code ?? null,
+				});
+			else if (item.type === "FileChange")
+				turn.items.push({
+					type: "fileChange",
+					id: item.id,
+					status: item.status,
+					changes: Object.entries(item.changes).map(([file, change]) => ({
+						path: file,
+						kind: { type: change.type },
+						diff: change.type === "add" ? change.content : change.unified_diff,
+					})),
+				});
+		}
+	}
+	const preview = turns[0]?.items.find((i) => i.type === "userMessage")?.content?.[0]?.text ?? "";
+	const thread = newThread(meta.cwd, { path, turns, history, preview, modelProvider: meta.model_provider ?? null });
+	threads.delete(thread.id);
+	thread.id = threadId;
+	thread.sessionId = threadId;
 	threads.set(threadId, thread);
 	return thread;
 }
@@ -506,7 +588,7 @@ const handlers = {
 		nextCursor: null,
 	}),
 	"thread/resume": (params) => {
-		const thread = threads.get(params.threadId);
+		const thread = threads.get(params.threadId) ?? adoptRollout(params.threadId);
 		if (!thread) throw new Error("no such thread");
 		load(thread, params.config);
 		replayTokenUsage(thread);
@@ -700,6 +782,11 @@ const handlers = {
 			})),
 	// Test helper: what the last turn/start asked for.
 	"fake/lastTurn": (params) => threads.get(params.threadId)?.lastTurnParams ?? null,
+	"fake/history": (params) => threads.get(params.threadId)?.history ?? null,
+	"fake/rejectRollouts": () => {
+		rejectRollouts = true;
+		return {};
+	},
 	"fake/rejectSettings": (params) => {
 		threads.get(params.threadId).rejectSettings = true;
 		return {};

@@ -1,6 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	type AgentRuntimeInfo,
 	handoffDisplayText,
@@ -10,6 +10,8 @@ import {
 	type WorkspaceInfo,
 } from "@pier/protocol";
 import type { ManagedSession, ManagedSessionOptions } from "../managed-session.ts";
+import { codexRollout, rolloutName, uuidv7 } from "../native-handoff/codex.ts";
+import type { ImportConversation } from "../native-handoff/conversation.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import { AgentInstaller } from "../runtimes/installation.ts";
 import type { AgentRuntime, ForkResult, StoredSession, UsageRecord } from "../runtimes/types.ts";
@@ -337,6 +339,59 @@ export class CodexRuntime implements AgentRuntime {
 			});
 		} finally {
 			usage.stop();
+		}
+	}
+
+	/**
+	 * A new Codex thread holding the conversation (1.87): its rollout is written where Codex keeps
+	 * its own, then the thread is resumed like a stored one, which also adds it to Codex's index.
+	 */
+	async importConversation(options: ManagedSessionOptions, conversation: ImportConversation): Promise<ManagedSession> {
+		const workspace = options.workspace();
+		const [info, config] = await Promise.all([
+			this.info(),
+			this.server()
+				.request<{ config?: Json }>("config/read", { cwd: workspace.path })
+				.catch(() => undefined),
+		]);
+		const modelProvider = typeof config?.config?.model_provider === "string" ? config.config.model_provider : undefined;
+		const now = new Date();
+		const threadId = uuidv7(now.getTime());
+		const name = rolloutName(threadId, now);
+		const path = join(codexHome(this.options.env ?? process.env), "sessions", ...name.dir, name.file);
+		const lines = codexRollout(conversation, {
+			threadId,
+			cliVersion: info.version ?? "0.0.0",
+			...(modelProvider ? { modelProvider } : {}),
+			now: now.getTime(),
+		});
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `${lines.join("\n")}\n`, { flag: "wx", mode: 0o600 });
+		let session: ManagedSession | undefined;
+		try {
+			session = await this.open(options, {
+				id: threadId,
+				path,
+				cwd: workspace.path,
+				created: now,
+				modified: now,
+				messageCount: 0,
+				firstMessage: "",
+			});
+			const prompts = session.snapshot().messages.filter((m) => (m as { role?: unknown }).role === "user").length;
+			if (prompts < conversation.turns.length) {
+				throw new Error(`Codex read ${prompts} of the ${conversation.turns.length} converted prompts`);
+			}
+			return session;
+		} catch (error) {
+			if (session) {
+				await session.dispose("closed").catch(() => {});
+				await this.server()
+					.request("thread/archive", { threadId })
+					.catch(() => {});
+			}
+			rmSync(path, { force: true });
+			throw error;
 		}
 	}
 

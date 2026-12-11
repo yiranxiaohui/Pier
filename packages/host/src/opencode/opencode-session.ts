@@ -40,6 +40,7 @@ export const OPENCODE_CAPABILITIES: AgentRuntimeCapabilities = {
 	compact: true,
 	fork: false,
 	handoff: true,
+	nativeHandoff: true,
 	rename: true,
 	setModel: true,
 	thinking: false,

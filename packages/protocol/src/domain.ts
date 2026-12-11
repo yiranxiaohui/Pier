@@ -483,6 +483,12 @@ export interface AgentRuntimeCapabilities {
 	 * from older hosts: unsupported.
 	 */
 	handoff?: boolean;
+	/**
+	 * `session.handoff` can give a new session of this runtime the conversation it continues in the
+	 * runtime's own session format (1.87): its messages, tool calls and their output, as if this agent
+	 * had held the conversation. Absent: the new session gets a record of it in its first message.
+	 */
+	nativeHandoff?: boolean;
 	/** `session.rename`. */
 	rename: boolean;
 	/** `model.set`. */
@@ -566,10 +572,15 @@ export interface SessionSummary {
 	runtime?: AgentRuntimeId;
 	/**
 	 * Set on a session made by `session.handoff` (1.81) until its first message is sent: the host
-	 * puts the record of this source session in front of that message.
+	 * puts the record of this source session in front of that message. With `mode: "native"`
+	 * (1.87) the session already holds the source's conversation as its own messages, and the record
+	 * is a short note about the handoff and the workspace.
 	 */
 	pendingHandoff?: HandoffSource;
 }
+
+/** How `session.handoff` gives the new session the conversation it continues (1.87). */
+export type HandoffMode = "native" | "record";
 
 /** The session another agent continues (`session.handoff`, 1.81). */
 export interface HandoffSource {
@@ -577,18 +588,36 @@ export interface HandoffSource {
 	runtime: AgentRuntimeId;
 	/** Name or first message of the source session. */
 	title?: string;
+	/**
+	 * `native` (1.87): the new session holds the source's conversation in its own format. Absent: it
+	 * gets a record of it in its first message.
+	 */
+	mode?: "native";
 }
 
 /** What `session.handoff` gives the new session (1.81). */
 export interface HandoffInfo {
 	source: HandoffSource;
+	/** How the new session got the conversation (1.87). Absent from older hosts: `record`. */
+	mode?: HandoffMode;
 	/** Turns (user messages) of the source session. */
 	turns: number;
-	/** Turns shown only in short, and left out, to keep the record within its size. */
+	/**
+	 * `record`: turns shown only in short, and left out, to keep the record within its size.
+	 * `native`: turns that did not fit in the new agent's context as messages and are described by a
+	 * record in front of the first turn that did, and turns that record left out.
+	 */
 	shortenedTurns: number;
 	omittedTurns: number;
-	/** Length of the record, in characters. */
+	/** Length of the record (`native`: of the converted conversation), in characters. */
 	characters: number;
+	/** `native` (1.87): turns the new session holds as its own messages. */
+	nativeTurns?: number;
+	/**
+	 * Set when the conversation could not be converted to the new agent's format and the host gave
+	 * it a record instead (1.87): why.
+	 */
+	fallbackReason?: string;
 }
 
 /** Which sessions `session.cleanup` affects by archive state (1.14). */

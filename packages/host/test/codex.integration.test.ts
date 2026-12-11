@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import type { PierClient } from "@pier/client";
 import type { SessionSummary, WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CodexRuntime } from "../src/codex/codex-runtime.ts";
+import { messageText, samplePiSession } from "./handoff-fixtures.ts";
 import { fauxAssistantMessage, Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
 const FAKE_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-codex-app-server.mjs");
@@ -41,7 +42,7 @@ describe("Codex runtime", () => {
 				codex: {
 					executable: process.execPath,
 					args: [FAKE_SERVER],
-					env: { ...process.env, FAKE_CODEX_DIR: codexDir },
+					env: { ...process.env, FAKE_CODEX_DIR: codexDir, CODEX_HOME: codexDir },
 				},
 			},
 		});
@@ -257,6 +258,7 @@ describe("Codex runtime", () => {
 			workspaceId: workspace.id,
 			sessionId: piSession.id,
 			runtime: "codex",
+			mode: "record",
 		});
 		expect(toCodex.session).toMatchObject({ runtime: "codex", name: "接续：draft the parser" });
 		const codexOpen = await open(toCodex.session);
@@ -287,6 +289,7 @@ describe("Codex runtime", () => {
 			workspaceId: workspace.id,
 			sessionId: toCodex.session.id,
 			runtime: "pi",
+			mode: "record",
 		});
 		expect(toPi.session.name).toBe("接续：draft the parser");
 		const back = await open(toPi.session);
@@ -298,6 +301,115 @@ describe("Codex runtime", () => {
 		expect(piText).toContain("更早一次交接的记录（来自 PI 的会话「draft the parser」）");
 		expect(piText).toContain("**用户**：finish it");
 		expect(piText.endsWith("\n\nwrap up")).toBe(true);
+	});
+
+	// Codex runs commands in PowerShell on Windows, so the converted commands differ there.
+	it.skipIf(process.platform === "win32")(
+		"hands sessions to Codex and back in each agent's own format (1.87)",
+		async () => {
+			writeFileSync(join(t.workspaceDir, "greeting.txt"), "hi world\n");
+			const source = await samplePiSession(t, workspace);
+			const toCodex = await client.request("session.handoff", {
+				workspaceId: workspace.id,
+				sessionId: source.id,
+				runtime: "codex",
+			});
+			expect(toCodex.handoff).toMatchObject({ mode: "native", turns: 2, nativeTurns: 2 });
+			expect(toCodex.session).toMatchObject({
+				runtime: "codex",
+				name: "接续：Fix greeting",
+				pendingHandoff: { sessionId: source.id, runtime: "pi", mode: "native" },
+			});
+			// Codex stores the conversation in its own rollout and shows it as its own turns.
+			const rollouts = readdirSync(join(codexDir, "sessions"), { recursive: true }).map(String);
+			expect(rollouts.some((file) => file.endsWith(`-${toCodex.session.id}.jsonl`))).toBe(true);
+			const codexOpen = await open(toCodex.session);
+			const blocks = buildTranscript(codexOpen.state()).flatMap((item) =>
+				item.kind === "assistant" ? item.blocks : [],
+			);
+			const tools = blocks.flatMap((block) => (block.kind === "tool" ? [block.call] : []));
+			expect(tools.map((call) => call.name)).toEqual(["bash", "edit", "bash", "bash"]);
+			expect(tools[0]?.arguments.command).toBe("/bin/bash -lc 'cat greeting.txt'");
+			expect(blocks.some((block) => block.kind === "text" && block.text.includes("`TodoWrite`"))).toBe(true);
+			const history = (await runtime().server().request("fake/history", { threadId: toCodex.session.id })) as Array<{
+				type: string;
+				name?: string;
+				arguments?: string;
+				input?: string;
+			}>;
+			expect(
+				history.filter((item) => item.type === "function_call").map((item) => JSON.parse(item.arguments ?? "{}").cmd),
+			).toEqual(["cat greeting.txt", "npm test", "rg -n -- hello ."]);
+			expect(history.find((item) => item.type === "custom_tool_call")).toMatchObject({
+				name: "apply_patch",
+				input: "*** Begin Patch\n*** Update File: greeting.txt\n@@\n-hello world\n+hi world\n*** End Patch\n",
+			});
+
+			await client.request("session.prompt", { sessionId: toCodex.session.id, text: "finish it" });
+			await codexOpen.rec.waitForType("agent_settled");
+			const turn = (await runtime().server().request("fake/lastTurn", { threadId: toCodex.session.id })) as {
+				input: Array<{ type: string; text?: string }>;
+			};
+			const sent = turn.input.find((i) => i.type === "text")?.text ?? "";
+			expect(sent).toMatch(/^<pier-handoff from="pi" session="[^"]+" title="Fix greeting" mode="native">\n/);
+			expect(sent).toContain("上面的对话来自 pi 在这个工作区中的会话");
+			expect(sent.endsWith("\n\nfinish it")).toBe(true);
+
+			// Codex → pi: pi's own tools replace Codex's commands and patches.
+			const contexts: Array<Array<{ role: string; content?: unknown }>> = [];
+			t.faux.setResponses([
+				(context) => {
+					contexts.push(context.messages as Array<{ role: string; content?: unknown }>);
+					return fauxAssistantMessage("back on pi");
+				},
+			]);
+			const toPi = await client.request("session.handoff", {
+				workspaceId: workspace.id,
+				sessionId: toCodex.session.id,
+				runtime: "pi",
+			});
+			expect(toPi.handoff).toMatchObject({ mode: "native", turns: 3, nativeTurns: 3 });
+			const back = await open(toPi.session);
+			await client.request("session.prompt", { sessionId: toPi.session.id, text: "wrap up" });
+			await back.rec.waitForType("agent_settled");
+			const seen = (contexts[0] ?? []).filter((m) => m.role !== "system");
+			const piCalls = seen.flatMap((m) =>
+				m.role === "assistant"
+					? ((m.content ?? []) as Array<{ type: string; name?: string; arguments?: Record<string, unknown> }>).filter(
+							(p) => p.type === "toolCall",
+						)
+					: [],
+			);
+			expect(piCalls.map((c) => [c.name, c.arguments?.command ?? c.arguments?.path])).toEqual([
+				["bash", "cat greeting.txt"],
+				["edit", join(t.workspaceDir, "greeting.txt")],
+				["bash", "npm test"],
+				["bash", "rg -n -- hello ."],
+			]);
+			expect(piCalls[1]?.arguments?.edits).toEqual([{ oldText: "hello world", newText: "hi world" }]);
+			// The note of the first handoff stays with the message it went with.
+			const prompts = seen.filter((m) => m.role === "user").map(messageText);
+			expect(prompts[2]).toMatch(/^<pier-handoff from="pi"[^>]*mode="native">[\s\S]*finish it$/);
+			expect(prompts.at(-1)).toMatch(/^<pier-handoff from="codex"[^>]*mode="native">[\s\S]*wrap up$/);
+		},
+	);
+
+	it("hands off with a record when Codex cannot take the conversation (1.87)", async () => {
+		const source = await samplePiSession(t, workspace);
+		await runtime().server().request("fake/rejectRollouts", {});
+		const { session, handoff } = await client.request("session.handoff", {
+			workspaceId: workspace.id,
+			sessionId: source.id,
+			runtime: "codex",
+		});
+		expect(handoff).toMatchObject({ mode: "record", turns: 2 });
+		expect(handoff.fallbackReason).toContain("no rollout found");
+		expect(session.pendingHandoff).toMatchObject({ sessionId: source.id, runtime: "pi" });
+		expect(session.pendingHandoff?.mode).toBeUndefined();
+		// Nothing of the conversion is left in Codex's sessions.
+		const sessions = join(codexDir, "sessions");
+		const rollouts = existsSync(sessions) ? readdirSync(sessions, { recursive: true }).map(String) : [];
+		expect(rollouts.filter((file) => file.endsWith(".jsonl"))).toEqual([]);
 	});
 
 	it("serializes Fast toggles from multiple clients", async () => {

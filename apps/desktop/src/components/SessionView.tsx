@@ -98,20 +98,35 @@ function Banners({ chat }: { chat: ChatState }) {
 			: undefined,
 	);
 	const canHandOff = chat.capabilities?.handoff === true && !!session && chat.runState === "idle";
+	// A native handoff (1.87) has the conversation already; its note waits for the first new message.
+	const native = pendingHandoff?.mode === "native";
 	return (
 		<>
-			{pendingHandoff && !chat.omittedMessages && !chat.messages.some((m) => m.role === "user") ? (
+			{pendingHandoff && (native || (!chat.omittedMessages && !chat.messages.some((m) => m.role === "user"))) ? (
 				<div className="banner info">
 					<IconRefresh size={15} />
 					<span>
-						接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话「{pendingHandoff.title || "未命名会话"}
-						」：发送的第一条消息会带上它的交接记录。
+						{native ? (
+							<>
+								接着 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话「{pendingHandoff.title || "未命名会话"}
+								」：上面是转换成这个 Agent 会话格式的对话，发送的下一条消息会带上接续说明。
+							</>
+						) : (
+							<>
+								接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话「{pendingHandoff.title || "未命名会话"}
+								」：发送的第一条消息会带上它的交接记录。
+							</>
+						)}
 					</span>
 					{session && pendingHandoff.sessionId ? (
 						<div className="banner-actions">
 							<button
 								type="button"
-								title="不切换了：回到原会话，删除这个还没有内容的会话"
+								title={
+									native
+										? "不切换了：回到原会话，删除这个转换出来、还没有继续的会话"
+										: "不切换了：回到原会话，删除这个还没有内容的会话"
+								}
 								onClick={() =>
 									void store.switchAgent(
 										store.findSession(session.id) ?? session,

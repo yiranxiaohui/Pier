@@ -51,7 +51,7 @@ bun run pier-cli
 > /help             # 按 Tab 补全命令、模型、思考等级、Agent、子命令和目录，以及会话、工作区、设备、分叉点、选项的编号（有多个候选时列在输入行上方）
 ```
 
-调试时 `bun run faux-host --agents` 会同时提供电脑上的 Claude Code 与 Codex（真实会话，会消耗额度）；`npx tsx packages/host/scripts/live-agent-check.ts claude-code [模型]` 用真实 CLI 走一遍创建、流式输出、审批、重命名、重新打开与分叉。
+调试时 `bun run faux-host --agents` 会同时提供电脑上的 Claude Code 与 Codex（真实会话，会消耗额度）；`npx tsx packages/host/scripts/live-agent-check.ts claude-code [模型]` 用真实 CLI 走一遍创建、流式输出、审批、重命名、重新打开与分叉。`npx tsx packages/host/scripts/live-handoff-check.ts [--chain] [--ask] <agent>...` 把一段对话以原生格式交给真实的 Agent（pi、Claude Code、Codex、OpenCode），打印每个 Agent 读回的会话；`--ask` 再让它根据转换过来的历史回答一个问题（会调用模型），所需的环境变量见脚本开头的说明。
 
 ## 桌面端
 

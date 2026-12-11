@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SDKControlInitializeResponse, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
 	type AgentRuntimeInfo,
@@ -13,6 +13,8 @@ import {
 	type WorkspaceInfo,
 } from "@pier/protocol";
 import type { ManagedSession, ManagedSessionOptions } from "../managed-session.ts";
+import { claudeProjectDirName, claudeTranscript } from "../native-handoff/claude.ts";
+import type { ImportConversation } from "../native-handoff/conversation.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import { InputQueue } from "../runtimes/input-queue.ts";
 import { AgentInstaller } from "../runtimes/installation.ts";
@@ -309,6 +311,40 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 			createdAt: stored.created.toISOString(),
 			messages: convertTranscript(entries),
 		});
+	}
+
+	/**
+	 * A new Claude Code session file holding the conversation (1.87), which Claude Code resumes like
+	 * any session it stored itself.
+	 */
+	async importConversation(options: ManagedSessionOptions, conversation: ImportConversation): Promise<ManagedSession> {
+		const cwd = options.workspace().path;
+		const sessionId = randomUUID();
+		const [info] = await Promise.all([this.info(), this.ensureCatalog()]);
+		const entries = claudeTranscript(conversation, {
+			sessionId,
+			...(info.version ? { version: info.version.replace(/\s.*$/, "") } : {}),
+		});
+		const file = join(this.configDir, "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`);
+		mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+		writeFileSync(file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx", mode: 0o600 });
+		try {
+			const stored = await (await this.sdk()).getSessionMessages(sessionId, { dir: cwd });
+			const messages = convertTranscript(stored);
+			const prompts = messages.filter((m) => m.role === "user").length;
+			if (prompts < conversation.turns.length) {
+				throw new Error(`Claude Code read ${prompts} of the ${conversation.turns.length} converted prompts`);
+			}
+			return ClaudeCodeSession.start(options, this.sessionHost(), {
+				sessionId,
+				existing: true,
+				createdAt: new Date().toISOString(),
+				messages,
+			});
+		} catch (error) {
+			rmSync(file, { force: true });
+			throw error;
+		}
 	}
 
 	async fork(

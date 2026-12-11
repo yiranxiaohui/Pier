@@ -670,7 +670,9 @@ function AgentSheet({ chat, hostId, onClose }: { chat: ChatController; hostId: s
 	}
 	const current = source?.runtime ?? "pi";
 	const empty = state.loaded && !state.messages.some((m) => m.role === "user" || m.role === "assistant");
-	const pending = empty ? source?.pendingHandoff : undefined;
+	// A native handoff (1.87) that has not continued is replaced like an empty session.
+	const pending = empty || source?.pendingHandoff?.mode === "native" ? source?.pendingHandoff : undefined;
+	const native = runtimes.some((r) => r.capabilities?.nativeHandoff);
 	return (
 		<AgentPicker
 			runtimes={runtimes.filter((r) => r.id !== current)}
@@ -680,7 +682,9 @@ function AgentSheet({ chat, hostId, onClose }: { chat: ChatController; hostId: s
 					? `选择 ${agentRuntimeLabel(pending.runtime)} 回到原会话，或换一个 Agent 接续`
 					: empty
 						? "这个会话还没有内容：换成所选的 Agent 重新开始"
-						: `所选的 Agent 在新会话中接着做“${source ? sessionTitle(source) : "这个会话"}”，带上它的对话、改动过的文件和工作区状态；原会话保持不变`
+						: native
+							? `所选的 Agent 在新会话中接着做“${source ? sessionTitle(source) : "这个会话"}”：Pier 把对话转换成它自己的会话格式，转换不了时改用交接记录；原会话保持不变`
+							: `所选的 Agent 在新会话中接着做“${source ? sessionTitle(source) : "这个会话"}”，带上它的对话、改动过的文件和工作区状态；原会话保持不变`
 			}
 			{...(pending ? { current: pending.runtime } : {})}
 			onPick={async (runtime) => {
@@ -1009,12 +1013,13 @@ export default function SessionScreen() {
 			{chat && state ? (
 				<>
 					<PendingRequests requests={state.pendingUi} respond={(id, response) => void chat.respond(id, response)} />
-					{pendingHandoff && !state.messages.some((m) => m.role === "user") ? (
+					{pendingHandoff && (pendingHandoff.mode === "native" || !state.messages.some((m) => m.role === "user")) ? (
 						<View style={[styles.queue, { backgroundColor: p.accentSoft }]}>
 							<Icon name="swap-horizontal-outline" size={14} color={p.accentText} />
 							<Text style={[styles.queueText, { color: p.accentText }]} numberOfLines={3}>
-								接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话“{pendingHandoff.title || "未命名会话"}
-								”：发送的第一条消息会带上它的交接记录
+								{pendingHandoff.mode === "native"
+									? `接着 ${agentRuntimeLabel(pendingHandoff.runtime)} 的会话“${pendingHandoff.title || "未命名会话"}”：上面是转换过来的对话，发送的下一条消息会带上接续说明`
+									: `接续 ${agentRuntimeLabel(pendingHandoff.runtime)} 的会话“${pendingHandoff.title || "未命名会话"}”：发送的第一条消息会带上它的交接记录`}
 							</Text>
 						</View>
 					) : null}

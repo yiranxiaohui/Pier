@@ -12,6 +12,11 @@
  * The block is part of the message the agent stores, so the context stays with the session
  * across restarts and in the agent's own CLI. Clients show it folded and what the user wrote
  * as the message.
+ *
+ * With a native handoff (1.87) the new session already holds the source's conversation in its own
+ * format, and the block (`mode="native"`) is a short note about the handoff and the workspace. The
+ * same block also stands in front of the first converted message when earlier turns of a long
+ * conversation did not fit, with a record of those turns.
  */
 
 import type { AgentRuntimeId } from "./domain.ts";
@@ -25,6 +30,8 @@ export interface HandoffBlock {
 	sessionId?: string;
 	/** Name or first message of the source session. */
 	title?: string;
+	/** `native` (1.87): the session holds the source's conversation; the block is a note about it. */
+	mode?: "native";
 	/** The record, in Markdown. */
 	body: string;
 }
@@ -63,6 +70,7 @@ export function formatHandoffPrompt(block: HandoffBlock, text: string): string {
 		`from="${escapeAttribute(block.runtime)}"`,
 		...(block.sessionId ? [`session="${escapeAttribute(block.sessionId)}"`] : []),
 		...(block.title ? [`title="${escapeAttribute(block.title)}"`] : []),
+		...(block.mode ? [`mode="${escapeAttribute(block.mode)}"`] : []),
 	];
 	const head = `<${HANDOFF_TAG} ${attributes.join(" ")}>\n${escapeBody(block.body.trim())}${CLOSE}`;
 	const rest = text.trim();
@@ -92,6 +100,7 @@ export function parseHandoffPrompt(text: string): { handoff?: HandoffBlock; text
 			runtime: attributes.get("from") || "pi",
 			...(sessionId ? { sessionId } : {}),
 			...(title ? { title } : {}),
+			...(attributes.get("mode") === "native" ? { mode: "native" as const } : {}),
 			body: end >= start ? text.slice(start, end) : "",
 		},
 		text: after.trim(),

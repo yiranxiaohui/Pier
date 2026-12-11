@@ -854,10 +854,11 @@ export class MobileStore {
 
 	/**
 	 * Let `runtime` take over the conversation of `session` (1.81), keeping `text` for the first
-	 * message. A conversation goes to a new session of that agent with a record of it
-	 * (`session.handoff`); the original stays as it is. A session with nothing in it yet is replaced:
-	 * by a new one of that agent, by its handoff source when switching back to the source's agent, or
-	 * by another handoff of the same source. Resolves to the session to show.
+	 * message. A conversation goes to a new session of that agent that holds it in that agent's own
+	 * format (1.87), or with a record of it (`session.handoff`); the original stays as it is. A session
+	 * with nothing in it yet, or one a native handoff made that has not continued, is replaced: by a
+	 * new one of that agent, by its handoff source when switching back to the source's agent, or by
+	 * another handoff of the same source. Resolves to the session to show.
 	 */
 	async switchAgent(
 		session: SessionSummary,
@@ -870,9 +871,10 @@ export class MobileStore {
 		const workspaceId = session.workspaceId;
 		const chat = conn.chats.get(session.id)?.chat;
 		const empty = !!chat?.loaded && !hasConversation(chat);
-		const pending = empty
-			? (this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff)
-			: undefined;
+		const listed =
+			this.findSession(session.id)?.pendingHandoff ?? chat?.session?.pendingHandoff ?? session.pendingHandoff;
+		const replaceable = empty || listed?.mode === "native";
+		const pending = replaceable ? listed : undefined;
 		const typed = !!text.trim() && text !== HANDOFF_PROMPT;
 		const target = runtime !== "pi" ? { runtime } : {};
 		let next: SessionSummary;
@@ -897,8 +899,8 @@ export class MobileStore {
 		if (typed) this.saveDraft(next.id, text);
 		else if (kind === "handoff") this.saveDraft(next.id, HANDOFF_PROMPT);
 		if (kind !== "back") this.addSession(conn, next);
-		// The session that was replaced had nothing in it.
-		if (empty) void this.discardEmptySession(conn, session);
+		// The session that was replaced had nothing in it (or only the conversation it was given).
+		if (replaceable) void this.discardEmptySession(conn, session);
 		else this.scheduleRefresh(conn, workspaceId);
 		return next;
 	}

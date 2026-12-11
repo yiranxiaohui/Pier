@@ -128,8 +128,9 @@ export function offersAgents(runtimes: readonly AgentRuntimeInfo[]): boolean {
 
 /**
  * The agent of a session, in its composer (1.81). Picking another one lets that agent take over:
- * a conversation continues in a new session with a record of this one (`session.handoff`), and a
- * session with nothing in it yet is replaced. The draft goes along as the first message.
+ * a conversation continues in a new session that holds it in that agent's own format (1.87), or
+ * with a record of it (`session.handoff`), and a session with nothing in it yet is replaced. The
+ * draft goes along as the first message.
  */
 export function SessionAgentPicker({
 	chat,
@@ -161,7 +162,9 @@ export function SessionAgentPicker({
 	const supported = chat.capabilities?.handoff === true;
 	const idle = chat.runState === "idle" || chat.runState === "inactive";
 	const empty = chat.loaded && !hasConversation(chat);
-	const pending = empty ? session.pendingHandoff : undefined;
+	// A session a handoff just made (1.87: also one holding the converted conversation) is replaced.
+	const pending = empty || session.pendingHandoff?.mode === "native" ? session.pendingHandoff : undefined;
+	const native = runtimes.some((r) => r.id !== runtime && r.capabilities?.nativeHandoff);
 	const title = !supported
 		? `${agentRuntimeLabel(runtime)}：这台电脑上的 Pier 版本较旧，不能切换 Agent`
 		: !idle
@@ -171,7 +174,9 @@ export function SessionAgentPicker({
 		? `选择 ${agentRuntimeLabel(pending.runtime)} 回到原会话；选择其他 Agent 换人接续`
 		: empty
 			? "这个会话还没有内容：换成所选的 Agent 重新开始"
-			: "所选的 Agent 在新会话中接着做，第一条消息会带上这个会话的对话、改动过的文件和工作区状态；原会话保持不变";
+			: native
+				? "所选的 Agent 在新会话中接着做：Pier 把这个会话的对话（回复、工具调用和输出）转换成它自己的会话格式，转换不了时改用交接记录；原会话保持不变"
+				: "所选的 Agent 在新会话中接着做，第一条消息会带上这个会话的对话、改动过的文件和工作区状态；原会话保持不变";
 	return (
 		<AgentDropdown
 			runtime={runtime}
