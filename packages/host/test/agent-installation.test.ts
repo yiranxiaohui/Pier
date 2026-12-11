@@ -8,6 +8,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,10 +16,11 @@ import { join } from "node:path";
 import type { NativeAgentRuntime } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigStore } from "../src/config.ts";
+import { codexInstallPaths, legacyCodexPaths } from "../src/runtimes/codex-installation.ts";
 import { findExecutable } from "../src/runtimes/executable.ts";
 import { AgentInstaller, installationTarget } from "../src/runtimes/installation.ts";
 import { configureInstallationPath } from "../src/runtimes/installation-path.ts";
-import { sharedAgentExecutable, sharedAgentPaths } from "../src/runtimes/shared-installation.ts";
+import { sharedAgentPaths } from "../src/runtimes/shared-installation.ts";
 import { Recorder, startTestHost } from "./helpers.ts";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -246,7 +248,9 @@ describe("verified native Agent installation", () => {
 		const installer = create({ fetch, probe: async () => "2.1.0" });
 		installer.start(runtime);
 		expect(await finished(installer, runtime)).toMatchObject({ state: "ready" });
-		expect(readFileSync(sharedAgentPaths(runtime, root).executable, "utf8")).toBe("verified-legacy");
+		const command =
+			runtime === "codex" ? codexInstallPaths({ home: root }).executable : sharedAgentPaths(runtime, root).executable;
+		expect(readFileSync(command, "utf8")).toBe("verified-legacy");
 		expect(readFileSync(join(legacy, filename), "utf8")).toBe("verified-legacy");
 		if (runtime === "codex") {
 			const executable = AgentInstaller.executable(root, runtime, root) ?? "";
@@ -361,21 +365,49 @@ describe("verified native Agent installation", () => {
 		expect(readFileSync(join(path, "..", "..", "codex-resources", "helper"), "utf8")).toBe("resource");
 	});
 
-	/** What earlier versions left on Windows: a kept package, and its `bin` copied to `~/.local/bin`. */
-	const copiedWindowsCodex = (version: string) => {
-		const paths = sharedAgentPaths("codex", root, "win32");
-		const release = join(paths.versions, `${version}-id`);
+	/** A package that Pier 0.3.29 and earlier kept in `~/.local/share/codex/versions` on Windows. */
+	const keptWindowsCodex = (version: string) => {
+		const legacy = legacyCodexPaths(root, "win32");
+		const release = join(legacy.versions, `${version}-id`);
 		mkdirSync(join(release, "bin"), { recursive: true });
 		writeFileSync(join(release, "codex-package.json"), "{}");
 		writeFileSync(join(release, "bin", "codex.exe"), `codex ${version}`);
-		mkdirSync(paths.commands, { recursive: true });
-		for (const name of ["codex.exe", "codex-code-mode-host.exe", "claude.exe"])
-			writeFileSync(join(paths.commands, name), "copied");
-		return { paths, release };
+		return { legacy, release };
 	};
+	/** What the first Windows versions left: a kept package, and its `bin` copied to `~/.local/bin`. */
+	const copiedWindowsCodex = (version: string) => {
+		const { legacy, release } = keptWindowsCodex(version);
+		mkdirSync(legacy.commands, { recursive: true });
+		for (const name of ["codex.exe", "codex-code-mode-host.exe", "claude.exe"])
+			writeFileSync(join(legacy.commands, name), "copied");
+		return { legacy, release };
+	};
+	const windowsName = (version: string) => `${version}-${installationTarget("win32").codex}`;
 
-	it("repairs a Windows Codex that earlier versions copied out of its package, without a download", async () => {
-		const { paths, release } = copiedWindowsCodex("0.170.0");
+	it("moves a Windows Codex selected by Pier's earlier junction to the official location", async () => {
+		const { legacy, release } = keptWindowsCodex("0.170.0");
+		mkdirSync(join(legacy.bin, "..", ".."), { recursive: true });
+		symlinkSync(release, join(legacy.bin, ".."), "junction");
+		const configurePath = vi.fn<typeof configureInstallationPath>(async () => {});
+		const fetch = vi.fn<typeof globalThis.fetch>();
+		const installer = create({
+			platform: "win32",
+			fetch,
+			configurePath,
+			probe: async (path) => (readFileSync(path, "utf8") === "codex 0.170.0" ? "0.170.0" : undefined),
+		});
+		await installer.repairInstallations();
+		const paths = codexInstallPaths({ home: root, platform: "win32" });
+		expect(realpathSync(paths.current)).toBe(realpathSync(join(paths.releases, windowsName("0.170.0"))));
+		expect(readFileSync(paths.executable, "utf8")).toBe("codex 0.170.0");
+		// The new command directory replaces the old one on the user's PATH.
+		expect(configurePath).toHaveBeenCalledWith(paths.bin, { home: root, obsolete: [legacy.bin] });
+		expect(readFileSync(join(release, "bin", "codex.exe"), "utf8")).toBe("codex 0.170.0");
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("moves a Windows Codex that the first versions copied out of its package, without a download", async () => {
+		const { legacy } = copiedWindowsCodex("0.170.0");
 		const fetch = vi.fn<typeof globalThis.fetch>();
 		const configurePath = vi.fn<typeof configureInstallationPath>(async () => {});
 		const onInstalled = vi.fn();
@@ -384,25 +416,29 @@ describe("verified native Agent installation", () => {
 			fetch,
 			configurePath,
 			onInstalled,
-			probe: async (path) => (path === join(paths.commands, "codex.exe") ? "0.170.0" : undefined),
+			probe: async (path) =>
+				path === join(legacy.commands, "codex.exe") || readFileSync(path, "utf8") === "codex 0.170.0"
+					? "0.170.0"
+					: undefined,
 		});
 		await installer.repairInstallations();
-		expect(sharedAgentExecutable("codex", root, "win32")).toBe(realpathSync(join(release, "bin", "codex.exe")));
-		expect(configurePath).toHaveBeenCalledWith(paths.bin, { home: root });
-		expect(readdirSync(paths.commands)).toEqual(["claude.exe"]);
+		const paths = codexInstallPaths({ home: root, platform: "win32" });
+		expect(realpathSync(paths.current)).toBe(realpathSync(join(paths.releases, windowsName("0.170.0"))));
+		expect(configurePath).toHaveBeenCalledWith(paths.bin, { home: root, obsolete: [legacy.bin] });
+		expect(readdirSync(legacy.commands)).toEqual(["claude.exe"]);
 		expect(onInstalled).toHaveBeenCalledWith("codex");
 		expect(fetch).not.toHaveBeenCalled();
 		expect(installer.status("codex").state).toBe("idle");
 	});
 
 	it("leaves a copied Windows Codex without a kept package of its version to the next update", async () => {
-		const { paths } = copiedWindowsCodex("0.170.0");
+		const { legacy } = copiedWindowsCodex("0.170.0");
 		const configurePath = vi.fn<typeof configureInstallationPath>(async () => {});
 		const installer = create({ platform: "win32", configurePath, probe: async () => "0.171.0" });
 		await installer.repairInstallations();
 		expect(configurePath).not.toHaveBeenCalled();
-		expect(sharedAgentExecutable("codex", root, "win32")).toBeUndefined();
-		expect(readdirSync(paths.commands).sort()).toEqual(["claude.exe", "codex-code-mode-host.exe", "codex.exe"]);
+		expect(existsSync(codexInstallPaths({ home: root, platform: "win32" }).root)).toBe(false);
+		expect(readdirSync(legacy.commands).sort()).toEqual(["claude.exe", "codex-code-mode-host.exe", "codex.exe"]);
 		// Other systems never had copies to repair.
 		const linux = create({ platform: "linux", configurePath, probe: async () => "0.170.0" });
 		await linux.repairInstallations();

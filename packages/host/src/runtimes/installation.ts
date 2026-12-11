@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, cp, lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -24,14 +24,26 @@ import {
 	removeReplacedOpenCode,
 } from "../opencode/installer.ts";
 import { compareVersions } from "../peers/ssh/remote.ts";
+import {
+	type CodexInstallPaths,
+	codexFilename,
+	codexInstallPaths,
+	completePackage,
+	copiedCodex,
+	isStandaloneCodex,
+	keptLegacyPackage,
+	legacyCodexExecutable,
+	legacyCodexPaths,
+	prepareCodexPackage,
+	publishCodexCommand,
+	retireCopiedCodex,
+	selectCodexRelease,
+	standaloneCodexExecutable,
+	within,
+} from "./codex-installation.ts";
 import { probeVersion } from "./executable.ts";
 import { configureInstallationPath } from "./installation-path.ts";
-import {
-	publishAgentCommand,
-	retireCopiedCommands,
-	sharedAgentExecutable,
-	sharedAgentPaths,
-} from "./shared-installation.ts";
+import { publishAgentCommand, sharedAgentExecutable, sharedAgentPaths } from "./shared-installation.ts";
 
 const CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases";
 /** Claude Code publishes the same native executables as per-platform npm packages. */
@@ -154,47 +166,37 @@ function extract(
 	);
 }
 
-/** The Codex package directory around `<package>/bin/<executable>`, when it is complete. */
-function completePackage(executable: string): string | undefined {
-	const root = dirname(dirname(executable));
-	return basename(dirname(executable)) === "bin" && existsSync(join(root, "codex-package.json")) ? root : undefined;
-}
-
-/** A complete Codex package of `version` that this installer verified and kept in `versions`. */
-function keptPackage(versions: string, version: string, filename: string): string | undefined {
-	let names: string[];
-	try {
-		names = readdirSync(versions);
-	} catch {
-		return undefined;
-	}
-	for (const name of names.filter((n) => n.startsWith(`${version}-`))) {
-		const executable = join(versions, name, "bin", filename);
-		try {
-			if (statSync(executable).isFile() && completePackage(executable)) return join(versions, name);
-		} catch {
-			// Not a release directory.
-		}
-	}
-	return undefined;
-}
-
 /** Verified native releases, with public user-level commands shared by Pier and external terminals. */
 export class AgentInstaller {
 	private readonly statuses = new Map<InstallableRuntime, AgentInstallationStatus>();
 	private readonly jobs = new Map<InstallableRuntime, Job>();
 	private autoTimer?: ReturnType<typeof setTimeout>;
 	private closed = false;
+	/** Background checks found a Codex Pier does not update; logged once. */
+	private skippedExternalCodex = false;
 
 	constructor(
 		private readonly directory: string,
 		private readonly options: AgentInstallerOptions = {},
 	) {}
 
-	/** Prefer the shared command; retain old Pier-only installations until the next install/update. */
-	static executable(directory: string, runtime: NativeAgentRuntime, homeDirectory = homedir()): string | undefined {
-		const shared = sharedAgentExecutable(runtime, homeDirectory);
+	/**
+	 * The installation Pier uses and updates. Codex: the standalone installation (by Pier or Codex's
+	 * official installers), else one in Pier's earlier location. Claude Code: the shared command. Else
+	 * an old Pier-only installation, kept until the next install/update.
+	 */
+	static executable(directory: string, runtime: NativeAgentRuntime, homeDirectory?: string): string | undefined {
+		const shared =
+			runtime === "codex"
+				? (standaloneCodexExecutable(codexInstallPaths({ home: homeDirectory })) ??
+					legacyCodexExecutable(homeDirectory ?? homedir()))
+				: sharedAgentExecutable(runtime, homeDirectory);
 		if (shared) return shared;
+		return AgentInstaller.pierOnlyExecutable(directory, runtime);
+	}
+
+	/** An installation by Pier versions before the shared one, selected by `<directory>/<runtime>/current.json`. */
+	private static pierOnlyExecutable(directory: string, runtime: NativeAgentRuntime): string | undefined {
 		try {
 			// Reading is deliberately synchronous: executable discovery is synchronous too.
 			const text = readFileSync(join(directory, runtime, "current.json"), "utf8");
@@ -238,14 +240,19 @@ export class AgentInstaller {
 	}
 
 	/**
-	 * Earlier Pier versions published Codex on Windows by copying the files of its `bin` to
-	 * `~/.local/bin`, where Codex 0.157 and later cannot find the rest of its package and refuse to
-	 * start their background server. Select the complete package those copies came from instead,
-	 * without downloading it again, and remove the copies.
+	 * Pier 0.3.29 and earlier installed Codex in `~/.local/share/codex`, where Codex does not
+	 * recognize its installation method, so `codex update` refused to run. Move a Codex installed
+	 * there to the official standalone layout (`codex-installation.ts`) without downloading it again:
+	 * copy its package to `releases` and select it, unless a standalone Codex of the same or a newer
+	 * version is already installed, and point the public command and `PATH` at the standalone one.
+	 * The old directory is left in place for programs still running from it.
+	 *
+	 * The first Windows versions copied the files of Codex's `bin` to `~/.local/bin`; those copies
+	 * are migrated from the package of their version that Pier kept, then removed.
 	 */
 	repairInstallations(): Promise<void> {
 		const platform = this.options.platform ?? process.platform;
-		if (platform !== "win32" || this.closed || this.jobs.has("codex")) return Promise.resolve();
+		if (this.closed || this.jobs.has("codex")) return Promise.resolve();
 		const job: Job = {
 			runtime: "codex",
 			source: "official",
@@ -253,10 +260,10 @@ export class AgentInstaller {
 			abort: new AbortController(),
 			done: Promise.resolve(),
 		};
-		job.done = this.repairCodex(job.abort.signal, platform)
+		job.done = this.migrateCodex(job.abort.signal, platform)
 			.catch((error: unknown) => {
 				if (!job.abort.signal.aborted)
-					this.options.log?.(`修复 Codex 安装失败：${error instanceof Error ? error.message : String(error)}`);
+					this.options.log?.(`迁移 Codex 安装失败：${error instanceof Error ? error.message : String(error)}`);
 			})
 			.finally(() => {
 				if (this.jobs.get("codex") === job) this.jobs.delete("codex");
@@ -265,23 +272,74 @@ export class AgentInstaller {
 		return job.done;
 	}
 
-	private async repairCodex(signal: AbortSignal, platform: NodeJS.Platform): Promise<void> {
+	private codexPaths(platform: NodeJS.Platform = process.platform): CodexInstallPaths {
+		return codexInstallPaths({ home: this.options.homeDirectory, platform });
+	}
+
+	/** Put the standalone command directory on `PATH`, dropping the one of Pier's earlier location. */
+	private configureCodexPath(paths: CodexInstallPaths, home: string): Promise<void> {
+		return (this.options.configurePath ?? configureInstallationPath)(paths.bin, {
+			home,
+			obsolete: [legacyCodexPaths(home, paths.platform).bin],
+		});
+	}
+
+	private async migrateCodex(signal: AbortSignal, platform: NodeJS.Platform): Promise<void> {
 		const home = this.options.homeDirectory ?? homedir();
-		const paths = sharedAgentPaths("codex", home, platform);
-		const filename = basename(paths.executable);
-		const copy = join(paths.commands, filename);
-		if (!existsSync(copy)) return;
-		// Copies an earlier removal could not delete because they were running.
-		if (sharedAgentExecutable("codex", home, platform)) return retireCopiedCommands("codex", home, platform);
-		const version = await (this.options.probe ?? probeVersion)(copy);
+		const probe = this.options.probe ?? probeVersion;
+		const paths = this.codexPaths(platform);
+		const filename = codexFilename(platform);
+		const copy = copiedCodex(home, platform);
+		let legacy = legacyCodexExecutable(home, platform);
+		if (!legacy && copy && !standaloneCodexExecutable(paths)) {
+			const version = await probe(copy);
+			signal.throwIfAborted();
+			const kept =
+				version && VERSION.test(version)
+					? keptLegacyPackage(legacyCodexPaths(home, platform).versions, version, filename)
+					: undefined;
+			// Without one, the next installation or update downloads the complete package.
+			if (kept) legacy = join(kept, "bin", filename);
+		}
+		if (!legacy) {
+			// Copies an earlier removal could not delete because they were running.
+			if (copy && standaloneCodexExecutable(paths)) await retireCopiedCodex(home, platform);
+			return;
+		}
+		const version = await probe(legacy);
 		signal.throwIfAborted();
-		const release = version && VERSION.test(version) ? keptPackage(paths.versions, version, filename) : undefined;
-		// Without one, the next installation or update downloads the complete package.
-		if (!release) return;
-		await (this.options.configurePath ?? configureInstallationPath)(paths.bin, { home });
+		if (!version || !VERSION.test(version)) return;
+		const selected = standaloneCodexExecutable(paths);
+		const selectedVersion = selected && (await probe(selected));
 		signal.throwIfAborted();
-		await publishAgentCommand("codex", join(release, "bin", filename), home, platform);
-		this.options.log?.(`Codex ${version} 改为从完整发行包 ${release} 运行`);
+		const keepSelected =
+			selectedVersion && VERSION.test(selectedVersion) && compareVersions(selectedVersion, version) >= 0;
+		const root = completePackage(legacy);
+		// Not a whole package (from versions before 0.3.2x); the next update installs one.
+		if (!keepSelected && !root) return;
+		let staging: string | undefined;
+		try {
+			if (!keepSelected && root) {
+				await mkdir(paths.releases, { recursive: true });
+				staging = await mkdtemp(join(paths.releases, ".pier-staging-"));
+				// Copied, not moved: programs still running from the old location keep their files.
+				await cp(root, staging, { recursive: true });
+				await prepareCodexPackage(staging, platform);
+			}
+			await this.configureCodexPath(paths, home);
+			signal.throwIfAborted();
+			if (staging) {
+				await selectCodexRelease(paths, `${version}-${installationTarget(platform).codex}`, staging, signal);
+			} else {
+				await publishCodexCommand(paths, signal);
+			}
+		} finally {
+			if (staging) await rm(staging, { recursive: true, force: true });
+		}
+		await retireCopiedCodex(home, platform);
+		this.options.log?.(
+			`Codex ${keepSelected ? selectedVersion : version} 改用 Codex 官方安装位置 ${paths.root}，现在可以用 codex update 更新`,
+		);
 		await this.options.onInstalled?.("codex");
 	}
 
@@ -449,7 +507,8 @@ export class AgentInstaller {
 		try {
 			signal.throwIfAborted();
 			if (job.runtime === "opencode") await this.installOpenCode(job, staging);
-			else await this.installNative(job, job.runtime, staging);
+			else if (job.runtime === "codex") await this.installCodex(job, staging);
+			else await this.installClaude(job, staging);
 		} catch (error) {
 			if (signal.reason === AUTO_UPDATE_DISABLED) {
 				this.update(job, { state: "idle" });
@@ -462,69 +521,68 @@ export class AgentInstaller {
 		}
 	}
 
-	private async installNative(job: Job, runtime: NativeAgentRuntime, staging: { path?: string }): Promise<void> {
+	/** Checks the installed version of a background job: whether the latest release is an update. */
+	private async needsUpdate(job: Job, release: Release, installed: string | undefined): Promise<boolean> {
+		if (!job.autoExecutable) return true;
+		job.abort.signal.throwIfAborted();
+		if (!installed || !VERSION.test(installed)) throw new Error("无法确认已安装的 Agent 版本，将在下次后台检查时重试");
+		if (isNewerStableRelease(release.version, installed)) return true;
+		this.update(job, { state: "idle" });
+		return false;
+	}
+
+	/** Downloads `release` to `file` and verifies the official checksum, except of npm tarballs (checked once extracted). */
+	private async downloadVerified(job: Job, release: Release, file: string): Promise<void> {
+		const checksum = await this.download(job, release, file, job.abort.signal);
+		this.update(job, { state: "verifying" });
+		if (release.format !== "npm") verifyChecksum(checksum, release.checksum);
+	}
+
+	private async installClaude(job: Job, staging: { path?: string }): Promise<void> {
 		const { signal } = job.abort;
 		const home = this.options.homeDirectory ?? homedir();
-		const paths = sharedAgentPaths(runtime, home);
-		const release = await this.release(runtime, job.source, signal);
+		const paths = sharedAgentPaths("claude-code", home);
+		const probe = this.options.probe ?? probeVersion;
+		const release = await this.release("claude-code", job.source, signal);
 		this.update(job, { version: release.version });
-		const current = job.autoExecutable ?? AgentInstaller.executable(this.directory, runtime, home);
-		const installed = current && (await (this.options.probe ?? probeVersion)(current));
-		if (job.autoExecutable) {
-			signal.throwIfAborted();
-			if (!installed || !VERSION.test(installed))
-				throw new Error("无法确认已安装的 Agent 版本，将在下次后台检查时重试");
-			if (!isNewerStableRelease(release.version, installed)) {
-				this.update(job, { state: "idle" });
-				return;
-			}
-		}
+		const current = job.autoExecutable ?? AgentInstaller.executable(this.directory, "claude-code", home);
+		const installed = current && (await probe(current));
+		if (!(await this.needsUpdate(job, release, installed))) return;
 		const upToDate = current && installed === release.version;
-		if (upToDate && sharedAgentExecutable(runtime, home)) {
+		if (upToDate && sharedAgentExecutable("claude-code", home)) {
 			signal.throwIfAborted();
 			await (this.options.configurePath ?? configureInstallationPath)(paths.bin, { home });
-			await retireCopiedCommands(runtime, home);
-			await this.options.onInstalled?.(runtime);
+			await this.options.onInstalled?.("claude-code");
 			this.update(job, { state: "ready" });
 			return;
 		}
 		const root = paths.versions;
 		await mkdir(root, { recursive: true, mode: 0o700 });
 		staging.path = await mkdtemp(join(root, ".install-"));
-		const name = runtime === "codex" ? "Codex" : "Claude Code";
-		const filename = `${runtime === "codex" ? "codex" : "claude"}${process.platform === "win32" ? ".exe" : ""}`;
-		const executable = join(staging.path, ...(release.format === "package" ? ["bin", filename] : [filename]));
+		const filename = `claude${process.platform === "win32" ? ".exe" : ""}`;
+		const executable = join(staging.path, filename);
 		if (upToDate && current) {
 			// Migrate an already verified Pier-only installation even when its version is latest.
-			if (release.format === "package") {
-				// It holds Codex's complete package around `bin`; Codex needs all of it.
-				const root = completePackage(current);
-				if (root) await cp(root, staging.path, { recursive: true });
-				else await cp(dirname(current), join(staging.path, "bin"), { recursive: true });
-			} else await cp(current, executable);
+			await cp(current, executable);
 			this.update(job, { state: "installing" });
 		} else {
-			const downloaded = release.format === "binary" ? executable : join(staging.path, "download.tar.gz");
-			const checksum = await this.download(job, release, downloaded, signal);
-			this.update(job, { state: "verifying" });
+			const downloaded = release.format === "npm" ? join(staging.path, "download.tgz") : executable;
+			await this.downloadVerified(job, release, downloaded);
 			if (release.format === "npm") {
 				// The official manifest checksums the executable inside the package, not the tarball.
-				await extract(name, downloaded, staging.path, signal, `package/${filename}`);
+				await extract("Claude Code", downloaded, staging.path, signal, `package/${filename}`);
 				const extracted = join(staging.path, "package", filename);
 				if (!(await lstat(extracted)).isFile()) throw new Error(`${sourceName(job.source)}返回的安装包无效`);
 				verifyChecksum(await fileChecksum(extracted), release.checksum);
 				await rename(extracted, executable);
 				await rm(join(staging.path, "package"), { recursive: true, force: true });
-			} else {
-				verifyChecksum(checksum, release.checksum);
+				await rm(downloaded);
 			}
 			this.update(job, { state: "installing" });
-			if (release.format === "package") await extract(name, downloaded, staging.path, signal);
-			if (downloaded !== executable) await rm(downloaded);
 		}
 		await chmod(executable, 0o755);
 		signal.throwIfAborted();
-		const version = await (this.options.probe ?? probeVersion)(executable, 15_000);
+		const version = await probe(executable, 15_000);
 		if (version !== release.version) throw new Error("安装后版本验证失败，已保留之前的 Agent，请重试");
 		if (job.autoExecutable && (await this.activeChanged(job, job.autoExecutable, installed))) {
 			this.update(job, { state: "idle" });
@@ -538,12 +596,95 @@ export class AgentInstaller {
 		signal.throwIfAborted();
 		// Retain this verified release if publication/rollback encounters a filesystem error.
 		staging.path = undefined;
-		await publishAgentCommand(
-			runtime,
-			join(destination, ...(release.format === "package" ? ["bin", filename] : [filename])),
-			home,
-		);
-		await this.options.onInstalled?.(runtime);
+		await publishAgentCommand("claude-code", join(destination, filename), home);
+		await this.options.onInstalled?.("claude-code");
+		this.update(job, { state: "ready" });
+	}
+
+	/**
+	 * Whether a background update may replace this Codex: the standalone installation (by Pier or
+	 * Codex's official installers, which `codex update` also updates) and installations by earlier
+	 * Pier versions. Pier never replaces a Codex installed with npm, Homebrew or another package
+	 * manager with a copy of its own; those are updated the way they were installed.
+	 */
+	private ownsCodex(executable: string): boolean {
+		const home = this.options.homeDirectory ?? homedir();
+		if (isStandaloneCodex(executable, this.codexPaths())) return true;
+		try {
+			const real = realpathSync(executable);
+			return real === legacyCodexExecutable(home) || within(real, realpathSync(join(this.directory, "codex")));
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Installs the latest Codex where Codex's official installers do (`codex-installation.ts`), so
+	 * Pier, `codex update` and the official installers all update the same installation.
+	 */
+	private async installCodex(job: Job, staging: { path?: string }): Promise<void> {
+		const { signal } = job.abort;
+		const home = this.options.homeDirectory ?? homedir();
+		const paths = this.codexPaths();
+		const probe = this.options.probe ?? probeVersion;
+		if (job.autoExecutable && !this.ownsCodex(job.autoExecutable)) {
+			if (!this.skippedExternalCodex) {
+				this.skippedExternalCodex = true;
+				this.options.log?.(`Codex 不是由 Pier 或 Codex 官方安装程序安装的（${job.autoExecutable}），后台不更新它`);
+			}
+			this.update(job, { state: "idle" });
+			return;
+		}
+		const release = await this.release("codex", job.source, signal);
+		this.update(job, { version: release.version });
+		const current =
+			job.autoExecutable ?? AgentInstaller.executable(this.directory, "codex", this.options.homeDirectory);
+		const installed = current && (await probe(current));
+		if (!(await this.needsUpdate(job, release, installed))) return;
+		const upToDate = current && installed === release.version;
+		if (upToDate && isStandaloneCodex(current, paths)) {
+			// Already installed; make sure the command and PATH lead to it.
+			signal.throwIfAborted();
+			await this.configureCodexPath(paths, home);
+			await publishCodexCommand(paths, signal);
+			await retireCopiedCodex(home, process.platform);
+			await this.options.onInstalled?.("codex");
+			this.update(job, { state: "ready" });
+			return;
+		}
+		await mkdir(paths.releases, { recursive: true });
+		// Not `.staging.*`: the official installers remove those, without waiting for this job.
+		staging.path = await mkdtemp(join(paths.releases, ".pier-staging-"));
+		const filename = codexFilename();
+		if (upToDate && current) {
+			// Move a latest-version installation from Pier's earlier location without downloading it.
+			const root = completePackage(current);
+			if (root) await cp(root, staging.path, { recursive: true });
+			else await cp(dirname(current), join(staging.path, "bin"), { recursive: true });
+			this.update(job, { state: "installing" });
+		} else {
+			const archive = join(staging.path, "download.tar.gz");
+			await this.downloadVerified(job, release, archive);
+			this.update(job, { state: "installing" });
+			await extract("Codex", archive, staging.path, signal);
+			await rm(archive);
+		}
+		await prepareCodexPackage(staging.path);
+		const executable = join(staging.path, "bin", filename);
+		await chmod(executable, 0o755);
+		signal.throwIfAborted();
+		const version = await probe(executable, 15_000);
+		if (version !== release.version) throw new Error("安装后版本验证失败，已保留之前的 Agent，请重试");
+		if (job.autoExecutable && (await this.activeChanged(job, job.autoExecutable, installed))) {
+			this.update(job, { state: "idle" });
+			return;
+		}
+		await this.configureCodexPath(paths, home);
+		signal.throwIfAborted();
+		// Moves the staging directory into `releases`, unless the same release is already there.
+		await selectCodexRelease(paths, `${release.version}-${installationTarget().codex}`, staging.path, signal);
+		await retireCopiedCodex(home, process.platform);
+		await this.options.onInstalled?.("codex");
 		this.update(job, { state: "ready" });
 	}
 

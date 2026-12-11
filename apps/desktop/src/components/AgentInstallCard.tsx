@@ -208,9 +208,11 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 								: "这台电脑上的 Pier 内置了 pi，随 Pier 一起更新。更新 Pier 后可以改用自己安装的 pi。"
 							: opencode && supported
 								? `在${target.local ? "本机" : target.name}安装 OpenCode 官方最新原生版本（OpenCode 1），无需 Node.js。放在 ~/.opencode/bin，与 OpenCode 官方安装脚本相同，Pier 与外部终端共用，也可以在终端用 opencode upgrade 更新；安装后请重新打开终端。`
-								: supported
-									? `在${target.local ? "本机" : target.name}安装官方最新原生版本，无需 Node.js。Pier 与外部终端共用；安装后请重新打开终端。`
-									: "请先更新这台电脑上的 Pier，以支持应用内安装和更新。"
+								: runtime === "codex" && supported
+									? `在${target.local ? "本机" : target.name}安装 Codex 官方最新原生版本，无需 Node.js。放在 ~/.codex/packages/standalone，与 Codex 官方安装脚本相同，Pier 与外部终端共用，也可以在终端用 codex update 更新；安装后请重新打开终端。`
+									: supported
+										? `在${target.local ? "本机" : target.name}安装官方最新原生版本，无需 Node.js。Pier 与外部终端共用；安装后请重新打开终端。`
+										: "请先更新这台电脑上的 Pier，以支持应用内安装和更新。"
 					}
 				>
 					<button
@@ -247,7 +249,9 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 								? "Pier 运行时每 6 小时检查一次 pi 的新版本，有新版本时运行 pi update，重启 Pier Host 后生效。"
 								: opencode
 									? "Pier 运行时每 6 小时检查一次已安装的 OpenCode，有新的 OpenCode 1 正式版时安装到 ~/.opencode/bin。"
-									: `Pier 运行时每 6 小时检查一次已安装的 ${name}。`
+									: runtime === "codex"
+										? "Pier 运行时每 6 小时检查一次已安装的 Codex，只更新 Pier 或 Codex 官方安装脚本装的 Codex；用 npm、Homebrew 等装的请用它们自己的方式更新。"
+										: `Pier 运行时每 6 小时检查一次已安装的 ${name}。`
 						}下载沿用上次手动安装的线路，默认使用官方线路。${
 							opencode ? "OpenCode 自己的「检查更新」设置不受此开关影响。" : ""
 						}`}

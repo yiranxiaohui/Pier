@@ -33,6 +33,11 @@ export interface InstallationPathOptions {
 	home: string;
 	platform?: NodeJS.Platform;
 	env?: NodeJS.ProcessEnv;
+	/**
+	 * Command directories an earlier installation put on `PATH`, removed from the Windows user `PATH`
+	 * and from this Host's (Unix profiles only ever hold `bin`).
+	 */
+	obsolete?: string[];
 	/** Injectable for Windows tests; never invokes a shell for Unix profile updates. */
 	runPowerShell?: (script: string, env: NodeJS.ProcessEnv) => Promise<void>;
 }
@@ -52,12 +57,14 @@ function runPowerShell(script: string, env: NodeJS.ProcessEnv): Promise<void> {
 export async function configureInstallationPath(bin: string, options: InstallationPathOptions): Promise<void> {
 	const platform = options.platform ?? process.platform;
 	const env = options.env ?? process.env;
+	const obsolete = (options.obsolete ?? []).filter((entry) => entry !== bin);
 	if (platform === "win32") {
 		await (options.runPowerShell ?? runPowerShell)(
 			`$ErrorActionPreference = 'Stop'
 $bin = $env:PIER_AGENT_COMMAND_DIRECTORY
+$obsolete = @($env:PIER_AGENT_OBSOLETE_DIRECTORIES -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\') })
 $previous = [Environment]::GetEnvironmentVariable('Path', 'User')
-$entries = @($previous -split ';' | Where-Object { $_ -and $_.TrimEnd('\\') -ine $bin.TrimEnd('\\') })
+$entries = @($previous -split ';' | Where-Object { $_ -and $_.TrimEnd('\\') -ine $bin.TrimEnd('\\') -and $obsolete -notcontains $_.TrimEnd('\\') })
 [Environment]::SetEnvironmentVariable('Path', (@($bin) + $entries -join ';'), 'User')
 # Notify Explorer so subsequently opened terminals inherit the updated user environment.
 Add-Type -TypeDefinition @'
@@ -70,7 +77,11 @@ public class PierEnvironment {
 '@
 $result = [UIntPtr]::Zero
 [void][PierEnvironment]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 3000, [ref]$result)`,
-			{ ...env, PIER_AGENT_COMMAND_DIRECTORY: bin },
+			{
+				...env,
+				PIER_AGENT_COMMAND_DIRECTORY: bin,
+				...(obsolete.length ? { PIER_AGENT_OBSOLETE_DIRECTORIES: obsolete.join(";") } : {}),
+			},
 		);
 	} else {
 		await mkdir(options.home, { recursive: true });
@@ -94,5 +105,16 @@ esac`;
 		await updateProfile(join(fish, "pier-agent-path.fish"), `fish_add_path --move --prepend ${quote(bin)}`);
 	}
 	const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
-	env[pathKey] = mergePath(bin, env[pathKey], platform === "win32" ? ";" : delimiter);
+	const separator = platform === "win32" ? ";" : delimiter;
+	const kept = (env[pathKey] ?? "")
+		.split(separator)
+		.filter((entry) => !obsolete.some((old) => sameEntry(entry, old, platform)))
+		.join(separator);
+	env[pathKey] = mergePath(bin, kept, separator);
+}
+
+function sameEntry(a: string, b: string, platform: NodeJS.Platform): boolean {
+	if (platform !== "win32") return a === b;
+	const trim = (entry: string) => entry.replace(/\\+$/, "").toLowerCase();
+	return trim(a) === trim(b);
 }
