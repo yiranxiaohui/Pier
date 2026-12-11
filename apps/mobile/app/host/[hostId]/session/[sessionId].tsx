@@ -39,6 +39,7 @@ import { AgentPicker } from "../../../../src/components/AgentPicker.tsx";
 import { Composer } from "../../../../src/components/Composer.tsx";
 import { KeyboardAvoider } from "../../../../src/components/KeyboardAvoider.tsx";
 import { PendingRequests } from "../../../../src/components/PendingRequests.tsx";
+import { SpeedPicker } from "../../../../src/components/SpeedPicker.tsx";
 import { ThinkingSlider } from "../../../../src/components/ThinkingSlider.tsx";
 import { Transcript } from "../../../../src/components/Transcript.tsx";
 import {
@@ -185,8 +186,8 @@ function PolicySheet({ workspaceId, onClose }: { workspaceId: string; onClose: (
 }
 
 /**
- * The composer's model sheet, as on the desktop: the thinking-level slider on top, then the
- * models to switch to.
+ * The composer's model sheet, as on the desktop: the thinking-level slider on top, Codex's speed
+ * when the session supports Fast mode, then the models to switch to.
  */
 function ModelSheet({ chat, onClose }: { chat: ChatController; onClose: () => void }) {
 	const p = usePalette();
@@ -234,6 +235,17 @@ function ModelSheet({ chat, onClose }: { chat: ChatController; onClose: () => vo
 							<Muted>这个模型不支持调节思考程度</Muted>
 						)}
 					</View>
+				) : null}
+				{state.capabilities?.fastMode ? (
+					<MenuSection icon="flash-outline" title="速度">
+						<SpeedPicker
+							value={state.speed ?? "standard"}
+							supportsUltrafast={current?.supportsUltrafast}
+							disabled={!!state.closed}
+							onChange={(speed) => chat.setSpeed(speed)}
+						/>
+						<Muted style={styles.policyNote}>从下一轮请求生效</Muted>
+					</MenuSection>
 				) : null}
 				<MenuSection icon="sparkles-outline" title="模型">
 					{!models ? <ActivityIndicator color={p.accent} /> : null}

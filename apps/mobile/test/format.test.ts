@@ -3,6 +3,7 @@ import {
 	absolutePath,
 	baseName,
 	childPath,
+	codexSpeedOptions,
 	formatCost,
 	formatPercent,
 	formatRate,
@@ -58,5 +59,14 @@ describe("sizes and usage", () => {
 		expect(formatPercent(0.5)).toBe("50%");
 		expect(formatUptime(3 * 86400 + 4 * 3600)).toBe("3 天 4 小时");
 		expect(formatCost(0.5)).toBe("$0.50");
+	});
+});
+
+describe("codexSpeedOptions", () => {
+	it("offers Ultrafast only for models that provide it, or while it is on", () => {
+		expect(codexSpeedOptions(undefined)).toEqual(["standard", "fast"]);
+		expect(codexSpeedOptions(false, "fast")).toEqual(["standard", "fast"]);
+		expect(codexSpeedOptions(true)).toEqual(["standard", "fast", "ultrafast"]);
+		expect(codexSpeedOptions(false, "ultrafast")).toEqual(["standard", "fast", "ultrafast"]);
 	});
 });

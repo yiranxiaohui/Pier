@@ -370,14 +370,24 @@ export function Composer({
 						<Pressable
 							onPress={onModelPress}
 							accessibilityRole="button"
-							accessibilityLabel="切换模型"
+							accessibilityLabel={
+								chat.chat.speed && chat.chat.speed !== "standard"
+									? `切换模型（${CODEX_SPEED_LABELS[chat.chat.speed]}）`
+									: "切换模型"
+							}
 							style={({ pressed }) => [
 								styles.modelChip,
 								{ backgroundColor: p.accentSoft, borderColor: p.accentRing },
 								pressed && styles.pressed,
 							]}
 						>
-							<Icon name="sparkles-outline" size={13} color={p.accentText} />
+							{/* Codex Fast / Ultrafast swaps the leading icon for a bolt, which takes no room from the
+							    model name on a narrow phone; the model sheet names the speed. */}
+							<Icon
+								name={chat.chat.speed && chat.chat.speed !== "standard" ? "flash" : "sparkles-outline"}
+								size={13}
+								color={p.accentText}
+							/>
 							<Text style={[styles.modelText, { color: p.accentText }]} numberOfLines={1}>
 								{model}
 							</Text>
@@ -388,9 +398,6 @@ export function Composer({
 								</Text>
 							) : null}
 							<Icon name="chevron-down" size={13} color={p.faint} />
-							{chat.chat.speed && chat.chat.speed !== "standard" ? (
-								<Text style={{ color: p.accentText }}>· {CODEX_SPEED_LABELS[chat.chat.speed]}</Text>
-							) : null}
 						</Pressable>
 					) : (
 						<View style={styles.flex} />

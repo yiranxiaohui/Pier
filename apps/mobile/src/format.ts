@@ -1,6 +1,13 @@
-import type { ApprovalPolicy, SessionRunState } from "@pier/protocol";
+import type { ApprovalPolicy, CodexSpeed, SessionRunState } from "@pier/protocol";
 
 export { sessionTitle } from "@pier/chat-state";
+
+const CODEX_SPEEDS: readonly CodexSpeed[] = ["standard", "fast", "ultrafast"];
+
+/** Codex speeds offered for a model: Ultrafast only where the model provides it (or it is already on). */
+export function codexSpeedOptions(supportsUltrafast: boolean | undefined, current?: CodexSpeed): CodexSpeed[] {
+	return CODEX_SPEEDS.filter((speed) => speed !== "ultrafast" || supportsUltrafast || current === "ultrafast");
+}
 
 export function relativeTime(iso: string | number | undefined): string {
 	if (iso === undefined) return "";
