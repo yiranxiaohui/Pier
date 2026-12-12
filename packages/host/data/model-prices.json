@@ -1,7 +1,7 @@
 {
 	"version": 1,
-	"updatedAt": "2026-12-10T16:59:58.774Z",
-	"source": "@earendil-works/pi-ai 1.9.1",
+	"updatedAt": "2026-12-12T17:03:47.800Z",
+	"source": "@earendil-works/pi-ai 1.10.0",
 	"models": [
 		{"provider":"anthropic","id":"claude-fable-5","cost":{"input":10,"output":50,"cacheRead":1,"cacheWrite":12.5}},
 		{"provider":"anthropic","id":"claude-fable-5-1","cost":{"input":10,"output":50,"cacheRead":0.25,"cacheWrite":12.5}},
@@ -64,6 +64,7 @@
 		{"provider":"openai","id":"gpt-6.2-astra-healthcare","cost":{"input":8,"output":40,"cacheRead":0.4,"cacheWrite":10,"tiers":[{"input":16,"output":60,"cacheRead":0.8,"cacheWrite":20,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6.2-sol","cost":{"input":2,"output":10,"cacheRead":0.1,"cacheWrite":2.5,"tiers":[{"input":4,"output":15,"cacheRead":0.2,"cacheWrite":5,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-6.2-sol-healthcare","cost":{"input":2,"output":10,"cacheRead":0.1,"cacheWrite":2.5,"tiers":[{"input":4,"output":15,"cacheRead":0.2,"cacheWrite":5,"inputTokensAbove":272000}]}},
+		{"provider":"openai","id":"gpt-6.3-astra","cost":{"input":8,"output":40,"cacheRead":0.4,"cacheWrite":10,"tiers":[{"input":16,"output":60,"cacheRead":0.8,"cacheWrite":20,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-daybreak-blue-latest","cost":{"input":5,"output":30,"cacheRead":0.5,"cacheWrite":6.25,"tiers":[{"input":10,"output":45,"cacheRead":1,"cacheWrite":12.5,"inputTokensAbove":272000}]}},
 		{"provider":"openai","id":"gpt-daybreak-red-latest","cost":{"input":12.5,"output":75,"cacheRead":1.25,"cacheWrite":15.625}},
 		{"provider":"openai","id":"o1","cost":{"input":15,"output":60,"cacheRead":7.5,"cacheWrite":0}},
