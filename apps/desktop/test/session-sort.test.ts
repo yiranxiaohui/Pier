@@ -143,7 +143,7 @@ describe("sortWorkspacesByActivity", () => {
 	});
 });
 
-describe("the store's session sort preference", () => {
+describe("sidebar preferences and activity", () => {
 	beforeEach(() => {
 		const storage = new Map<string, string>();
 		vi.stubGlobal("localStorage", {
@@ -157,7 +157,21 @@ describe("the store's session sort preference", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("is off by default and is remembered on this device", () => {
+	it("keeps the running list collapsed for older sidebar settings and saves the user's choice across resizes", () => {
+		localStorage.setItem("pier.sidebar", JSON.stringify({ open: false, width: 312 }));
+		const bridge = { kind: "browser" } as Bridge;
+		const store = new PierStore(bridge);
+		expect(store.getState()).toMatchObject({ sidebar: false, sidebarWidth: 312, runningAgentsExpanded: false });
+		store.toggleRunningAgents();
+		store.setSidebarWidth(228);
+		store.toggleSidebar(true);
+		const restored = new PierStore(bridge);
+		expect(restored.getState()).toMatchObject({ sidebar: true, sidebarWidth: 228, runningAgentsExpanded: true });
+		restored.toggleRunningAgents();
+		expect(new PierStore(bridge).getState().runningAgentsExpanded).toBe(false);
+	});
+
+	it("leaves activity sorting off by default and remembers it on this device", () => {
 		const store = new PierStore({ kind: "browser" } as Bridge);
 		expect(store.getState().sortSessionsByActivity).toBe(false);
 		store.setSortSessionsByActivity(true);

@@ -547,6 +547,7 @@ export interface AppState {
 	sidebar: boolean;
 	/** Width of the left-hand sidebar in pixels. */
 	sidebarWidth: number;
+	runningAgentsExpanded: boolean;
 	/**
 	 * The sidebar lists workspaces and their sessions by latest activity, so a session that starts
 	 * running moves to the top of its workspace and the workspace to the top of the list; off (the
@@ -885,7 +886,11 @@ export class PierStore {
 		})();
 		const sidebar = (() => {
 			try {
-				return JSON.parse(localStorage.getItem(SIDEBAR_KEY) ?? "{}") as { open?: boolean; width?: number };
+				return (JSON.parse(localStorage.getItem(SIDEBAR_KEY) ?? "{}") ?? {}) as {
+					open?: boolean;
+					width?: number;
+					runningAgentsExpanded?: boolean;
+				};
 			} catch {
 				return {};
 			}
@@ -945,6 +950,7 @@ export class PierStore {
 			update: { state: "idle", currentVersion: APP_VERSION, autoCheck: true, downloaded: 0 },
 			sidebar: sidebar.open !== false,
 			sidebarWidth: clampSidebarWidth(sidebar.width ?? SIDEBAR_DEFAULT_WIDTH),
+			runningAgentsExpanded: sidebar.runningAgentsExpanded === true,
 			sortSessionsByActivity: localStorage.getItem(SESSION_SORT_KEY) === "activity",
 			filesPanel: panel.open === true,
 			filesPanelWidth: clampPanelWidth(panel.width ?? FILES_PANEL_DEFAULT_WIDTH),
@@ -1006,8 +1012,15 @@ export class PierStore {
 				} satisfies SavedSelection),
 			);
 		}
-		if ("sidebar" in next || "sidebarWidth" in next) {
-			localStorage.setItem(SIDEBAR_KEY, JSON.stringify({ open: this.state.sidebar, width: this.state.sidebarWidth }));
+		if ("sidebar" in next || "sidebarWidth" in next || "runningAgentsExpanded" in next) {
+			localStorage.setItem(
+				SIDEBAR_KEY,
+				JSON.stringify({
+					open: state.sidebar,
+					width: state.sidebarWidth,
+					runningAgentsExpanded: state.runningAgentsExpanded,
+				}),
+			);
 		}
 		if ("sortSessionsByActivity" in next) {
 			localStorage.setItem(SESSION_SORT_KEY, state.sortSessionsByActivity ? "activity" : "created");
@@ -2716,6 +2729,10 @@ export class PierStore {
 
 	toggleSidebar(open = !this.state.sidebar): void {
 		if (open !== this.state.sidebar) this.set({ sidebar: open });
+	}
+
+	toggleRunningAgents(): void {
+		this.set({ runningAgentsExpanded: !this.state.runningAgentsExpanded });
 	}
 
 	setSidebarWidth(width: number): void {

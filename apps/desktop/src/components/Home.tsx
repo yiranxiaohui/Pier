@@ -188,7 +188,7 @@ export function WorkspaceHome({ workspaceId }: { workspaceId: string }) {
 						{sessions?.length && !recent?.length ? (
 							<div className="recent-empty">
 								<IconMessage size={22} />
-								<span>会话都已归档，可以在侧边栏的「已归档」中找到。</span>
+								<span>会话都已归档。展开左侧工作区，点「已归档会话」即可查看。</span>
 							</div>
 						) : null}
 						{sessions && !sessions.length ? (

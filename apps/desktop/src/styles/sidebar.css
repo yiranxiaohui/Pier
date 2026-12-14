@@ -103,9 +103,10 @@
 }
 
 .running-agents-toggle {
+	display: grid;
+	grid-template-columns: 13px minmax(0, 1fr) auto;
 	width: 100%;
-	justify-content: flex-start;
-	gap: 6px;
+	gap: 2px 6px;
 	padding: 6px 8px;
 	border: none;
 	background: transparent;
@@ -123,8 +124,12 @@
 }
 
 .running-agents-label {
-	flex: 1;
 	text-align: left;
+}
+
+.running-agents-toggle .attention {
+	grid-area: 2 / 2 / auto / -1;
+	justify-self: start;
 }
 
 .running-count {
@@ -143,8 +148,15 @@
 	font-variant-numeric: tabular-nums;
 }
 
+.running-agents-toggle .running-count {
+	grid-area: 1 / 3;
+}
+
 .workspace-running-count {
-	margin: 0 3px;
+	margin: 7px 3px 0;
+	padding: 0 3px;
+	background: transparent;
+	color: var(--text-muted);
 }
 
 .running-agent-list {
@@ -231,7 +243,7 @@
 
 .workspace-group {
 	position: relative;
-	margin-bottom: 8px;
+	margin-bottom: 4px;
 }
 
 .workspace-group.dragging {
@@ -259,15 +271,12 @@
 }
 
 .workspace-row {
-	/* The room its action buttons take while they show (below). */
-	--workspace-actions-room: 30px;
 	position: relative;
 	display: flex;
-	align-items: center;
-	height: 36px;
-	padding-right: 3px;
-	border-radius: 8px;
-	transition: background 0.12s;
+	align-items: flex-start;
+	min-height: 32px;
+	padding: 1px 3px;
+	border-radius: 7px;
 }
 
 .workspace-row:hover {
@@ -276,45 +285,31 @@
 
 .workspace-row.selected {
 	background: var(--bg-active);
-	box-shadow: var(--highlight);
 }
 
-.workspace-actions {
+.workspace-row .ghost.icon {
+	flex: none;
+	width: 24px;
+	height: 24px;
+	margin-top: 3px;
+	color: var(--text-faint);
+}
+
+.workspace-row .workspace-new-chat {
 	position: absolute;
-	top: 50%;
 	right: 3px;
-	transform: translateY(-50%);
-	display: flex;
-	align-items: center;
-	gap: 2px;
 	opacity: 0;
 	pointer-events: none;
 }
 
-/* Room for the action buttons, as many as the row has (24px each, 2px apart, 3px from the edge,
-   and a little air); the policy tag gives way while they show (below). */
-.workspace-row:has(.workspace-actions > :nth-child(2)) {
-	--workspace-actions-room: 56px;
-}
-
-.workspace-row:has(.workspace-actions > :nth-child(3)) {
-	--workspace-actions-room: 82px;
-}
-
-.workspace-row:hover,
-.workspace-row:has(.workspace-actions :focus-visible) {
-	padding-right: var(--workspace-actions-room);
-}
-
-.workspace-actions .ghost.icon {
-	width: 24px;
-	height: 24px;
-}
-
-.workspace-row:hover .workspace-actions,
-.workspace-actions:has(:focus-visible) {
+.workspace-row:is(:hover, :has(:focus-visible)) .workspace-new-chat {
+	position: static;
 	opacity: 1;
 	pointer-events: auto;
+}
+
+.workspace-row:is(:hover, :has(:focus-visible)) .workspace-running-count {
+	display: none;
 }
 
 .chevron-button {
@@ -322,9 +317,9 @@
 	background: transparent;
 	color: var(--text-faint);
 	padding: 0;
-	width: 22px;
-	height: 26px;
-	margin-left: 2px;
+	flex: none;
+	width: 17px;
+	height: 30px;
 }
 
 .chevron-button:hover:not(:disabled) {
@@ -341,16 +336,21 @@
 }
 
 .workspace-name {
-	cursor: grab;
-	user-select: none;
+	display: grid;
+	grid-template-columns: 15px minmax(0, 1fr);
+	align-items: center;
+	gap: 1px 6px;
 	flex: 1;
 	min-width: 0;
-	justify-content: flex-start;
-	gap: 8px;
+	padding: 6px 4px;
 	border: none;
 	background: transparent;
-	padding: 4px 4px 4px 2px;
-	font-size: 13.5px;
+	text-align: left;
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 18px;
+	cursor: grab;
+	user-select: none;
 }
 
 .workspace-name:active {
@@ -377,103 +377,94 @@
 	min-width: 0;
 }
 
-.policy-tag {
-	flex: none;
-	font-size: 10.5px;
-	font-weight: 500;
-	padding: 0 6px;
-	border-radius: 999px;
-	background: var(--bg-active);
-	color: var(--text-muted);
-}
-
-.policy-tag.ask {
-	background: var(--info-soft);
-	color: var(--info);
-}
-
-.policy-tag.auto {
-	background: var(--warning-soft);
-	color: var(--warning);
-}
-
-.workspace-row:hover .policy-tag,
-.workspace-row:has(.workspace-actions :focus-visible) .policy-tag {
-	display: none;
-}
-
 .session-list {
-	margin: 6px 0 6px 17px;
-	padding-left: 8px;
+	margin: 1px 0 6px 15px;
+	padding-left: 7px;
 	border-left: 1px solid var(--border);
 }
 
 .session-item {
 	position: relative;
-}
-
-/* One line per session: the title, then the time at the end. */
-.session-row {
 	display: flex;
 	align-items: center;
+	margin: 1px 0;
+	border-radius: 6px;
+}
+
+.session-item:hover {
+	background: var(--bg-hover);
+}
+
+.session-item:has(.session-row.selected) {
+	background: var(--accent-soft);
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.session-row {
+	flex: 1;
+	min-width: 0;
+	min-height: 30px;
 	justify-content: flex-start;
 	gap: 8px;
-	width: 100%;
-	height: 34px;
-	margin: 2px 0;
+	padding: 5px 8px;
 	border: none;
+	border-radius: inherit;
 	background: transparent;
 	text-align: left;
-	padding: 0 8px 0 12px;
-	border-radius: 8px;
-	color: var(--text);
+	font-size: 12.5px;
 	font-weight: 400;
+	line-height: 18px;
+	color: var(--text-muted);
 }
 
-/* No surface on hover (the shared button hover adds one): the actions taking the time's place
-   show it. */
 .session-row:hover:not(:disabled) {
 	background: transparent;
+	color: var(--text);
 }
 
-/* Marked like the selected settings page (settings.css: button.settings-nav-item.selected). */
-.session-row.selected,
-.session-row.selected:hover:not(:disabled) {
-	background: var(--accent-soft);
-	box-shadow: inset 3px 0 0 var(--accent);
-	color: var(--accent-text);
-	font-weight: 600;
+.session-row.selected {
+	color: var(--text);
+	font-weight: 550;
 }
 
 .session-row-title {
-	white-space: nowrap;
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
-/* As wide as the archive and delete buttons at least, which take its place on hover. */
-.session-row-time {
+.session-row.selected .session-row-title {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.session-waiting {
 	flex: none;
-	min-width: 46px;
+	color: var(--warning);
 	font-size: 11px;
-	font-weight: 400;
-	text-align: right;
-	color: var(--text-faint);
-	transition: opacity 0.12s var(--ease);
 }
 
 .session-actions {
 	position: absolute;
-	top: 50%;
-	right: 4px;
-	transform: translateY(-50%);
-	display: inline-flex;
+	right: 0;
+	display: flex;
 	align-items: center;
+	flex: none;
 	gap: 2px;
+	padding-right: 3px;
 	opacity: 0;
 	pointer-events: none;
+}
+
+.session-item:is(:hover, :has(:focus-visible), .confirming) .session-actions {
+	position: static;
+	opacity: 1;
+	pointer-events: auto;
 }
 
 .session-action {
@@ -489,24 +480,6 @@
 	color: var(--text-faint);
 	font-size: 11px;
 	font-weight: 500;
-}
-
-.session-item:hover .session-actions,
-.session-item:has(:focus-visible) .session-actions,
-.session-item.confirming .session-actions {
-	opacity: 1;
-	pointer-events: auto;
-}
-
-.session-item:hover .session-row-time,
-.session-item:has(:focus-visible) .session-row-time,
-.session-item.confirming .session-row-time {
-	opacity: 0;
-}
-
-/* 中止并删除 is wider than the time's slot: room for it over the end of the title. */
-.session-item.confirming .session-row {
-	padding-right: 80px;
 }
 
 .session-action:hover:not(:disabled) {
@@ -583,26 +556,25 @@
 }
 
 .badge-dot {
-	width: 7px;
-	height: 7px;
+	flex: none;
+	width: 5px;
+	height: 5px;
 	border-radius: 50%;
-	flex-shrink: 0;
 }
 
 .badge-dot.running {
-	background: var(--accent);
-	box-shadow: 0 0 0 3px var(--accent-soft);
-	animation: pulse 1.2s ease-in-out infinite;
+	background: var(--success);
 }
 
 .badge-dot.attention {
 	background: var(--warning);
-	box-shadow: 0 0 0 3px var(--warning-soft);
 }
 
-.running-count .badge-dot {
-	width: 5px;
-	height: 5px;
+.session-row-agent .badge-dot {
+	position: absolute;
+	right: -2px;
+	bottom: -1px;
+	box-shadow: 0 0 0 1.5px var(--bg-app);
 }
 
 .add-first {
@@ -751,22 +723,17 @@ button.sidebar-update-action {
 
 /* ---- workspaces of other computers --------------------------------------------- */
 
-/* The paired computer a workspace lives on (this computer's workspaces show no tag). */
+/* A remote host shares the project label's left edge on the second line. */
 .workspace-node {
-	display: inline-flex;
-	/* Shrinks before the workspace name does. */
-	flex: 0 4 auto;
+	display: flex;
+	grid-column: 2;
 	align-items: center;
-	gap: 3px;
-	min-width: 26px;
-	max-width: 45%;
-	margin-left: auto;
-	font-size: 11px;
+	gap: 4px;
+	min-width: 0;
 	color: var(--text-faint);
-}
-
-.workspace-name .workspace-node .icon-svg {
-	flex: none;
+	font-size: 11px;
+	font-weight: 400;
+	line-height: 15px;
 }
 
 .workspace-node-name {
@@ -775,18 +742,8 @@ button.sidebar-update-action {
 	white-space: nowrap;
 }
 
-.workspace-node.offline {
-	opacity: 0.7;
-}
-
-.workspace-node.offline::after {
-	content: "";
+.workspace-node-status {
 	flex: none;
-	width: 6px;
-	height: 6px;
-	margin-left: 2px;
-	border-radius: 50%;
-	background: var(--text-faint);
 }
 
 .workspace-row.offline .workspace-icon,
@@ -869,6 +826,7 @@ button.sidebar-update-action {
 }
 
 .session-row-agent {
+	position: relative;
 	display: inline-flex;
 	flex: none;
 	color: var(--text-faint);

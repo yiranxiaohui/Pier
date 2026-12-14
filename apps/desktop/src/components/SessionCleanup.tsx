@@ -95,7 +95,7 @@ export function SessionCleanupDialog({ workspace, onClose }: { workspace: Worksp
 					/>
 					<div>
 						<div className="policy-title">归档</div>
-						<div className="muted">移到侧边栏的“已归档”中，随时可以取消归档，会话文件保持不变</div>
+						<div className="muted">归档会保留会话文件。可从工作区菜单的「已归档会话」中查看和恢复。</div>
 					</div>
 				</label>
 				<label className={`policy-option${action === "delete" ? " selected" : ""}`}>

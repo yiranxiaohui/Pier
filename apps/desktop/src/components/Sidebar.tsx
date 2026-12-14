@@ -32,6 +32,7 @@ import {
 	IconFolder,
 	IconFolderPlus,
 	IconMonitor,
+	IconMore,
 	IconPanelLeft,
 	IconPlus,
 	IconSettings,
@@ -182,17 +183,6 @@ function AddWorkspaceButton() {
 	);
 }
 
-function SessionBadge({ session }: { session: SessionSummary }) {
-	const store = useStore();
-	useAppState((s) => s.chatsVersion);
-	const { running, pending } = sessionActivity(store, session);
-	if (pending) return <span className="badge-dot attention" title={`${pending} 个待处理请求`} />;
-	if (running) {
-		return <span className="badge-dot running" title="运行中" />;
-	}
-	return null;
-}
-
 interface RunningAgent {
 	session: SessionSummary;
 	workspace: WorkspaceInfo;
@@ -225,7 +215,7 @@ function RunningAgents() {
 	const workspaceNodes = useAppState((s) => s.workspaceNodes);
 	const selectedSessionId = useAppState((s) => s.selectedSessionId);
 	useAppState((s) => s.chatsVersion);
-	const [expanded, setExpanded] = useState(true);
+	const expanded = useAppState((s) => s.runningAgentsExpanded);
 	const agents = workspaces.flatMap((workspace): RunningAgent[] => {
 		const node = workspaceNodes[workspace.id] ?? LOCAL_NODE;
 		if (nodes[node]?.connection !== "open") return [];
@@ -241,6 +231,7 @@ function RunningAgents() {
 	if (agents.length && !sameAgents(agents, last)) setLast(agents);
 	const open = agents.length > 0;
 	const shown = open ? agents : last;
+	const pendingRequests = shown.reduce((total, agent) => total + agent.pending, 0);
 	if (!workspaces.length) return null;
 	return (
 		<section className={`running-agents${open ? " open" : ""}`} aria-label="运行中的 Agent" inert={!open}>
@@ -248,12 +239,15 @@ function RunningAgents() {
 				<button
 					type="button"
 					className={`running-agents-toggle${expanded ? " open" : ""}`}
-					onClick={() => setExpanded(!expanded)}
+					onClick={() => store.toggleRunningAgents()}
 					aria-expanded={expanded}
 					aria-controls="running-agent-list"
 				>
 					<IconChevronRight size={13} className="running-agents-chevron" />
 					<span className="running-agents-label">运行中的 Agent</span>
+					{pendingRequests > 0 && !expanded ? (
+						<span className="running-agent-status attention">{pendingRequests} 项待处理</span>
+					) : null}
 					<span className="running-count">
 						<span className="badge-dot running" aria-hidden="true" />
 						{shown.length}
@@ -294,47 +288,54 @@ function SessionItem({
 	session,
 	selected,
 	canArchive,
+	online,
 }: {
 	session: SessionSummary;
 	selected: boolean;
 	canArchive: boolean;
+	online: boolean;
 }) {
 	const store = useStore();
 	useAppState((s) => s.chatsVersion);
 	const [confirm, setConfirm] = useState(false);
 	const [busy, setBusy] = useState(false);
-	const running = sessionActivity(store, session).active;
+	const { active, pending } = sessionActivity(store, session);
+	const live = online && active;
 	const archived = !!session.archived;
+	const row = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		if (selected && archived) row.current?.scrollIntoView({ block: "nearest" });
+	}, [selected, archived]);
 	const runtime = session.runtime ?? DEFAULT_AGENT_RUNTIME;
 	const byActivity = useAppState((s) => s.sortSessionsByActivity);
 	const time = Date.parse(sessionListTime(session, byActivity));
+	const title = sessionTitle(session, { full: true });
+	const details = [
+		agentRuntimeLabel(runtime),
+		!online ? "主机未连接" : pending ? `${pending} 个待处理请求` : active ? "运行中" : "",
+		Number.isFinite(time)
+			? `${byActivity ? "最近活动" : "创建于"} ${new Date(time).toLocaleString()}（${relativeTime(time)}）`
+			: "",
+	]
+		.filter(Boolean)
+		.join(" · ");
 	return (
 		<div className={`session-item${confirm ? " confirming" : ""}${archived ? " archived" : ""}`}>
 			<button
+				ref={row}
 				type="button"
 				className={`session-row${selected ? " selected" : ""}`}
+				aria-current={selected ? "page" : undefined}
+				aria-description={details}
+				title={`${title}\n${details}`}
 				onClick={() => store.selectSession(session)}
 			>
-				<span
-					className={`session-row-agent${running ? " live" : ""}`}
-					role="img"
-					aria-label={agentRuntimeLabel(runtime)}
-					title={agentRuntimeLabel(runtime)}
-				>
+				<span className={`session-row-agent${live ? " live" : ""}`} aria-hidden="true">
 					<AgentIcon runtime={runtime} size={13} />
+					{live ? <span className={`badge-dot ${pending ? "attention" : "running"}`} /> : null}
 				</span>
-				<span className="session-row-title">{sessionTitle(session)}</span>
-				<SessionBadge session={session} />
-				<span
-					className="session-row-time"
-					title={
-						Number.isFinite(time)
-							? `${byActivity ? "最近活动" : "创建于"} ${new Date(time).toLocaleString()}`
-							: undefined
-					}
-				>
-					{relativeTime(time)}
-				</span>
+				<span className="session-row-title">{title}</span>
+				{live && pending > 0 ? <span className="session-waiting">待处理</span> : null}
 			</button>
 			<span className="session-actions">
 				{canArchive && !confirm ? (
@@ -367,14 +368,14 @@ function SessionItem({
 							return;
 						}
 						setBusy(true);
-						const deleted = await store.deleteSession(session, running);
+						const deleted = await store.deleteSession(session, active);
 						if (!deleted) {
 							setBusy(false);
 							setConfirm(false);
 						}
 					}}
 				>
-					{confirm ? running ? "中止并删除" : "删除" : <IconTrash size={13} />}
+					{confirm ? active ? "中止并删除" : "删除" : <IconTrash size={13} />}
 				</button>
 			</span>
 		</div>
@@ -402,10 +403,14 @@ function WorkspaceGroup({
 	workspace,
 	onSettings,
 	drag,
+	menuOpen,
+	setMenuOpen,
 }: {
 	workspace: WorkspaceInfo;
 	onSettings: () => void;
 	drag: WorkspaceDrag;
+	menuOpen: boolean;
+	setMenuOpen: (open: boolean) => void;
 }) {
 	const store = useStore();
 	// Workspaces of every computer are listed together; paired computers' ones show its name.
@@ -421,7 +426,12 @@ function WorkspaceGroup({
 	const byActivity = useAppState((s) => s.sortSessionsByActivity);
 	const sorted = useMemo(() => sessions && sortSessions(sessions, byActivity), [sessions, byActivity]);
 	useAppState((s) => s.chatsVersion);
-	const runningCount = online ? (sessions?.filter((session) => sessionActivity(store, session).active).length ?? 0) : 0;
+	const activeAgents =
+		online && !expanded ? sessions?.map((s) => sessionActivity(store, s)).filter((a) => a.active) : undefined;
+	const waiting = activeAgents?.some((agent) => agent.pending > 0);
+	const activityLabel = activeAgents?.length
+		? `${activeAgents.length} 个活跃会话${waiting ? "，有待处理请求" : ""}`
+		: "";
 	const selectedSessionId = useAppState((s) => s.selectedSessionId);
 	const selectedWorkspaceId = useAppState((s) => s.selectedWorkspaceId);
 	const newChat = useAppState((s) => !!s.newChat);
@@ -430,14 +440,29 @@ function WorkspaceGroup({
 	const [archivedLimit, setArchivedLimit] = useState(SESSION_PAGE);
 	const [showArchived, setShowArchived] = useState(false);
 	const [cleanup, setCleanup] = useState(false);
+	const menuButton = useRef<HTMLButtonElement>(null);
+	const archiveButton = useRef<HTMLButtonElement>(null);
 	const selected = selectedWorkspaceId === workspace.id && !selectedSessionId && !newChat;
 	const current = sorted?.filter((s) => !s.archived);
 	const selectedIndex = current?.findIndex((s) => s.id === selectedSessionId) ?? -1;
 	const list = sessionWindow(current?.length ?? 0, limit, selectedIndex);
 	const archived = sorted?.filter((s) => s.archived) ?? [];
-	const archivedList = sessionWindow(archived.length, archivedLimit, -1);
-	// An archived session that is open keeps the archive expanded, so it stays visible.
-	const archivedOpen = showArchived || archived.some((s) => s.id === selectedSessionId);
+	const archivedIndex = archived.findIndex((s) => s.id === selectedSessionId);
+	const selectedArchive = archived[archivedIndex]?.id;
+	const archivedList = sessionWindow(archived.length, archivedLimit, archivedIndex);
+	useEffect(() => {
+		setShowArchived(!!selectedArchive);
+	}, [selectedArchive]);
+	const canClean = online && canArchive && !!sessions?.length;
+	const hasMenu = archived.length > 0 || (online && canManage) || canClean;
+	const nodeStatus = online ? "" : revoked ? "已移除配对" : "未连接";
+	const location = local ? workspace.path : `${nodeName}${nodeStatus ? `（${nodeStatus}）` : ""} · ${workspace.path}`;
+	function openArchive() {
+		setMenuOpen(false);
+		if (!expanded) store.toggleExpanded(workspace.id);
+		setShowArchived(true);
+		requestAnimationFrame(() => archiveButton.current?.focus());
+	}
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: Drop target for the group; its name button also supports Alt+ArrowUp/Down.
 		<div
@@ -460,7 +485,8 @@ function WorkspaceGroup({
 				<button
 					type="button"
 					className="workspace-name"
-					title={`${local ? workspace.path : `${nodeName}：${workspace.path}`}\n${
+					aria-current={selected ? "page" : undefined}
+					title={`${workspace.name}\n${location}\n${activityLabel ? `${activityLabel}\n` : ""}工具审批：${POLICY_LABEL[workspace.policy]}\n${
 						byActivity ? "按最近活动排序（设置 → 常规 → 侧边栏排序）" : "拖动调整顺序 · Alt+↑/↓"
 					}`}
 					// Sorted by activity, the order is not the user's to change (theirs comes back when it is off).
@@ -480,45 +506,89 @@ function WorkspaceGroup({
 				>
 					<IconFolder size={15} className="workspace-icon" />
 					<span className="workspace-label">{workspace.name}</span>
-					{workspace.policy !== "smart" ? (
-						<span className={`policy-tag ${workspace.policy}`}>{POLICY_LABEL[workspace.policy]}</span>
-					) : null}
 					{local ? null : (
-						<span
-							className={`workspace-node${online ? "" : " offline"}`}
-							title={online ? `在 ${nodeName} 上` : revoked ? `${nodeName} 已移除这台电脑` : `${nodeName} 未连接`}
-						>
+						<span className="workspace-node">
 							<IconMonitor size={11} />
 							<span className="workspace-node-name">{nodeName}</span>
+							{nodeStatus ? <span className="workspace-node-status">{nodeStatus}</span> : null}
 						</span>
 					)}
 				</button>
-				{runningCount ? (
-					<span className="running-count workspace-running-count" title={`${runningCount} 个 Agent 正在运行或等待处理`}>
-						<span className="badge-dot running" aria-hidden="true" />
-						{runningCount}
+				{activeAgents?.length ? (
+					<span className="running-count workspace-running-count" role="img" aria-label={activityLabel}>
+						<span className={`badge-dot ${waiting ? "attention" : "running"}`} aria-hidden="true" />
+						{activeAgents.length}
 					</span>
 				) : null}
-				<div className="workspace-actions">
-					{canArchive && online && sessions?.length ? (
-						<button type="button" className="ghost icon" title="清理会话…" onClick={() => setCleanup(true)}>
-							<IconBroom size={14} />
-						</button>
-					) : null}
-					{canManage && online ? (
-						<button type="button" className="ghost icon" title="工作区设置" onClick={onSettings}>
-							<IconSettings size={14} />
-						</button>
-					) : null}
+				<button
+					type="button"
+					className="ghost icon workspace-new-chat"
+					title={`在「${workspace.name}」中新建会话`}
+					aria-label={`在「${workspace.name}」中新建会话`}
+					onClick={() => store.startNewChat(workspace.id)}
+				>
+					<IconPlus size={15} />
+				</button>
+				{hasMenu ? (
 					<button
+						ref={menuButton}
 						type="button"
-						className="ghost icon"
-						title={`在「${workspace.name}」中新建会话`}
-						onClick={() => store.startNewChat(workspace.id)}
+						className="ghost icon workspace-more"
+						title="工作区菜单"
+						aria-label={`「${workspace.name}」工作区菜单`}
+						aria-haspopup="menu"
+						aria-expanded={menuOpen}
+						onClick={() => setMenuOpen(!menuOpen)}
 					>
-						<IconPlus size={15} />
+						<IconMore size={15} />
 					</button>
-				</div>
+				) : null}
+				{hasMenu && menuOpen ? (
+					<AnchoredMenu anchor={menuButton} label={`${workspace.name} 工作区菜单`} onClose={() => setMenuOpen(false)}>
+						{archived.length > 0 ? (
+							<button type="button" className="dropdown-item" role="menuitem" onClick={openArchive}>
+								<span className="menu-label">
+									<IconArchive size={14} />
+									已归档会话
+								</span>
+								<span className="muted">{archived.length}</span>
+							</button>
+						) : null}
+						{online && canManage ? (
+							<button
+								type="button"
+								className="dropdown-item"
+								role="menuitem"
+								onClick={() => {
+									setMenuOpen(false);
+									onSettings();
+								}}
+							>
+								<span className="menu-label">
+									<IconSettings size={14} />
+									工作区设置
+								</span>
+								<span className="muted">{POLICY_LABEL[workspace.policy]}</span>
+							</button>
+						) : null}
+						{canClean ? (
+							<button
+								type="button"
+								className="dropdown-item"
+								role="menuitem"
+								onClick={() => {
+									setMenuOpen(false);
+									setCleanup(true);
+								}}
+							>
+								<span className="menu-label">
+									<IconBroom size={14} />
+									清理会话…
+								</span>
+							</button>
+						) : null}
+					</AnchoredMenu>
+				) : null}
 			</div>
 			{expanded ? (
 				<div className="session-list">
@@ -526,13 +596,13 @@ function WorkspaceGroup({
 						<div className="session-empty">{online || local ? "加载中…" : `${nodeName} 未连接，连接后显示会话`}</div>
 					) : null}
 					{sessions && !sessions.length ? <div className="session-empty">还没有会话</div> : null}
-					{sessions?.length && !current?.length ? <div className="session-empty">没有未归档的会话</div> : null}
 					{current?.slice(0, list.shown).map((session) => (
 						<SessionItem
 							key={session.id}
 							session={session}
 							selected={session.id === selectedSessionId}
 							canArchive={canArchive}
+							online={online}
 						/>
 					))}
 					{list.more ? (
@@ -545,19 +615,22 @@ function WorkspaceGroup({
 							收起
 						</button>
 					) : null}
-					{archived.length ? (
+					{archived.length > 0 && (showArchived || !current?.length) ? (
 						<>
 							<button
+								ref={archiveButton}
 								type="button"
-								className={`session-archived-toggle${archivedOpen ? " open" : ""}`}
-								onClick={() => setShowArchived(!archivedOpen)}
-								aria-expanded={archivedOpen}
+								className={`session-archived-toggle${showArchived ? " open" : ""}`}
+								onClick={() => {
+									if (showArchived && current?.length) menuButton.current?.focus();
+									setShowArchived(!showArchived);
+								}}
+								aria-expanded={showArchived}
 							>
 								<IconChevronRight size={12} />
-								<IconArchive size={12} />
-								<span>已归档（{archived.length}）</span>
+								<span>已归档会话 · {archived.length}</span>
 							</button>
-							{archivedOpen ? (
+							{showArchived ? (
 								<div className="session-archived-list">
 									{archived.slice(0, archivedList.shown).map((session) => (
 										<SessionItem
@@ -565,6 +638,7 @@ function WorkspaceGroup({
 											session={session}
 											selected={session.id === selectedSessionId}
 											canArchive={canArchive}
+											online={online}
 										/>
 									))}
 									{archivedList.more ? (
@@ -651,6 +725,7 @@ export function Sidebar({ open = true }: { open?: boolean }) {
 	const workspaces = useAppState((s) => s.workspaces);
 	const addWorkspace = useAddWorkspace();
 	const [settingsFor, setSettingsFor] = useState<string | undefined>();
+	const [menuFor, setMenuFor] = useState<string>();
 	const [draggingWorkspace, setDraggingWorkspace] = useState<string>();
 	const [dropTarget, setDropTarget] = useState<WorkspaceDrag["target"]>();
 	const endDrag = () => {
@@ -704,6 +779,7 @@ export function Sidebar({ open = true }: { open?: boolean }) {
 	useEffect(() => {
 		if (!open) {
 			setSettingsFor(undefined);
+			setMenuFor(undefined);
 			setDraggingWorkspace(undefined);
 			setDropTarget(undefined);
 		}
@@ -755,6 +831,8 @@ export function Sidebar({ open = true }: { open?: boolean }) {
 						key={workspace.id}
 						workspace={workspace}
 						onSettings={() => setSettingsFor(workspace.id)}
+						menuOpen={open && menuFor === workspace.id}
+						setMenuOpen={(show) => setMenuFor(show ? workspace.id : undefined)}
 						drag={drag}
 					/>
 				))}
