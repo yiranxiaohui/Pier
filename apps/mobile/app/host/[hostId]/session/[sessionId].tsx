@@ -1013,13 +1013,12 @@ export default function SessionScreen() {
 			{chat && state ? (
 				<>
 					<PendingRequests requests={state.pendingUi} respond={(id, response) => void chat.respond(id, response)} />
-					{pendingHandoff && (pendingHandoff.mode === "native" || !state.messages.some((m) => m.role === "user")) ? (
+					{pendingHandoff && pendingHandoff.mode !== "native" && !state.messages.some((m) => m.role === "user") ? (
 						<View style={[styles.queue, { backgroundColor: p.accentSoft }]}>
 							<Icon name="swap-horizontal-outline" size={14} color={p.accentText} />
 							<Text style={[styles.queueText, { color: p.accentText }]} numberOfLines={3}>
-								{pendingHandoff.mode === "native"
-									? `接着 ${agentRuntimeLabel(pendingHandoff.runtime)} 的会话“${pendingHandoff.title || "未命名会话"}”：上面是转换过来的对话，发送的下一条消息会带上接续说明`
-									: `接续 ${agentRuntimeLabel(pendingHandoff.runtime)} 的会话“${pendingHandoff.title || "未命名会话"}”：发送的第一条消息会带上它的交接记录`}
+								接续 {agentRuntimeLabel(pendingHandoff.runtime)} 的会话“{pendingHandoff.title || "未命名会话"}
+								”：发送的第一条消息会带上它的交接记录
 							</Text>
 						</View>
 					) : null}
