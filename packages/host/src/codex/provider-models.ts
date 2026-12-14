@@ -1,4 +1,4 @@
-import type { ModelInfo } from "@pier/protocol";
+import { type AccountLine, type ModelInfo, PierProtocolError, YUNLIAN_LINES } from "@pier/protocol";
 import { CODEX_PROVIDER } from "./convert.ts";
 
 /**
@@ -46,6 +46,51 @@ function strings(value: unknown): Record<string, string> {
 
 /** Providers that sign in some other way than a key or fixed headers (Pier cannot ask those). */
 const OTHER_AUTH = ["auth", "aws", "gateway_oauth", "credential_file"] as const;
+
+export function isYunlianGroup(id: unknown): id is string {
+	return typeof id === "string" && /^yunlian-[a-z0-9][a-z0-9._-]*$/.test(id);
+}
+
+/**
+ * Codex pins the provider id in the rollout and rejects a different id on resume.
+ * Supply the selected group's connection under the pinned id for this load only.
+ * Never pass a group token to a custom endpoint or copy arbitrary provider settings.
+ */
+export function codexGroupOverrides(
+	original: string,
+	config: Json,
+	lines: readonly AccountLine[] = YUNLIAN_LINES,
+): Json {
+	if (!isYunlianGroup(original)) return {};
+	const providers = isObject(config.model_providers) ? config.model_providers : {};
+	const previous = providers[original];
+	const current = config.model_provider;
+	const selected = isYunlianGroup(current) ? providers[current] : undefined;
+	function managed(entry: unknown): entry is Json {
+		if (!isObject(entry) || entry.wire_api !== "responses") return false;
+		if (entry.requires_openai_auth || entry.env_key || OTHER_AUTH.some((key) => entry[key] != null)) return false;
+		const url = text(entry.base_url)?.replace(/\/+$/, "");
+		return lines.some((line) => url === `${line.url.replace(/\/+$/, "")}/v1`);
+	}
+	if (previous && (!managed(previous) || original === current)) return {};
+	if (!managed(selected) || !text(selected.experimental_bearer_token)) {
+		if (previous) return {};
+		throw new PierProtocolError(
+			"CONFLICT",
+			`此会话原来的 Codex 服务商 ${original} 已移除。请在这台电脑的「个人中心」将可用的云链分组接入 Codex，再继续会话。`,
+		);
+	}
+	return {
+		model_providers: {
+			[original]: {
+				name: selected.name ?? current,
+				base_url: selected.base_url,
+				wire_api: "responses",
+				experimental_bearer_token: selected.experimental_bearer_token,
+			},
+		},
+	};
+}
 
 /** Read the model settings out of `config/read`'s `config`. */
 export function codexModelConfig(config: Json | undefined, env: NodeJS.ProcessEnv): CodexModelConfig {

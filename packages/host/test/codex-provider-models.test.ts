@@ -1,6 +1,11 @@
 import type { ModelInfo } from "@pier/protocol";
 import { describe, expect, it } from "vitest";
-import { codexModelConfig, codexModelList, fetchProviderModels } from "../src/codex/provider-models.ts";
+import {
+	codexGroupOverrides,
+	codexModelConfig,
+	codexModelList,
+	fetchProviderModels,
+} from "../src/codex/provider-models.ts";
 
 const relay = (entry: Record<string, unknown>) => ({
 	model_provider: "relay",
@@ -14,6 +19,38 @@ const catalogModel = (id: string): ModelInfo => ({
 	reasoning: true,
 	input: ["text", "image"],
 	thinkingLevels: ["low", "medium", "high"],
+});
+
+describe("Codex group bindings", () => {
+	const old = "yunlian-default";
+	const next = "yunlian-fast.1";
+	const provider = {
+		name: "VIP",
+		base_url: "https://api.syixn.com/v1",
+		wire_api: "responses",
+		experimental_bearer_token: "test-vip",
+	};
+	const active = { model_provider: next, model_providers: { [next]: provider } };
+
+	it("overrides only the pinned group, including across lines and after removal", () => {
+		const previous = { ...provider, base_url: "https://api.yunnet.top/v1/", experimental_bearer_token: "test-old" };
+		const expected = { model_providers: { [old]: provider } };
+		expect(codexGroupOverrides(old, active)).toEqual(expected);
+		expect(codexGroupOverrides(old, { ...active, model_providers: { [next]: provider, [old]: previous } })).toEqual(
+			expected,
+		);
+		expect(codexGroupOverrides(next, active)).toEqual({});
+		expect(codexGroupOverrides("openai", active)).toEqual({});
+		expect(codexGroupOverrides("relay", active)).toEqual({});
+	});
+
+	it("never redirects a custom provider or treats a similarly named endpoint as a group", () => {
+		const custom = { ...provider, base_url: "https://api.syixn.com.example/v1" };
+		expect(codexGroupOverrides(old, { ...active, model_providers: { [next]: provider, [old]: custom } })).toEqual({});
+		for (const entry of [custom, { ...provider, env_key: "KEY" }, { ...provider, experimental_bearer_token: "" }]) {
+			expect(() => codexGroupOverrides(old, { ...active, model_providers: { [next]: entry } })).toThrow("个人中心");
+		}
+	});
 });
 
 describe("Codex custom provider models", () => {

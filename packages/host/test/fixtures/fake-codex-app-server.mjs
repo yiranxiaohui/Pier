@@ -581,15 +581,27 @@ const handlers = {
 			serviceTier: thread.serviceTier,
 		};
 	},
-	"thread/list": (params) => ({
-		data: [...threads.values()]
-			.filter((t) => !t.archived && !t.parentThreadId && t.cwd === params.cwd && t.turns.length > 0)
-			.map((t) => threadView(t)),
-		nextCursor: null,
-	}),
+	"thread/list": (params) => {
+		const providers = params.modelProviders ?? [config().model_provider ?? "openai"];
+		return {
+			data: [...threads.values()]
+				.filter((t) => !t.archived && !t.parentThreadId && t.cwd === params.cwd && t.turns.length > 0)
+				.filter((t) => !providers.length || providers.includes(t.modelProvider))
+				.map((t) => threadView(t)),
+			nextCursor: null,
+		};
+	},
 	"thread/resume": (params) => {
 		const thread = threads.get(params.threadId) ?? adoptRollout(params.threadId);
 		if (!thread) throw new Error("no such thread");
+		const provider = thread.modelProvider;
+		if (params.modelProvider && params.modelProvider !== provider) throw new Error("Cannot change provider on resume");
+		if (
+			provider?.startsWith("yunlian-") &&
+			!config().model_providers?.[provider] &&
+			!params.config?.model_providers?.[provider]
+		)
+			throw new Error("This chat uses a model provider which is no longer configured");
 		load(thread, params.config);
 		replayTokenUsage(thread);
 		return {

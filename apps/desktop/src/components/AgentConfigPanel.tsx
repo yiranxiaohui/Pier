@@ -129,6 +129,7 @@ function Intro({ runtime }: { runtime: AgentConfigRuntime }) {
 			可视化编辑 Codex 的 <code>config.toml</code>，与终端中的 <code>codex</code>{" "}
 			共用同一份配置，文件中的注释与格式会保留。全局设置（<code>~/.codex/config.toml</code>）对所有项目生效，工作区的{" "}
 			<code>.codex/config.toml</code> 在 Codex 信任该项目时覆盖全局设置。修改会立即写入文件，对之后新建的会话生效。
+			切换云链分组后，已有云链会话从下一轮起使用新分组。
 		</p>
 	);
 }

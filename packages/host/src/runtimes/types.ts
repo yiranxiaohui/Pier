@@ -12,6 +12,8 @@ import type { ImportConversation } from "../native-handoff/conversation.ts";
 /** A session a runtime stored for a workspace, as shown in `session.list`. */
 export interface StoredSession {
 	id: string;
+	/** Provider pinned in the stored thread, when the runtime requires it on resume. */
+	modelProvider?: string;
 	/** Session file, when the runtime stores sessions in files. */
 	path?: string;
 	name?: string;

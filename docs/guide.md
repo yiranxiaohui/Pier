@@ -320,6 +320,7 @@ MCP 测试会连接目标电脑上的服务器，stdio 测试会启动配置的�
 
 - **Claude Code**：`ANTHROPIC_BASE_URL` 设为站点地址、`ANTHROPIC_AUTH_TOKEN` 设为令牌，opus / sonnet / haiku 别名各自对应分组中该系列最新的模型，可选指定默认模型；同时移除会改用其他凭据或模型的 `ANTHROPIC_API_KEY`、`apiKeyHelper`、`ANTHROPIC_MODEL`、`ANTHROPIC_SMALL_FAST_MODEL`。
 - **Codex**：添加服务商 `[model_providers.<分组 ID>]`（站点的 `/v1`、Responses API、`experimental_bearer_token`），设为当前服务商并设置默认模型。Codex 只用 Responses API，模型所在的渠道需要支持它（OpenAI 类模型排在前面）。
+  在 Pier 中切换云链分组后，正在运行的回合会继续完成，已有云链会话从下一轮起使用当前分组。即使原分组已移除，也可以重新打开原会话或调整上下文窗口。若没有可用分组，先在运行会话的电脑上重新接入一个分组。切换分组保留会话历史，原模型在新分组不可用时，请在输入框旁选择可用模型。其他服务商和独立运行的 Codex CLI 不受此转接影响。
 
 - **OpenCode** 在用户配置中添加该分组的服务商和所选令牌可用的模型。选择默认模型后点「接入」，Pier 会按各模型的接口设置连接方式，并把默认模型写成 `分组 ID/模型 ID`。需要目标 Host 协议 1.62。
 

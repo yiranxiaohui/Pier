@@ -54,6 +54,7 @@ import {
 	toolResultFor,
 	userInputContent,
 } from "./convert.ts";
+import { isYunlianGroup } from "./provider-models.ts";
 
 export const CODEX_CAPABILITIES: AgentRuntimeCapabilities = {
 	steer: true,
@@ -104,9 +105,14 @@ const PROGRESS_TIMEOUT_MS = 2 * 60_000;
 /**
  * Native settings for starting, resuming or forking a Pier conversation. Codex reads them on load.
  */
-export function codexContextConfig(limit: number | undefined, window: number | undefined): { config: Json } {
+export function codexContextConfig(
+	limit: number | undefined,
+	window: number | undefined,
+	overrides?: Json,
+): { config: Json } {
 	return {
 		config: {
+			...overrides,
 			// Codex otherwise keeps an unsubscribed thread loaded for 60 s and ignores new overrides.
 			thread_unload_delay_secs: 0,
 			...(limit !== undefined ? { model_auto_compact_token_limit: limit } : {}),
@@ -118,6 +124,8 @@ export function codexContextConfig(limit: number | undefined, window: number | u
 /** What a Codex session needs from its runtime. */
 export interface CodexSessionHost {
 	server(): CodexAppServer;
+	configGeneration(): number;
+	groupOverrides(provider: unknown): Promise<Json>;
 	model(id: string): ModelInfo | undefined;
 	defaultModel(): ModelInfo | undefined;
 	/** Route the app server's requests for this thread to the session; returns the unregister function. */
@@ -133,6 +141,7 @@ export interface CodexSessionHost {
 
 export interface CodexThreadStart {
 	thread: Json;
+	generation: number;
 	/** Model and effort the app server reported for the thread. */
 	model?: string;
 	effort?: string | null;
@@ -208,6 +217,8 @@ export class CodexSession extends ManagedSession {
 	readonly runtimeId = "codex";
 	readonly capabilities = CODEX_CAPABILITIES;
 	private readonly threadId: string;
+	private readonly groupProvider: string | undefined;
+	private loadedGeneration: number;
 	private readonly transcript: LiveTranscript;
 	private path: string | undefined;
 	private name: string | undefined;
@@ -270,6 +281,8 @@ export class CodexSession extends ManagedSession {
 		this.loadedWindow = options.contextWindow;
 		const thread = start.thread;
 		this.threadId = String(thread.id);
+		this.groupProvider = isYunlianGroup(thread.modelProvider) ? thread.modelProvider : undefined;
+		this.loadedGeneration = start.generation;
 		this.path = typeof thread.path === "string" ? thread.path : undefined;
 		this.name = typeof thread.name === "string" && thread.name ? thread.name : undefined;
 		this.createdAt = new Date(
@@ -1285,8 +1298,7 @@ export class CodexSession extends ManagedSession {
 		const user = this.transcript.addUser(content);
 		this.starting++;
 		try {
-			// Also waits for the thread to be reloaded with a new context limit.
-			await this.ensureContextConfig();
+			await this.ensureThreadConfig();
 			const response = await this.host.server().request<{ turn?: Json }>("turn/start", {
 				threadId: this.threadId,
 				clientUserMessageId: clientId,
@@ -1460,7 +1472,7 @@ export class CodexSession extends ManagedSession {
 
 	override async compact(_instructions?: string): Promise<{ summary: string; tokensBefore: number }> {
 		if (this.running) throw new PierProtocolError("CONFLICT", "Wait for the agent to finish before compacting");
-		await this.ensureContextConfig();
+		await this.ensureThreadConfig();
 		const done = new Promise<void>((resolve) => this.compactWaiters.push(resolve));
 		this.compacting = true;
 		this.compactionReason = "manual";
@@ -1576,23 +1588,32 @@ export class CodexSession extends ManagedSession {
 		});
 	}
 
-	/** Unload the thread and resume it with the current context limit (after other settings changes). */
+	/** Reload only between turns, serialized with changes to the thread's other settings. */
 	private reloadThread(): Promise<void> {
 		this.reloadForLimit = false;
-		return this.changeSettings(() => this.resumeWithLimit());
+		return this.changeSettings(() => this.resumeWithConfig());
 	}
 
-	private async ensureContextConfig(): Promise<void> {
+	private async ensureThreadConfig(): Promise<void> {
 		await this.settingsChange;
-		if (this.loadedLimit !== this.contextLimit || this.loadedWindow !== this.requestedWindow) await this.reloadThread();
+		if (
+			this.loadedLimit !== this.contextLimit ||
+			this.loadedWindow !== this.requestedWindow ||
+			(this.groupProvider && this.loadedGeneration !== this.host.configGeneration())
+		)
+			await this.reloadThread();
 	}
 
-	private async resumeWithLimit(): Promise<void> {
+	private async resumeWithConfig(): Promise<void> {
 		const server = this.host.server();
 		const threadId = this.threadId;
+		const generation = this.host.configGeneration();
+		// Resolve credentials before unsubscribing so an unavailable group leaves the thread intact.
+		const overrides = await this.host.groupOverrides(this.groupProvider);
 		// A new Codex thread gets its rollout on its first turn. Confirm its current
 		// (empty) section to persist it before unsubscribing, keeping the same id and title.
-		if (this.path && !existsSync(this.path) && !this.transcript.messages.length) {
+		// The first prompt may already be visible in Pier without a Codex turn id.
+		if (this.path && !existsSync(this.path) && !this.turnIds().length) {
 			await server.request("thread/section/move", { threadId, sectionId: null });
 		}
 		const policy = codexPolicy(this.options.workspace().policy);
@@ -1615,13 +1636,17 @@ export class CodexSession extends ManagedSession {
 					await delay(50);
 				}
 			}
-			await server.request("thread/resume", { ...params, ...codexContextConfig(limit, window) });
+			await server.request("thread/resume", { ...params, ...codexContextConfig(limit, window, overrides) });
+			this.loadedGeneration = generation;
 			this.loadedLimit = limit;
 			this.loadedWindow = window;
 		} catch (error) {
 			// A failed override must leave the original conversation usable with its last accepted settings.
-			await server.request("thread/resume", { ...params, ...codexContextConfig(this.loadedLimit, this.loadedWindow) });
-			throw new PierProtocolError("CONFLICT", `Codex 未能应用上下文设置：${errorMessage(error)}`);
+			await server.request("thread/resume", {
+				...params,
+				...codexContextConfig(this.loadedLimit, this.loadedWindow, overrides),
+			});
+			throw new PierProtocolError("CONFLICT", `Codex 未能应用会话设置：${errorMessage(error)}`);
 		}
 	}
 

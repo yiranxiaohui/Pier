@@ -20,7 +20,7 @@ import {
 	waitingForModelLabel,
 } from "@pier/chat-state";
 import type { PierClient } from "@pier/client";
-import type { SessionSummary, WorkspaceInfo } from "@pier/protocol";
+import type { AccountLine, SessionSummary, WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CodexRuntime } from "../src/codex/codex-runtime.ts";
 import { messageText, samplePiSession } from "./handoff-fixtures.ts";
@@ -33,10 +33,13 @@ describe("Codex runtime", () => {
 	let client: PierClient;
 	let workspace: WorkspaceInfo;
 	let codexDir: string;
+	let accountLines: AccountLine[];
 
 	beforeEach(async () => {
 		codexDir = mkdtempSync(join(tmpdir(), "pier-codex-"));
+		accountLines = [{ id: "test", name: "test", url: "http://127.0.0.1" }];
 		t = await startTestHost({
+			accountLines,
 			agents: {
 				claudeCode: false,
 				codex: {
@@ -466,11 +469,12 @@ describe("Codex runtime", () => {
 		expect(reply.usage).toMatchObject({ input: 15, cacheRead: 5, cacheWrite: 0, output: 10, totalTokens: 30 });
 	});
 
+	const loadedConfig = (threadId: string) =>
+		runtime()
+			.server()
+			.request<{ loaded: boolean; config: Record<string, unknown> | null }>("fake/loadedConfig", { threadId });
+
 	it("loads threads with the context limit and reloads them when it changes (1.64)", async () => {
-		const loadedConfig = (threadId: string) =>
-			runtime()
-				.server()
-				.request<{ loaded: boolean; config: Record<string, unknown> | null }>("fake/loadedConfig", { threadId });
 		const { runtimes } = await client.request("runtime.list", {});
 		expect(runtimes.find((r) => r.id === "codex")?.capabilities.contextLimit).toEqual({
 			min: 64_000,
@@ -1116,6 +1120,7 @@ describe("Codex runtime", () => {
 			});
 			await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
 			baseUrl = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`;
+			accountLines[0] = { id: "test", name: "test", url: new URL(baseUrl).origin };
 		});
 		afterEach(() => new Promise<void>((resolve) => provider.close(() => resolve())));
 
@@ -1139,6 +1144,78 @@ describe("Codex runtime", () => {
 			);
 			runtime().configChanged();
 		}
+
+		function group(name: string) {
+			return { name, base_url: baseUrl, wire_api: "responses", experimental_bearer_token: `test-${name}` };
+		}
+
+		it("follows the active Yunlian group between turns, including when the old group still exists", async () => {
+			const old = "yunlian-default";
+			const next = "yunlian-vip";
+			const providers = { [old]: group(old), [next]: group(next) };
+			configure({ model_provider: old, model_providers: providers });
+			const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+			const sessionId = session.id;
+			const { rec, state } = await open(session);
+			await client.request("session.prompt", { sessionId, text: "wait here" });
+			await expect.poll(() => state().runState).toBe("streaming");
+			configure({ model_provider: next, model_providers: providers });
+			expect((await loadedConfig(sessionId)).config).not.toHaveProperty("model_providers");
+			await client.request("session.followUp", { sessionId, text: "later" });
+			await client.request("session.steer", { sessionId, text: "now" });
+			await rec.waitFor(
+				(f) => f.event.type === "message_end" && JSON.stringify(f.event.message).includes("Reply to later"),
+			);
+			expect((await loadedConfig(sessionId)).config?.model_providers).toEqual({ [old]: group(next) });
+			await expect.poll(() => state().runState).toBe("idle");
+			configure({ model_provider: old, model_providers: providers });
+			await client.request("session.prompt", { sessionId, text: "back" });
+			expect((await loadedConfig(sessionId)).config).not.toHaveProperty("model_providers");
+		});
+
+		it("keeps the original thread and window after removing its group and reopening it", async () => {
+			const old = "yunlian-default";
+			const next = "yunlian-fast.1";
+			configure({ model_provider: old, model_providers: { [old]: group(old) } });
+			const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+			const sessionId = session.id;
+			await promptModel(session);
+			configure({ model_provider: next, model_providers: { [next]: { ...group(next), auth: null } } });
+			await client.request("session.setContextWindow", { sessionId, contextWindow: 1_000_000 });
+			const expected = {
+				thread_unload_delay_secs: 0,
+				model_context_window: 1_000_000,
+				model_providers: { [old]: group(next) },
+			};
+			expect((await loadedConfig(sessionId)).config).toEqual(expected);
+			await client.request("session.close", { sessionId });
+			expect(await runtime().listSessions(workspace)).toContainEqual(
+				expect.objectContaining({ id: sessionId, modelProvider: old }),
+			);
+			await client.request("session.open", { workspaceId: workspace.id, sessionId });
+			expect((await loadedConfig(sessionId)).config).toEqual(expected);
+			const snapshot = await client.request("session.snapshot", { sessionId });
+			expect(snapshot.messages.length).toBeGreaterThanOrEqual(2);
+			expect(JSON.stringify(snapshot)).not.toContain(`test-${next}`);
+			await client.request("session.setContextWindow", { sessionId, contextWindow: null });
+			expect((await loadedConfig(sessionId)).config?.model_providers).toEqual({ [old]: group(next) });
+		});
+
+		it("keeps the loaded thread intact when the last group is removed and recovers after binding", async () => {
+			const old = "yunlian-default";
+			const next = "yunlian-vip";
+			configure({ model_provider: old, model_providers: { [old]: group(old) } });
+			const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+			const sessionId = session.id;
+			configure({ model_provider: "openai", model_providers: {} });
+			await expect(client.request("session.setContextWindow", { sessionId, contextWindow: 128_000 })).rejects.toThrow(
+				"个人中心",
+			);
+			expect((await loadedConfig(sessionId)).loaded).toBe(true);
+			configure({ model_provider: next, model_providers: { [next]: group(next) } });
+			await promptModel(session);
+			expect((await loadedConfig(sessionId)).config?.model_providers).toEqual({ [old]: group(next) });
+		});
 
 		/** The model a prompt in the session runs with. */
 		async function promptModel(session: SessionSummary): Promise<unknown> {

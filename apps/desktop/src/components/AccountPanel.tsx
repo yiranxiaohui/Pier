@@ -1043,7 +1043,12 @@ function ProviderRelayRow({
 				? openCodeRelayChanges(target, used.keyRef, pick.id, userSettings(await store.getAgentConfig(runtime)))
 				: codexRelayChanges(target, used.keyRef, pick.id);
 			await store.updateAgentUserConfig(runtime, changes);
-			store.toast("info", `已把 ${label} 接入${group.name}（${pick.id}），新建的会话生效`);
+			store.toast(
+				"info",
+				openCode
+					? `已把 ${label} 接入${group.name}（${pick.id}），新建的会话生效`
+					: `Codex 已接入${group.name}，新会话默认使用 ${pick.id}。已有云链会话从下一轮起使用该分组。`,
+			);
 		});
 
 	const remove = () =>
@@ -1055,7 +1060,7 @@ function ProviderRelayRow({
 			if (!changes.length) return;
 			onRemoved();
 			await store.updateAgentUserConfig(runtime, changes);
-			store.toast("info", `已从 ${path} 移除服务商 ${group.id}，新建的会话生效`);
+			store.toast("info", `已从 ${path} 移除服务商 ${group.id}${openCode ? "，新建的会话生效" : ""}`);
 		});
 
 	return (

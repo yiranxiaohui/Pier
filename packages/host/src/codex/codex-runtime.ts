@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:f
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+	type AccountLine,
 	type AgentRuntimeInfo,
 	handoffDisplayText,
 	type ModelInfo,
@@ -18,10 +19,18 @@ import type { AgentRuntime, ForkResult, StoredSession, UsageRecord } from "../ru
 import { CodexAppServer } from "./app-server.ts";
 import { CODEX_CAPABILITIES, CodexSession, type CodexSessionHost, codexContextConfig } from "./codex-session.ts";
 import { codexPolicy, convertTurns, storedSubagents, toModelInfo } from "./convert.ts";
-import { type CodexModelConfig, codexModelConfig, codexModelList, fetchProviderModels } from "./provider-models.ts";
+import {
+	type CodexModelConfig,
+	codexGroupOverrides,
+	codexModelConfig,
+	codexModelList,
+	fetchProviderModels,
+	isYunlianGroup,
+} from "./provider-models.ts";
 import { CodexUsageReader } from "./usage.ts";
 
 export interface CodexRuntimeOptions {
+	accountLines?: readonly AccountLine[];
 	installationHome?: string;
 	managedDirectory?: string;
 	/** `codex` executable. Defaults to `PIER_CODEX_PATH`, then `codex` on `PATH`. */
@@ -180,6 +189,8 @@ export class CodexRuntime implements AgentRuntime {
 	private sessionHost(cwd: string): CodexSessionHost {
 		return {
 			server: () => this.server(),
+			configGeneration: () => this.modelsGeneration,
+			groupOverrides: (provider) => this.groupOverrides(cwd, provider),
 			model: (id) => this.models.get(cwd)?.list.find((m) => m.id === id),
 			defaultModel: () => this.models.get(cwd)?.list[0],
 			register: (session) => {
@@ -198,6 +209,12 @@ export class CodexRuntime implements AgentRuntime {
 			version: async () => (await this.info()).version,
 			log: this.log,
 		};
+	}
+
+	private async groupOverrides(cwd: string, provider: unknown): Promise<Json> {
+		if (!isYunlianGroup(provider)) return {};
+		const { config } = await this.server().request<{ config: Json }>("config/read", { cwd });
+		return codexGroupOverrides(provider, config, this.options.accountLines);
 	}
 
 	/** Approximate number of prompts and replies in a rollout file (cached by size and mtime). */
@@ -230,6 +247,8 @@ export class CodexRuntime implements AgentRuntime {
 				limit: LIST_LIMIT,
 				sortKey: "updated_at",
 				sortDirection: "desc",
+				// An omitted filter hides conversations from groups used before the server started.
+				modelProviders: [],
 				sourceKinds: ["cli", "vscode", "exec", "appServer"],
 				...(cursor ? { cursor } : {}),
 			});
@@ -239,6 +258,7 @@ export class CodexRuntime implements AgentRuntime {
 				const name = typeof thread.name === "string" && thread.name ? thread.name : undefined;
 				sessions.push({
 					id: String(thread.id),
+					...(typeof thread.modelProvider === "string" ? { modelProvider: thread.modelProvider } : {}),
 					...(path ? { path } : {}),
 					...(name ? { name } : {}),
 					cwd: typeof thread.cwd === "string" ? thread.cwd : workspace.path,
@@ -263,6 +283,7 @@ export class CodexRuntime implements AgentRuntime {
 		const workspace = options.workspace();
 		await this.listModels(workspace.path).catch(() => []);
 		const policy = codexPolicy(workspace.policy);
+		const generation = this.modelsGeneration;
 		const response = await this.server().request<Json>("thread/start", {
 			cwd: workspace.path,
 			approvalPolicy: policy.approvalPolicy,
@@ -271,6 +292,7 @@ export class CodexRuntime implements AgentRuntime {
 		});
 		const model = this.threadModel(workspace.path, response.model);
 		return CodexSession.start(options, this.sessionHost(workspace.path), {
+			generation,
 			thread: (response.thread ?? {}) as Json,
 			...(model ? { model } : {}),
 			effort: (response.reasoningEffort as string | null | undefined) ?? null,
@@ -317,18 +339,21 @@ export class CodexRuntime implements AgentRuntime {
 		const policy = codexPolicy(workspace.policy);
 		const usage = this.captureTokenUsage();
 		try {
+			const generation = this.modelsGeneration;
+			const overrides = await this.groupOverrides(workspace.path, stored.modelProvider);
 			const response = await this.server().request<Json>("thread/resume", {
 				threadId: stored.id,
 				cwd: workspace.path,
 				approvalPolicy: policy.approvalPolicy,
 				sandbox: policy.sandbox,
 				excludeTurns: true,
-				...codexContextConfig(options.contextLimit, options.contextWindow),
+				...codexContextConfig(options.contextLimit, options.contextWindow, overrides),
 			});
 			const thread = (response.thread ?? {}) as Json;
 			const turns = await this.readTurns(stored.id);
 			const tokenUsage = usage.of(stored.id);
 			return CodexSession.start(options, this.sessionHost(workspace.path), {
+				generation,
 				thread: { ...thread, name: thread.name ?? stored.name },
 				...(typeof response.model === "string" ? { model: response.model } : {}),
 				effort: (response.reasoningEffort as string | null | undefined) ?? null,
@@ -371,6 +396,7 @@ export class CodexRuntime implements AgentRuntime {
 		try {
 			session = await this.open(options, {
 				id: threadId,
+				...(modelProvider ? { modelProvider } : {}),
 				path,
 				cwd: workspace.path,
 				created: now,
@@ -417,6 +443,7 @@ export class CodexRuntime implements AgentRuntime {
 		const usage = this.captureTokenUsage();
 		let session: CodexSession;
 		try {
+			const generation = this.modelsGeneration;
 			const response = await this.server().request<Json>("thread/fork", {
 				threadId: source.id,
 				lastTurnId,
@@ -430,6 +457,7 @@ export class CodexRuntime implements AgentRuntime {
 			const turns = await this.readTurns(String(thread.id));
 			const tokenUsage = usage.of(String(thread.id));
 			session = CodexSession.start(options, this.sessionHost(workspace.path), {
+				generation,
 				thread,
 				...(typeof response.model === "string" ? { model: response.model } : {}),
 				effort: (response.reasoningEffort as string | null | undefined) ?? null,

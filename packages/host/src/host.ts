@@ -768,6 +768,9 @@ export class PierHost implements RequestHandler {
 		this.sessionTitles = options.sessionTitles !== false;
 		this.progress = new ProgressStore(progressDir(this.pierDir), log);
 		const agents = options.agents ?? {};
+		const accountLines =
+			options.accountLines ??
+			(options.accountSite ? [{ id: "custom", name: "自定义站点", url: options.accountSite }] : YUNLIAN_LINES);
 		const managedDirectory = join(this.pierDir, "agents");
 		const installationHome = options.agentInstaller?.homeDirectory;
 		const nativeRuntimes = {
@@ -778,7 +781,7 @@ export class PierHost implements RequestHandler {
 			codex:
 				agents.codex === false
 					? undefined
-					: new CodexRuntime({ log, managedDirectory, installationHome, ...agents.codex }),
+					: new CodexRuntime({ log, managedDirectory, installationHome, accountLines, ...agents.codex }),
 		};
 		const opencode =
 			agents.opencode === false ? undefined : new OpenCodeRuntime({ installationHome, ...agents.opencode });
@@ -937,9 +940,7 @@ export class PierHost implements RequestHandler {
 		});
 		this.newapi = new NewApiManager({ log, userAgent: pierUserAgent() });
 		this.account = new AccountManager(this.newapi, {
-			lines:
-				options.accountLines ??
-				(options.accountSite ? [{ id: "custom", name: "自定义站点", url: options.accountSite }] : YUNLIAN_LINES),
+			lines: accountLines,
 			file: accountPath(this.pierDir),
 			log,
 		});
