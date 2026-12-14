@@ -15,7 +15,6 @@ import {
 	useStore,
 } from "../lib/store.tsx";
 import { CodeEditor, type CodeEditorHandle, SAVE_SHORTCUT } from "./CodeEditor.tsx";
-import { HtmlPreview } from "./HtmlPreview.tsx";
 import {
 	IconAlert,
 	IconDownload,
@@ -29,8 +28,9 @@ import {
 	IconUndo,
 } from "./Icons.tsx";
 import { ImagePreview } from "./ImagePreview.tsx";
-import { CopyButton, Markdown, MarkdownFiles } from "./Markdown.tsx";
+import { CopyButton } from "./Markdown.tsx";
 import { MediaPreview } from "./MediaPreview.tsx";
+import { TextFileView, useTextPreview } from "./TextFileView.tsx";
 
 function errorText(error: unknown): string {
 	const code = (error as { code?: string }).code;
@@ -53,9 +53,6 @@ function saveErrorText(error: unknown): string {
 }
 
 const isConflict = (error: unknown) => (error as { code?: string }).code === "CONFLICT";
-
-const MARKDOWN = /\.(md|markdown|mdx)$/i;
-const HTML = /\.html?$/i;
 
 /** The path as VS Code's breadcrumbs show it: folders then the file name, which never shrinks away. */
 function Breadcrumbs({ path }: { path: string }) {
@@ -112,11 +109,6 @@ export function FileViewer({
 	const [error, setError] = useState<unknown>();
 	const [authorizationPrompt, setAuthorizationPrompt] = useState(false);
 	const [loading, setLoading] = useState(false);
-	const [rendered, setRendered] = useState(true);
-	/** Markdown / HTML: the source editor stays mounted (with its edits) once it has been shown. */
-	const [sourceShown, setSourceShown] = useState(false);
-	/** The text the rendered view shows, taken from the editor when switching to it. */
-	const [renderedText, setRenderedText] = useState<string>();
 	const [dirty, setDirty] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string>();
@@ -126,6 +118,7 @@ export function FileViewer({
 	const [authorizedPreviewPath, setAuthorizedPreviewPath] = useState<string>();
 	const request = useRef(0);
 	const editor = useRef<CodeEditorHandle>(null);
+	const { tabs, view, resetDraft } = useTextPreview(path, file, editor, workspaceId);
 
 	const load = useCallback(
 		async (authorizedPath?: string) => {
@@ -133,9 +126,9 @@ export function FileViewer({
 			setLoading(true);
 			setError(undefined);
 			setFile(undefined);
+			resetDraft();
 			setAuthorizationPrompt(false);
 			setDirty(false);
-			setRenderedText(undefined);
 			setSaveError(undefined);
 			setConflict(false);
 			setClosePrompt(false);
@@ -156,7 +149,7 @@ export function FileViewer({
 				if (request.current === id) setLoading(false);
 			}
 		},
-		[store, workspaceId, path, fromMarkdown],
+		[store, workspaceId, path, fromMarkdown, resetDraft],
 	);
 
 	useEffect(() => {
@@ -193,10 +186,6 @@ export function FileViewer({
 	const mediaVerb = media && isDocument(media) ? "打开" : "播放";
 	// A PDF may decode as text, but shows as a document, not in the editor.
 	const isText = file?.kind === "text" && !media;
-	const isMarkdown = MARKDOWN.test(path) && isText;
-	const isHtml = HTML.test(path) && isText && !file.truncated;
-	const renderable = isMarkdown || isHtml;
-	const showRendered = renderable && rendered;
 	// Paired computers on protocol 1.10+ accept edits; older ones are read-only from here.
 	const canManage = useCanManageWorkspace(workspaceId);
 	const editable = !fromMarkdown && canManage && isText && !file.truncated;
@@ -241,6 +230,7 @@ export function FileViewer({
 	/** Drop unsaved edits (undoably, as VS Code's "Revert File"). */
 	const revert = () => {
 		editor.current?.revert(file?.text ?? "");
+		resetDraft();
 		setSaveError(undefined);
 		setConflict(false);
 	};
@@ -263,12 +253,6 @@ export function FileViewer({
 		handledCloseRequest.current = closeRequest;
 		closeHandler.current();
 	}, [closeRequest]);
-
-	const showRenderedView = (next: boolean) => {
-		if (next) setRenderedText(editor.current?.getValue());
-		else setSourceShown(true);
-		setRendered(next);
-	};
 
 	const download = async () => {
 		if (!workspace || !previewDownloadPath || downloading) return;
@@ -381,8 +365,6 @@ export function FileViewer({
 			</div>
 		);
 	} else {
-		const text = file.text ?? "";
-		const shownText = renderedText ?? text;
 		body = (
 			<>
 				{closePrompt ? (
@@ -419,34 +401,17 @@ export function FileViewer({
 				{file.truncated ? (
 					<div className="file-viewer-banner">文件较大（{formatBytes(file.size)}），仅显示开头部分，无法编辑</div>
 				) : null}
-				{showRendered ? (
-					isHtml ? (
-						<HtmlPreview html={shownText} title={name} />
-					) : (
-						<div className="file-viewer-markdown">
-							<MarkdownFiles
-								workspaceId={workspaceId}
-								basePath={path.replace(/\\/g, "/").split("/").slice(0, -1).join("/")}
-							>
-								<Markdown text={shownText} />
-							</MarkdownFiles>
-						</div>
-					)
-				) : null}
-				{!renderable || sourceShown || !rendered ? (
-					<div className={`file-viewer-source${showRendered ? " hidden" : ""}`}>
-						<CodeEditor
-							key={reads}
-							ref={editor}
-							path={path}
-							value={text}
-							readOnly={!editable}
-							readOnlyReason={readOnlyReason}
-							onDirtyChange={setDirty}
-							onSave={onEditorSave}
-						/>
-					</div>
-				) : null}
+				<TextFileView key={reads} view={view} name={name}>
+					<CodeEditor
+						ref={editor}
+						path={path}
+						value={file.text ?? ""}
+						readOnly={!editable}
+						readOnlyReason={readOnlyReason}
+						onDirtyChange={setDirty}
+						onSave={onEditorSave}
+					/>
+				</TextFileView>
 			</>
 		);
 	}
@@ -474,28 +439,7 @@ export function FileViewer({
 							<span className="file-viewer-action-label">打开所在文件夹</span>
 						</button>
 					) : null}
-					{renderable ? (
-						<span className="segmented" role="tablist" aria-label="显示方式">
-							<button
-								type="button"
-								className={rendered ? "active" : ""}
-								role="tab"
-								aria-selected={rendered}
-								onClick={() => showRenderedView(true)}
-							>
-								预览
-							</button>
-							<button
-								type="button"
-								className={rendered ? "" : "active"}
-								role="tab"
-								aria-selected={!rendered}
-								onClick={() => showRenderedView(false)}
-							>
-								源码
-							</button>
-						</span>
-					) : null}
+					{tabs}
 					{isText && file.text !== undefined ? (
 						<CopyButton text={() => editor.current?.getValue() ?? file.text ?? ""} label="复制内容" />
 					) : null}

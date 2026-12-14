@@ -176,7 +176,9 @@ export function CodeEditor({
 		});
 
 		const update = () => {
-			const position = editor.getPosition();
+			// A full replacement can remove the cursor's line before Monaco moves the selection.
+			const cursor = editor.getPosition();
+			const position = cursor && model.validatePosition(cursor);
 			const selections = editor.getSelections() ?? [];
 			const modelOptions = model.getOptions();
 			const markers = monaco.editor.getModelMarkers({ resource: model.uri });

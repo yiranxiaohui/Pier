@@ -20,11 +20,13 @@ import { ImagePreview } from "./ImagePreview.tsx";
 import { CopyButton } from "./Markdown.tsx";
 import { MediaPreview } from "./MediaPreview.tsx";
 import { Modal } from "./Modal.tsx";
+import { TextFileView, useTextPreview } from "./TextFileView.tsx";
 
 /**
  * Preview of one file in the host file manager: text in VS Code's editor (Monaco), an image, a
  * video or audio player, PDF and Word documents as pages (those when `canReadBytes`), or a note
- * for other binary files. Text read in full can be edited in place and saved with Ctrl/⌘+S;
+ * for other binary files. Complete HTML opens rendered with a source view. Text read in full
+ * can be edited in place and saved with Ctrl/⌘+S;
  * saving refuses to overwrite a file changed on disk unless confirmed.
  */
 export function HostFileViewer({
@@ -63,6 +65,7 @@ export function HostFileViewer({
 	const [closePrompt, setClosePrompt] = useState(false);
 	const request = useRef(0);
 	const editor = useRef<CodeEditorHandle>(null);
+	const { tabs, view, resetDraft } = useTextPreview(path, file, editor);
 
 	const load = useCallback(async () => {
 		const id = ++request.current;
@@ -76,6 +79,7 @@ export function HostFileViewer({
 			if (!client) throw new Error("主机未连接");
 			const result = await scopeFiles(client, scope).readFile(path);
 			if (request.current === id) {
+				resetDraft();
 				setFile(result);
 				setReads((n) => n + 1);
 			}
@@ -87,7 +91,7 @@ export function HostFileViewer({
 		} finally {
 			if (request.current === id) setLoading(false);
 		}
-	}, [client, scope, path]);
+	}, [client, scope, path, resetDraft]);
 
 	useEffect(() => {
 		if (confirmed) void load();
@@ -139,6 +143,7 @@ export function HostFileViewer({
 	/** Drop unsaved edits (undoably, as VS Code's "Revert File"). */
 	const revert = () => {
 		editor.current?.revert(file?.text ?? "");
+		resetDraft();
 		setSaveError(undefined);
 		setConflict(false);
 	};
@@ -249,16 +254,17 @@ export function HostFileViewer({
 				{file.truncated ? (
 					<div className="file-viewer-banner">文件较大（{formatBytes(file.size)}），仅显示开头部分，无法编辑</div>
 				) : null}
-				<CodeEditor
-					key={reads}
-					ref={editor}
-					path={path}
-					value={file.text ?? ""}
-					readOnly={!canEdit}
-					readOnlyReason={readOnlyReason}
-					onDirtyChange={setDirty}
-					onSave={onEditorSave}
-				/>
+				<TextFileView key={reads} view={view} name={name}>
+					<CodeEditor
+						ref={editor}
+						path={path}
+						value={file.text ?? ""}
+						readOnly={!canEdit}
+						readOnlyReason={readOnlyReason}
+						onDirtyChange={setDirty}
+						onSave={onEditorSave}
+					/>
+				</TextFileView>
 			</>
 		);
 	}
@@ -277,6 +283,7 @@ export function HostFileViewer({
 						) : null}
 					</span>
 					<span className="file-viewer-actions">
+						{tabs}
 						{isText && file.text !== undefined ? (
 							<CopyButton text={() => editor.current?.getValue() ?? file.text ?? ""} label="复制内容" />
 						) : null}

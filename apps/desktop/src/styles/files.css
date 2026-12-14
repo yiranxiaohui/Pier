@@ -467,6 +467,7 @@ input.files-path-input.invalid {
 }
 
 .file-viewer-body {
+	position: relative;
 	display: flex;
 	flex: 1;
 	flex-direction: column;
@@ -526,7 +527,10 @@ input.files-path-input.invalid {
 }
 
 .file-viewer-source.hidden {
-	display: none;
+	/* Monaco still measures lines when an edit is reverted from the preview. */
+	position: absolute;
+	inset: 0;
+	visibility: hidden;
 }
 
 .code-editor {
