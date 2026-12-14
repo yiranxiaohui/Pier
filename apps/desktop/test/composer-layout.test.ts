@@ -1,4 +1,4 @@
-/** Opt-in layout regression: PIER_TEST_BROWSER=/path/to/chrome bun run test apps/desktop/test/composer-images.test.ts */
+/** Opt-in layout regression: PIER_TEST_BROWSER=/path/to/chrome bun run test apps/desktop/test/composer-layout.test.ts */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChromiumBrowser } from "../../../packages/host/src/browser/chromium.ts";
 
 const executable = process.env.PIER_TEST_BROWSER;
-const styles = ["tokens", "base", "composer", "newchat"]
+const styles = ["tokens", "base", "session", "composer", "newchat"]
 	.map((name) => readFileSync(new URL(`../src/styles/${name}.css`, import.meta.url), "utf8"))
 	.join("\n");
 
@@ -29,12 +29,12 @@ interface Layout {
 }
 
 // Exercise the actual stylesheet in a rendering engine; a DOM mock cannot detect flex overflow.
-describe.skipIf(!executable)("composer image layout", () => {
+describe.skipIf(!executable)("composer layout", () => {
 	let browser: ChromiumBrowser | undefined;
 	let profile: string | undefined;
 
 	beforeAll(async () => {
-		profile = mkdtempSync(join(tmpdir(), "pier-composer-images-"));
+		profile = mkdtempSync(join(tmpdir(), "pier-composer-layout-"));
 		browser = await ChromiumBrowser.start(profile, "about:blank", undefined, () => {}, {
 			executable,
 			args: ["--headless=new", "--no-sandbox", "--window-size=1200,900"],
@@ -44,6 +44,72 @@ describe.skipIf(!executable)("composer image layout", () => {
 	afterAll(async () => {
 		await browser?.close();
 		if (profile) rmSync(profile, { recursive: true, force: true });
+	});
+
+	it("gives toolbar controls priority over hints and long model names while running", async () => {
+		const icon = (size: number) => `<svg class="icon-svg" width="${size}" height="${size}"></svg>`;
+		const markup = `<div class="session-bottom"><div class="composer"><div class="composer-toolbar">
+			<div class="composer-toolbar-left">
+				<div class="voice-controls"><button class="ghost icon">${icon(16)}</button></div>
+				<button class="ghost icon composer-attach">${icon(16)}</button>
+				<div class="dropdown"><button class="chip policy-chip auto">${icon(14)}自动放行${icon(13)}</button></div>
+			</div>
+			<div class="composer-actions">
+				<div class="composer-hints"><span class="composer-hint">Enter 引导 · Alt+Enter 排队</span></div>
+				<div class="dropdown"><button class="chip agent-chip">${icon(14)}<span>Codex</span>${icon(13)}</button></div>
+				<div class="dropdown"><button class="chip composer-model-chip">
+					<span class="composer-model-name">GPT-6.3-Astra</span><span class="composer-model-thinking">max</span>
+					<span class="composer-model-fast">${icon(12)}Fast</span>${icon(13)}
+				</button></div>
+				<div class="composer-send">
+					<button class="subtle">排队</button><button class="subtle accent">引导</button><button class="round-button stop">${icon(14)}</button>
+				</div>
+			</div>
+		</div></div></div>`;
+		const result = await browser?.action({
+			action: "evaluate",
+			expression: `(() => {
+				document.head.innerHTML = '<style>' + ${JSON.stringify(styles)} + '</style>';
+				document.body.innerHTML = ${JSON.stringify(markup)};
+				const area = document.querySelector('.session-bottom');
+				const toolbar = document.querySelector('.composer-toolbar');
+				const hints = document.querySelector('.composer-hints');
+				const center = button => {
+					const rect = button.getBoundingClientRect();
+					return rect.y + rect.height / 2;
+				};
+				const rows = selector => new Set(Array.from(toolbar.querySelectorAll(selector), center)).size;
+				const wide = rows('button');
+				const hint = hints.firstElementChild.getBoundingClientRect();
+				const box = hints.getBoundingClientRect();
+				const visible = hint.width > 0 && hint.left >= box.left && hint.right <= box.right &&
+					hint.top >= box.top && hint.bottom <= box.bottom;
+				area.style.width = '800px';
+				const compact = rows('button');
+				const hidden = hints.firstElementChild.getBoundingClientRect().top >= hints.getBoundingClientRect().bottom;
+				area.style.width = '884px';
+				hints.append(hints.firstElementChild.cloneNode(true));
+				document.querySelector('.composer-model-name').textContent = 'long-model-name-'.repeat(8);
+				const long = rows('button');
+				area.style.width = '520px';
+				const narrow = rows('button');
+				const modelAndSend = rows('.composer-model-chip, .composer-send button');
+				area.style.width = '360px';
+				return { wide, visible, compact, hidden, long, narrow, modelAndSend, send: rows('.composer-send button'),
+					overflow: toolbar.scrollWidth > toolbar.clientWidth };
+			})()`,
+		});
+		expect(JSON.parse(result?.text ?? "null")).toEqual({
+			wide: 1,
+			visible: true,
+			compact: 1,
+			hidden: true,
+			long: 1,
+			narrow: 2,
+			modelAndSend: 1,
+			send: 1,
+			overflow: false,
+		});
 	});
 
 	async function render(width: number, newChat: boolean, sizes: Array<[number, number]>): Promise<Layout> {

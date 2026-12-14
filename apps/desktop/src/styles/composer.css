@@ -398,9 +398,9 @@
 
 /* Toolbar pickers (workspace, agent, policy, model) share the attach button's flat look. */
 .composer-toolbar .chip {
-	gap: 6px;
+	gap: 5px;
 	height: 30px;
-	padding: 0 9px;
+	padding: 0 7px;
 	border-radius: 8px;
 	border-color: transparent;
 	background: transparent;
@@ -429,18 +429,19 @@
 
 .composer-actions {
 	display: flex;
+	flex: 1 1 auto;
 	flex-wrap: wrap;
 	justify-content: flex-end;
 	min-width: 0;
 	max-width: 100%;
-	margin-left: auto;
 	align-items: center;
 	gap: 6px;
 }
 
-/* A narrow composer lets the model picker shrink (its name ellipsizes) instead of overflowing. */
+/* Cap the flex item itself so a long model name cannot force a wrap before it ellipsizes. */
 .composer-actions > .dropdown {
 	min-width: 0;
+	max-width: 260px;
 }
 
 /* The send, queue, steer and stop buttons stay together and never shrink. */
@@ -460,12 +461,12 @@
 }
 
 /*
- * The hints only take the room the controls leave (flex-basis 0). One that does not fit wraps onto
- * the second line, which the fixed height clips, so it disappears whole; the empty room it leaves
- * sits at the left end of the right-aligned group.
+ * Exclude hints from the toolbar's intrinsic width when it decides where to wrap.
+ * They fill the space left by the controls, with any extra lines clipped as a whole.
  */
 .composer-hints {
 	display: flex;
+	contain: inline-size;
 	flex: 1 1 0;
 	flex-wrap: wrap;
 	justify-content: flex-end;
@@ -491,6 +492,29 @@
 
 .composer-hint + .composer-hint {
 	margin-left: 10px;
+}
+
+/* In a narrow running session, pair the agent with the tools and the model with the send buttons. */
+.composer-toolbar:has(.composer-send) {
+	container: running-toolbar / inline-size;
+}
+
+@container running-toolbar (max-width: 520px) {
+	.composer-actions {
+		display: contents;
+	}
+
+	.composer-hints {
+		display: none;
+	}
+
+	.composer-actions > .dropdown:has(.composer-model-chip) {
+		flex: 1 1 50%;
+	}
+
+	.composer-send {
+		margin-left: auto;
+	}
 }
 
 .round-button {
@@ -927,7 +951,7 @@
 }
 
 .composer-model-chip {
-	max-width: min(260px, 100%);
+	max-width: 100%;
 }
 
 .composer-model-chip:focus-visible {
