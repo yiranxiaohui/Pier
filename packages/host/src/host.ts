@@ -136,7 +136,7 @@ import {
 import { transferWorkspacePath } from "./workspace-path-transfers.ts";
 import { WorkspaceUploads } from "./workspace-uploads.ts";
 
-export const PIER_HOST_VERSION = "0.3.33";
+export const PIER_HOST_VERSION = "0.3.34";
 
 /**
  * With `deferPiLoad`, how long the Host waits for a request that needs pi before loading it
