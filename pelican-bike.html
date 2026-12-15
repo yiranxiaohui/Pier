@@ -64,6 +64,9 @@
     .title span { color: var(--muted); font-size: 12px; }
 
     .controls {
+      margin: 0;
+      border: 0;
+      padding: 0;
       position: absolute;
       z-index: 4;
       right: 24px;
@@ -159,7 +162,7 @@
         </g>
       </g>
     </svg>
-    <div class="controls" aria-label="动画控制"><button id="toggle" type="button">暂停动画</button><button id="reset" type="button">重新开始</button></div>
+    <fieldset class="controls" aria-label="动画控制"><button id="toggle" type="button">暂停动画</button><button id="reset" type="button">重新开始</button></fieldset>
   </main>
   <script>
     const scene = document.querySelector('#scene');
