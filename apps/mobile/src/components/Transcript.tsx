@@ -1,5 +1,4 @@
 import {
-	type AssistantBlock,
 	agentRuntimeLabel,
 	buildTranscript,
 	type ChatState,
@@ -12,7 +11,6 @@ import {
 	splitFileRefs,
 	summarizeToolCall,
 	type ToolBlock,
-	type TranscriptItem,
 	thinkingHeadline,
 	toolOutputImages,
 	toolOutputText,
@@ -23,8 +21,9 @@ import { memo, useMemo, useState } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { isBusy, truncate } from "../format.ts";
 import { MONO, PAGE, type Palette, RADIUS, usePalette } from "../theme.ts";
+import { commandPreview, isShellTool, type TranscriptRowItem, transcriptRows } from "../transcript-rows.ts";
 import { Markdown } from "./Markdown.tsx";
-import { Icon, type IconName } from "./ui.tsx";
+import { Icon, IconButton, type IconName, Sheet } from "./ui.tsx";
 
 const STATUS_LABEL: Record<ToolBlock["status"], string> = {
 	generating: "生成中",
@@ -138,23 +137,8 @@ function SubagentList({ subagents }: { subagents: SubagentInfo[] }) {
 	);
 }
 
-const STATUS_ICON: Partial<Record<ToolBlock["status"], IconName>> = {
-	done: "checkmark-circle",
-	error: "close-circle",
-	pending: "time-outline",
-	interrupted: "remove-circle-outline",
-};
-
 /** Keep very long outputs cheap to render on a phone. */
 const MAX_OUTPUT_CHARS = 20_000;
-
-function statusColor(p: Palette, status: ToolBlock["status"]): string {
-	if (status === "error") return p.danger;
-	if (status === "done") return p.ok;
-	if (status === "running" || status === "generating") return p.accent;
-	if (status === "pending") return p.warning;
-	return p.faint;
-}
 
 function DiffView({ diff }: { diff: string }) {
 	const p = usePalette();
@@ -176,12 +160,9 @@ function DiffView({ diff }: { diff: string }) {
 	);
 }
 
-export const ToolCard = memo(function ToolCard({ block }: { block: ToolBlock }) {
+function ToolDetails({ block, command }: { block: ToolBlock; command?: string }) {
 	const p = usePalette();
 	const { call, status } = block;
-	const [openOverride, setOpen] = useState<boolean | undefined>(undefined);
-	const open = openOverride ?? (status === "running" || status === "error");
-	const summary = summarizeToolCall(call.name, call.arguments);
 	const result = block.result ?? block.execution?.result;
 	const output = toolOutputText(result ?? block.execution?.partialResult);
 	const images = toolOutputImages(result ?? block.execution?.partialResult);
@@ -193,65 +174,149 @@ export const ToolCard = memo(function ToolCard({ block }: { block: ToolBlock }) 
 			: undefined;
 
 	return (
-		<View style={[styles.tool, { borderColor: p.border, backgroundColor: p.card }]}>
+		<View style={styles.toolBody}>
+			{command ? (
+				<ScrollView nestedScrollEnabled style={styles.command}>
+					<Text selectable style={[styles.mono, { color: p.text }]}>
+						{truncate(command, MAX_OUTPUT_CHARS)}
+					</Text>
+				</ScrollView>
+			) : null}
+			{diff ? <DiffView diff={diff} /> : null}
+			{replacements.map((r, i) => (
+				<DiffView
+					// biome-ignore lint/suspicious/noArrayIndexKey: replacements have no id.
+					key={i}
+					diff={[...r.oldText.split("\n").map((l) => `-${l}`), ...r.newText.split("\n").map((l) => `+${l}`)].join("\n")}
+				/>
+			))}
+			{writeContent !== undefined && !output ? (
+				<ScrollView horizontal style={[styles.output, { backgroundColor: p.code }]}>
+					<Text style={[styles.mono, { color: p.codeText }]}>{truncate(writeContent, MAX_OUTPUT_CHARS)}</Text>
+				</ScrollView>
+			) : null}
+			{output && !diff ? (
+				<ScrollView nestedScrollEnabled style={[styles.output, { backgroundColor: p.code }]}>
+					<ScrollView horizontal>
+						<Text selectable style={[styles.mono, { color: status === "error" ? p.del : p.codeText }]}>
+							{output.length > MAX_OUTPUT_CHARS ? `…${output.slice(-MAX_OUTPUT_CHARS)}` : output}
+						</Text>
+					</ScrollView>
+				</ScrollView>
+			) : null}
+			{images.map((image, i) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: positional result images.
+				<ToolImage key={i} uri={`data:${image.mimeType};base64,${image.data}`} />
+			))}
+		</View>
+	);
+}
+
+const ToolCard = memo(function ToolCard({ block, step }: { block: ToolBlock; step?: number }) {
+	const p = usePalette();
+	const { call, status } = block;
+	const [openOverride, setOpen] = useState<boolean>();
+	const open = openOverride ?? (status === "running" || status === "error");
+	const label = TOOL_LABEL[call.name] ?? call.name;
+	const summary = summarizeToolCall(call.name, call.arguments);
+	const shell = isShellTool(call.name);
+	const preview = shell ? commandPreview(summary) : summary;
+	const showPreview = !!preview && !(shell && open);
+	return (
+		<View style={step ? [styles.step, { borderColor: p.border }] : [styles.tool, { backgroundColor: p.elevated }]}>
 			<Pressable
-				style={({ pressed }) => [styles.toolHeader, pressed && { backgroundColor: p.elevated }]}
+				style={({ pressed }) => [styles.toolHeader, pressed && { backgroundColor: p.accentSoft }]}
 				onPress={() => setOpen(!open)}
 				accessibilityRole="button"
-				accessibilityLabel={`${TOOL_LABEL[call.name] ?? call.name}：${STATUS_LABEL[status]}`}
+				accessibilityState={{ expanded: open }}
+				accessibilityLabel={`${label}，${STATUS_LABEL[status]}，${preview}`}
 			>
-				<View style={[styles.toolIcon, { backgroundColor: p.accentSoft }]}>
-					<Icon name={TOOL_ICON[call.name] ?? "construct-outline"} size={14} color={p.accentText} />
-				</View>
-				<View style={styles.toolMain}>
-					<Text style={[styles.toolName, { color: p.muted }]}>{TOOL_LABEL[call.name] ?? call.name}</Text>
-					<Text style={[styles.toolSummary, { color: p.text }]} numberOfLines={open ? 6 : 1}>
-						{summary}
+				{step ? (
+					<Text style={[styles.stepNumber, { color: p.muted }]}>{step}</Text>
+				) : (
+					<Icon name={TOOL_ICON[call.name] ?? "construct-outline"} size={17} color={p.muted} />
+				)}
+				{!shell || !showPreview ? (
+					<Text
+						style={[styles.toolName, showPreview ? styles.toolLabel : styles.flex, { color: p.muted }]}
+						numberOfLines={1}
+					>
+						{label}
 					</Text>
-				</View>
+				) : null}
+				{showPreview ? (
+					<Text style={[styles.toolSummary, styles.flex, { color: p.text }]} numberOfLines={open ? 6 : 1}>
+						{preview}
+					</Text>
+				) : null}
 				{status === "running" || status === "generating" ? (
 					<ActivityIndicator size="small" color={p.accentText} />
-				) : STATUS_ICON[status] ? (
-					<Icon name={STATUS_ICON[status] ?? "ellipse-outline"} size={18} color={statusColor(p, status)} />
-				) : (
-					<Text style={[styles.toolStatus, { color: statusColor(p, status) }]}>{STATUS_LABEL[status]}</Text>
-				)}
+				) : status !== "done" ? (
+					<Text
+						style={[
+							styles.toolStatus,
+							{ color: status === "error" ? p.danger : status === "pending" ? p.warning : p.muted },
+						]}
+					>
+						{STATUS_LABEL[status]}
+					</Text>
+				) : null}
 				<Icon name={open ? "chevron-up" : "chevron-down"} size={14} color={p.faint} />
 			</Pressable>
 			{block.subagents?.length ? <SubagentList subagents={block.subagents} /> : null}
-			{open ? (
-				<View style={styles.toolBody}>
-					{diff ? <DiffView diff={diff} /> : null}
-					{replacements.map((r, i) => (
-						<DiffView
-							// biome-ignore lint/suspicious/noArrayIndexKey: replacements have no id.
-							key={i}
-							diff={[...r.oldText.split("\n").map((l) => `-${l}`), ...r.newText.split("\n").map((l) => `+${l}`)].join(
-								"\n",
-							)}
-						/>
-					))}
-					{writeContent !== undefined && !output ? (
-						<ScrollView horizontal style={[styles.output, { backgroundColor: p.code }]}>
-							<Text style={[styles.mono, { color: p.codeText }]}>{truncate(writeContent, MAX_OUTPUT_CHARS)}</Text>
-						</ScrollView>
-					) : null}
-					{output && !diff ? (
-						<ScrollView horizontal style={[styles.output, { backgroundColor: p.code }]}>
-							<Text selectable style={[styles.mono, { color: status === "error" ? p.del : p.codeText }]}>
-								{output.length > MAX_OUTPUT_CHARS ? `…${output.slice(-MAX_OUTPUT_CHARS)}` : output}
-							</Text>
-						</ScrollView>
-					) : null}
-					{images.map((image, i) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: positional result images.
-						<ToolImage key={i} uri={`data:${image.mimeType};base64,${image.data}`} />
-					))}
-				</View>
-			) : null}
+			{open ? <ToolDetails block={block} command={shell ? summary : undefined} /> : null}
 		</View>
 	);
 });
+
+/** Keep the reader's position in a live conversation while inspecting a long list of commands. */
+function CommandGroup({ commands }: { commands: ToolBlock[] }) {
+	const p = usePalette();
+	const [open, setOpen] = useState(false);
+	const last = commands.at(-1);
+	if (!last) return null;
+	if (commands.length === 1) return <ToolCard block={last} />;
+	const title = `已执行 ${commands.length} 条命令`;
+	const latest = commandPreview(summarizeToolCall(last.call.name, last.call.arguments));
+	return (
+		<>
+			<Pressable
+				accessibilityRole="button"
+				accessibilityLabel={`${title}，查看命令和输出`}
+				onPress={() => setOpen(true)}
+				style={({ pressed }) => [
+					styles.tool,
+					styles.toolHeader,
+					{ backgroundColor: pressed ? p.accentSoft : p.elevated },
+				]}
+			>
+				<Icon name="terminal-outline" size={18} color={p.muted} />
+				<View style={styles.toolMain}>
+					<Text style={[styles.groupTitle, { color: p.text }]}>{title}</Text>
+					{latest ? (
+						<Text style={[styles.toolSummary, { color: p.muted }]} numberOfLines={1}>
+							{latest}
+						</Text>
+					) : null}
+				</View>
+				<Icon name="chevron-forward" size={15} color={p.faint} />
+			</Pressable>
+			{open ? (
+				<Sheet onClose={() => setOpen(false)}>
+					<View style={styles.commandHead}>
+						<Text style={[styles.commandTitle, { color: p.text }]}>{title}</Text>
+						<IconButton label="关闭命令记录" icon="close" onPress={() => setOpen(false)} />
+					</View>
+					<ScrollView contentContainerStyle={styles.steps}>
+						{commands.map((block, index) => (
+							<ToolCard key={block.call.id || index} block={block} step={index + 1} />
+						))}
+					</ScrollView>
+				</Sheet>
+			) : null}
+		</>
+	);
+}
 
 /** An image a tool returned (an image file `read`, a screenshot), as wide as the card. */
 function ToolImage({ uri }: { uri: string }) {
@@ -275,8 +340,16 @@ function Thinking({ text, redacted, live }: { text: string; redacted: boolean; l
 	const p = usePalette();
 	const [open, setOpen] = useState(false);
 	const headline = useMemo(() => (redacted ? undefined : thinkingHeadline(text)), [text, redacted]);
+	const expandable = !redacted && !!text;
 	return (
-		<Pressable onPress={() => setOpen(!open)} style={[styles.thinking, { backgroundColor: p.elevated }]}>
+		<Pressable
+			onPress={() => setOpen(!open)}
+			disabled={!expandable}
+			accessibilityRole={expandable ? "button" : "text"}
+			accessibilityState={expandable ? { expanded: open } : undefined}
+			style={styles.thinking}
+			hitSlop={6}
+		>
 			<View style={styles.thinkingHead}>
 				<Icon name={redacted ? "eye-off-outline" : "bulb-outline"} size={14} color={p.muted} />
 				<Text style={[styles.thinkingLabel, { color: p.muted }]}>
@@ -287,27 +360,12 @@ function Thinking({ text, redacted, live }: { text: string; redacted: boolean; l
 						{headline}
 					</Text>
 				) : null}
-				{redacted ? null : <Icon name={open ? "chevron-up" : "chevron-down"} size={13} color={p.faint} />}
+				{expandable ? <Icon name={open ? "chevron-up" : "chevron-down"} size={13} color={p.faint} /> : null}
 			</View>
-			{open && !redacted ? (
+			{open && expandable ? (
 				<Text style={[styles.thinkingText, { color: p.muted }]}>{formatThinking(text, { plain: true })}</Text>
 			) : null}
 		</Pressable>
-	);
-}
-
-function AssistantItem({ blocks }: { blocks: AssistantBlock[] }) {
-	return (
-		<View style={styles.assistant}>
-			{blocks.map((block, index) => {
-				const key = `${block.kind}-${index}`;
-				if (block.kind === "text") return <Markdown key={key} text={block.text} />;
-				if (block.kind === "thinking") {
-					return <Thinking key={key} text={block.text} redacted={block.redacted} live={block.live} />;
-				}
-				return <ToolCard key={block.call.id} block={block} />;
-			})}
-		</View>
 	);
 }
 
@@ -373,7 +431,7 @@ function UserText({ text }: { text: string }) {
 	);
 }
 
-const TranscriptRow = memo(function TranscriptRow({ item }: { item: TranscriptItem }) {
+const TranscriptRow = memo(function TranscriptRow({ item }: { item: TranscriptRowItem }) {
 	const p = usePalette();
 	switch (item.kind) {
 		case "user": {
@@ -404,15 +462,19 @@ const TranscriptRow = memo(function TranscriptRow({ item }: { item: TranscriptIt
 				</View>
 			);
 		}
-		case "assistant":
-			return <AssistantItem blocks={item.blocks} />;
+		case "assistant": {
+			const { block } = item;
+			if (block.kind === "text") return <Markdown text={block.text} />;
+			if (block.kind === "thinking") return <Thinking text={block.text} redacted={block.redacted} live={block.live} />;
+			return <ToolCard block={block} />;
+		}
+		case "commands":
+			return <CommandGroup commands={item.commands} />;
 		case "bash":
 			return (
-				<View style={[styles.tool, { borderColor: p.border, backgroundColor: p.card }]}>
+				<View style={[styles.tool, { backgroundColor: p.elevated }]}>
 					<View style={styles.toolHeader}>
-						<View style={[styles.toolIcon, { backgroundColor: p.accentSoft }]}>
-							<Icon name="terminal-outline" size={14} color={p.accentText} />
-						</View>
+						<Icon name="terminal-outline" size={17} color={p.muted} />
 						<Text style={[styles.toolSummary, styles.flex, { color: p.text }]}>$ {item.message.command}</Text>
 					</View>
 					<ScrollView horizontal style={[styles.output, styles.bashOutput, { backgroundColor: p.code }]}>
@@ -441,17 +503,19 @@ const TranscriptRow = memo(function TranscriptRow({ item }: { item: TranscriptIt
 
 export function Transcript({ chat }: { chat: ChatState }) {
 	const p = usePalette();
-	const items = useMemo(() => buildTranscript(chat), [chat]);
-	const waiting = isWaitingForModel(chat, items);
+	const { rows, waiting } = useMemo(() => {
+		const items = buildTranscript(chat);
+		return { rows: transcriptRows(items), waiting: isWaitingForModel(chat, items) };
+	}, [chat]);
 	return (
 		<View style={styles.transcript}>
-			{items.map((item) => (
+			{rows.map((item) => (
 				<TranscriptRow key={item.key} item={item} />
 			))}
 			{waiting ? (
-				<View style={[styles.waiting, { backgroundColor: p.accentSoft }]}>
-					<ActivityIndicator size="small" color={p.accentText} />
-					<Text style={[styles.waitingText, { color: p.accentText }]}>{waitingForModelLabel(chat)}</Text>
+				<View style={styles.thinkingHead}>
+					<ActivityIndicator size="small" color={p.muted} />
+					<Text style={[styles.thinkingLabel, { color: p.muted }]}>{waitingForModelLabel(chat)}</Text>
 				</View>
 			) : null}
 			{chat.errorMessage && !isBusy(chat.runState) ? (
@@ -467,18 +531,17 @@ export function Transcript({ chat }: { chat: ChatState }) {
 }
 
 const styles = StyleSheet.create({
-	transcript: { ...PAGE, gap: 16, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 24 },
+	transcript: { ...PAGE, gap: 16, paddingHorizontal: 18, paddingVertical: 20 },
 	flex: { flex: 1 },
 	user: {
 		alignSelf: "flex-end",
 		maxWidth: "86%",
-		borderRadius: RADIUS.lg,
-		borderBottomRightRadius: 6,
+		borderRadius: 18,
 		paddingHorizontal: 15,
 		paddingVertical: 10,
 		gap: 6,
 	},
-	userText: { fontSize: 15.5, lineHeight: 22 },
+	userText: { fontSize: 15.5, lineHeight: 24 },
 	handoffWrap: { gap: 8 },
 	handoff: { alignSelf: "stretch", borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.md },
 	handoffHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 9 },
@@ -486,15 +549,28 @@ const styles = StyleSheet.create({
 	handoffBody: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
 	fileRef: { fontFamily: MONO, fontSize: 13.5 },
 	userImage: { width: 160, height: 120, borderRadius: 12 },
-	assistant: { gap: 10 },
-	tool: { borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.md + 2, overflow: "hidden" },
-	toolHeader: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, paddingVertical: 9 },
-	toolIcon: { width: 28, height: 28, borderRadius: 9, alignItems: "center", justifyContent: "center" },
-	toolMain: { flex: 1, gap: 1 },
-	toolName: { fontSize: 11, fontWeight: "700", letterSpacing: 0.3 },
-	toolSummary: { fontFamily: MONO, fontSize: 12.5 },
+	tool: { borderRadius: RADIUS.lg, overflow: "hidden" },
+	toolHeader: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 10,
+		paddingHorizontal: 12,
+		paddingVertical: 10,
+		minHeight: 44,
+	},
+	toolMain: { flex: 1, gap: 2 },
+	toolName: { fontSize: 13, fontWeight: "500" },
+	toolLabel: { maxWidth: "40%" },
+	toolSummary: { fontFamily: MONO, fontSize: 12.5, lineHeight: 18 },
 	toolStatus: { fontSize: 12, fontWeight: "500" },
 	toolBody: { gap: 6, paddingHorizontal: 8, paddingBottom: 8 },
+	groupTitle: { fontSize: 14, fontWeight: "500", lineHeight: 20 },
+	commandHead: { flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 12, paddingVertical: 8 },
+	commandTitle: { flex: 1, fontSize: 17, fontWeight: "600" },
+	steps: { paddingHorizontal: 8 },
+	step: { borderTopWidth: StyleSheet.hairlineWidth },
+	stepNumber: { minWidth: 18, fontVariant: ["tabular-nums"], fontSize: 13 },
+	command: { paddingHorizontal: 6, paddingBottom: 4, maxHeight: 160 },
 	subagents: { gap: 6, paddingHorizontal: 8, paddingBottom: 8 },
 	subagent: { gap: 2, padding: 9, borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.md },
 	subagentHead: { flexDirection: "row", alignItems: "center", gap: 6 },
@@ -507,24 +583,14 @@ const styles = StyleSheet.create({
 	toolImage: { width: "100%", maxHeight: 360, borderRadius: 10 },
 	bashOutput: { marginHorizontal: 8, marginBottom: 8 },
 	mono: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
-	thinking: { alignSelf: "flex-start", maxWidth: "100%", borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8 },
+	thinking: { alignSelf: "flex-start", maxWidth: "100%" },
 	thinkingHead: { flexDirection: "row", alignItems: "center", gap: 6 },
-	thinkingLabel: { fontSize: 13, fontWeight: "600" },
+	thinkingLabel: { fontSize: 13.5, lineHeight: 20, fontWeight: "500" },
 	thinkingHeadline: { flexShrink: 1, fontSize: 13 },
 	thinkingText: { fontSize: 13, lineHeight: 19, marginTop: 6 },
 	notice: { textAlign: "center", fontSize: 12 },
 	divider: { flexDirection: "row", alignItems: "center", gap: 6 },
 	dividerLine: { flex: 1, height: StyleSheet.hairlineWidth },
-	waiting: {
-		alignSelf: "flex-start",
-		flexDirection: "row",
-		alignItems: "center",
-		gap: 8,
-		paddingHorizontal: 12,
-		paddingVertical: 7,
-		borderRadius: 999,
-	},
-	waitingText: { fontSize: 13, fontWeight: "600" },
 	error: { flexDirection: "row", gap: 8, padding: 12, borderRadius: RADIUS.md },
 	errorText: { flex: 1, fontSize: 13, lineHeight: 19 },
 });

@@ -265,7 +265,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 
 const styles = StyleSheet.create({
 	root: { gap: 8 },
-	text: { fontSize: 15, lineHeight: 22 },
+	text: { fontSize: 15.5, lineHeight: 24 },
 	small: { fontSize: 13, lineHeight: 20 },
 	bold: { fontWeight: "700" },
 	italic: { fontStyle: "italic" },

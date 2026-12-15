@@ -39,13 +39,14 @@ import { AgentPicker } from "../../../../src/components/AgentPicker.tsx";
 import { Composer } from "../../../../src/components/Composer.tsx";
 import { KeyboardAvoider } from "../../../../src/components/KeyboardAvoider.tsx";
 import { PendingRequests } from "../../../../src/components/PendingRequests.tsx";
+import { SpeechSettings } from "../../../../src/components/SpeechSettings.tsx";
 import { SpeedPicker } from "../../../../src/components/SpeedPicker.tsx";
 import { ThinkingSlider } from "../../../../src/components/ThinkingSlider.tsx";
 import { Transcript } from "../../../../src/components/Transcript.tsx";
 import {
 	confirmDestructive,
-	HeaderAction,
 	Icon,
+	IconButton,
 	type IconName,
 	Muted,
 	PromptSheet,
@@ -639,7 +640,7 @@ function ContextLimitSheet({ chat, onClose }: { chat: ChatController; onClose: (
 	);
 }
 
-type SubSheet = "rename" | "compact" | "fork" | "contextLimit" | "handoff";
+type SubSheet = "rename" | "compact" | "fork" | "contextLimit" | "handoff" | "speech";
 
 /**
  * Pick the agent that takes over the session (1.81): a conversation continues in a new session
@@ -763,6 +764,12 @@ function ActionsSheet({
 			onPress: () => onOpen("handoff"),
 		});
 	}
+	items.push({
+		key: "speech",
+		label: "语音设置",
+		icon: "mic-outline",
+		onPress: () => onOpen("speech"),
+	});
 	if (workspace && store.canBrowseFiles()) {
 		items.push({
 			key: "files",
@@ -921,25 +928,28 @@ export default function SessionScreen() {
 		useMobileState((s) => s.host.sessions[sessionWorkspaceId ?? ""]?.find((x) => x.id === sessionId)?.pendingHandoff) ??
 		state?.session?.pendingHandoff;
 	const running = !!state && isBusy(state.runState);
-	const statusColor = revoked ? p.danger : connection !== "open" ? p.warning : running ? p.accent : p.ok;
+	const statusColor = revoked ? p.danger : connection !== "open" ? p.warning : running ? p.ok : p.faint;
 	const levels = supportedThinkingLevels(state?.model);
 	const thinkingLevel = state && levels.length > 1 ? clampThinking(state.thinkingLevel, levels) : undefined;
 	const context = state ? contextShare(state) : undefined;
+	const contextLabel = context?.ratio !== undefined ? formatPercent(context.ratio) : formatTokens(context?.used ?? 0);
 	const router = useRouter();
 
 	return (
-		<KeyboardAvoider style={[styles.flex, { backgroundColor: p.bg }]} topOffset={insets.top + 44} contentInsetsBottom>
+		<KeyboardAvoider style={[styles.flex, { backgroundColor: p.card }]} topOffset={insets.top + 44} contentInsetsBottom>
 			<Stack.Screen
 				options={{
 					title,
+					headerTitleAlign: "center",
+					headerStyle: { backgroundColor: p.card },
 					headerRight: () =>
 						chat ? (
-							<HeaderAction label="会话选项" icon="ellipsis-horizontal" onPress={() => setSheet("actions")} />
+							<IconButton label="会话选项" icon="ellipsis-horizontal" onPress={() => setSheet("actions")} />
 						) : null,
 				}}
 			/>
 			<View style={[styles.statusBar, { borderColor: p.border }]}>
-				<View style={[styles.chip, styles.chipShrink, { backgroundColor: p.elevated }]}>
+				<View style={[styles.statusItem, styles.connection]}>
 					{running && connection === "open" ? (
 						<PulseDot size={7} color={statusColor} />
 					) : (
@@ -959,16 +969,17 @@ export default function SessionScreen() {
 					<Pressable
 						testID="session-context-chip"
 						onPress={() => chat && setSheet("actions")}
-						style={({ pressed }) => [styles.chip, { backgroundColor: p.elevated }, pressed && styles.pressed]}
-						accessibilityLabel="上下文用量，点按查看详情"
+						style={({ pressed }) => [styles.statusItem, pressed && styles.pressed]}
+						accessibilityRole="button"
+						accessibilityLabel={`上下文用量 ${contextLabel}，点按查看详情`}
 					>
 						<Icon
 							name="layers-outline"
 							size={13}
 							color={context.ratio !== undefined ? contextColor(p, context.ratio) : p.muted}
 						/>
-						<Text style={[styles.statusText, { color: p.text }]} numberOfLines={1}>
-							{context.ratio !== undefined ? formatPercent(context.ratio) : formatTokens(context.used)}
+						<Text style={[styles.statusText, { color: p.muted }]} numberOfLines={1}>
+							上下文 {contextLabel}
 						</Text>
 					</Pressable>
 				) : null}
@@ -976,11 +987,8 @@ export default function SessionScreen() {
 					<Pressable
 						testID="session-policy-chip"
 						onPress={() => chat && setSheet("policy")}
-						style={({ pressed }) => [
-							styles.chip,
-							{ backgroundColor: policy === "auto" ? p.warningSoft : p.elevated },
-							pressed && styles.pressed,
-						]}
+						accessibilityRole="button"
+						style={({ pressed }) => [styles.statusItem, styles.policy, pressed && styles.pressed]}
 						accessibilityLabel={`审批模式：${POLICY_LABEL[policy]}，点按切换`}
 					>
 						<Icon name={POLICY_ICON[policy]} size={13} color={policy === "auto" ? p.warning : p.muted} />
@@ -1035,7 +1043,7 @@ export default function SessionScreen() {
 						<Composer
 							chat={chat}
 							runState={state.runState}
-							model={state.model?.name}
+							model={state.model?.name || state.model?.id}
 							thinkingLevel={thinkingLevel}
 							onModelPress={() => setSheet("model")}
 							agent={state.session?.runtime ?? "pi"}
@@ -1046,6 +1054,9 @@ export default function SessionScreen() {
 			) : null}
 			{chat && sheet === "policy" ? (
 				<PolicySheet workspaceId={chat.workspaceId} onClose={() => setSheet(undefined)} />
+			) : null}
+			{chat && sheet === "speech" ? (
+				<SpeechSettings client={store.activeClient} onClose={() => setSheet(undefined)} />
 			) : null}
 			{chat && sheet === "model" ? <ModelSheet chat={chat} onClose={() => setSheet(undefined)} /> : null}
 			{chat && sheet === "actions" ? (
@@ -1118,22 +1129,19 @@ const styles = StyleSheet.create({
 		flexDirection: "row",
 		flexWrap: "wrap",
 		alignItems: "center",
-		gap: 8,
-		paddingHorizontal: 14,
-		paddingVertical: 8,
+		columnGap: 16,
+		paddingHorizontal: 18,
 		borderBottomWidth: StyleSheet.hairlineWidth,
 	},
-	chip: {
+	statusItem: {
 		flexDirection: "row",
 		alignItems: "center",
-		gap: 6,
-		paddingHorizontal: 10,
-		height: 28,
-		borderRadius: RADIUS.pill,
-		maxWidth: "65%",
+		gap: 5,
+		minHeight: 40,
 	},
-	chipShrink: { flexShrink: 1 },
-	statusText: { fontSize: 12.5, fontWeight: "600", flexShrink: 1 },
+	connection: { flexShrink: 1, gap: 7 },
+	policy: { marginLeft: "auto" },
+	statusText: { fontSize: 12.5, fontWeight: "500", flexShrink: 1, fontVariant: ["tabular-nums"] },
 	pressed: { opacity: 0.7 },
 	loading: { marginTop: 40 },
 	error: { flexDirection: "row", gap: 8, margin: 16, padding: 14, borderRadius: RADIUS.md },
