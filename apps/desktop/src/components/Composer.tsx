@@ -263,16 +263,12 @@ export function DraftAttachments({
  * that no longer fits wraps onto a clipped line and disappears whole, instead of pushing the
  * buttons out of the composer.
  */
-function ComposerHints({ hints }: { hints: (string | null)[] }) {
-	const shown = hints.filter((hint): hint is string => !!hint);
-	if (!shown.length) return null;
+function ComposerHints({ uploading, shortcut }: { uploading: boolean; shortcut?: string }) {
+	if (!uploading && !shortcut) return null;
 	return (
 		<div className="composer-hints">
-			{shown.map((hint) => (
-				<span key={hint} className="composer-hint">
-					{hint}
-				</span>
-			))}
+			{uploading ? <span className="composer-hint">附件上传后可发送</span> : null}
+			{shortcut ? <span className="composer-hint shortcut">{shortcut}</span> : null}
 		</div>
 	);
 }
@@ -337,6 +333,11 @@ export function Composer({
 	// The predicted next prompt (1.76) shows in the empty composer; Tab takes it.
 	const suggestion =
 		!running && !closed && !sending && !voice.busy && draft.text === "" && !attached ? chat.suggestion : undefined;
+	const shortcut = suggestion
+		? "Tab 填入建议 · Esc 忽略"
+		: running
+			? "Enter 引导 · Alt+Enter 排队"
+			: "Enter 发送 · Shift+Enter 换行 · / 使用命令";
 
 	const actions: SlashActions = {
 		newSession: () => {
@@ -433,14 +434,7 @@ export function Composer({
 				value={draft.text}
 				disabled={closed}
 				suggestion={suggestion}
-				placeholder={
-					suggestion ??
-					(closed
-						? "会话已关闭"
-						: running
-							? "补充指示以引导当前任务，Esc 停止…"
-							: "描述你的任务…（Enter 发送，Shift+Enter 换行，/ 使用命令）")
-				}
+				placeholder={suggestion ?? (closed ? "会话已关闭" : running ? "补充指示，调整当前任务…" : "描述你的任务…")}
 				onChange={(text) => setDraft((d) => ({ ...d, text }))}
 				onOpenFile={(path) => store.openFilePreview(controller.workspaceId, path)}
 				onPaste={(e) => {
@@ -518,13 +512,7 @@ export function Composer({
 					{workspace ? <PolicyPicker workspace={workspace} /> : null}
 				</div>
 				<div className="composer-actions">
-					<ComposerHints
-						hints={[
-							files.uploading ? "附件上传后可发送" : null,
-							suggestion ? "Tab 填入建议 · Esc 忽略" : null,
-							running ? "Enter 引导 · Alt+Enter 排队" : null,
-						]}
-					/>
+					<ComposerHints uploading={files.uploading} shortcut={closed ? undefined : shortcut} />
 					<SessionAgentPicker
 						chat={chat}
 						workspaceId={controller.workspaceId}

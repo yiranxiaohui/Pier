@@ -232,6 +232,11 @@ function RunningAgents() {
 	const open = agents.length > 0;
 	const shown = open ? agents : last;
 	const pendingRequests = shown.reduce((total, agent) => total + agent.pending, 0);
+	const list = useRef<HTMLDivElement>(null);
+	const selectedIndex = agents.findIndex(({ session }) => session.id === selectedSessionId);
+	useEffect(() => {
+		if (expanded && selectedIndex >= 0) list.current?.children[selectedIndex]?.scrollIntoView({ block: "nearest" });
+	}, [expanded, selectedIndex]);
 	if (!workspaces.length) return null;
 	return (
 		<section className={`running-agents${open ? " open" : ""}`} aria-label="运行中的 Agent" inert={!open}>
@@ -246,35 +251,35 @@ function RunningAgents() {
 					<IconChevronRight size={13} className="running-agents-chevron" />
 					<span className="running-agents-label">运行中的 Agent</span>
 					{pendingRequests > 0 && !expanded ? (
-						<span className="running-agent-status attention">{pendingRequests} 项待处理</span>
+						<span className="session-waiting">{pendingRequests} 项待处理</span>
 					) : null}
 					<span className="running-count">
 						<span className="badge-dot running" aria-hidden="true" />
 						{shown.length}
 					</span>
 				</button>
-				<div id="running-agent-list" className="running-agent-list" hidden={!expanded}>
+				<div ref={list} id="running-agent-list" className="running-agent-list" hidden={!expanded}>
 					{shown.map(({ session, workspace, node, pending }) => {
 						const runtime = session.runtime ?? DEFAULT_AGENT_RUNTIME;
 						const location = node === LOCAL_NODE ? workspace.name : `${workspace.name} · ${store.nodeName(node)}`;
+						const details = `${agentRuntimeLabel(runtime)} · ${location}${pending ? ` · ${pending} 个待处理请求` : ""}`;
+						const selected = session.id === selectedSessionId;
 						return (
 							<button
 								type="button"
 								key={session.id}
-								className={`running-agent-row${session.id === selectedSessionId ? " selected" : ""}`}
+								className="running-agent-row"
+								aria-current={selected ? "page" : undefined}
+								aria-description={details}
 								onClick={() => store.selectSession(session)}
-								title={`${sessionTitle(session, { full: true })} · ${location}${pending ? ` · ${pending} 个待处理请求` : ""}`}
+								title={`${sessionTitle(session, { full: true })}\n${details}`}
 							>
 								<span className="running-agent-text">
 									<span className="running-agent-title">{sessionTitle(session)}</span>
 									<span className="running-agent-location">{location}</span>
 								</span>
-								<span className="running-agent-meta">
-									<span className={`session-agent agent-${runtime}`}>{agentRuntimeLabel(runtime)}</span>
-									<span className={`running-agent-status${pending ? " attention" : ""}`}>
-										{pending ? "待处理" : "运行中"}
-									</span>
-								</span>
+								{pending > 0 ? <span className="session-waiting">待处理</span> : null}
+								<AgentIcon runtime={runtime} size={15} />
 							</button>
 						);
 					})}

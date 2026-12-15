@@ -10,6 +10,7 @@ import type { UiRequest } from "@pier/protocol";
 import hljs from "highlight.js/lib/common";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes, languageForPath } from "../lib/format.ts";
+import { toolErrorLine } from "../lib/tool-error.ts";
 import {
 	IconAlert,
 	IconCheck,
@@ -132,9 +133,17 @@ function Output({ text, error, follow }: { text: string; error?: boolean; follow
 	}, [text, follow]);
 	if (!text) return null;
 	return (
-		<pre ref={ref} className={`tool-output${error ? " error" : ""}`}>
-			{text}
-		</pre>
+		<>
+			{error ? (
+				<div className="tool-detail-heading">
+					完整输出
+					<CopyButton text={text} iconOnly label="复制完整输出" />
+				</div>
+			) : null}
+			<pre ref={ref} className="tool-output">
+				{text}
+			</pre>
+		</>
 	);
 }
 
@@ -164,11 +173,10 @@ function ReplacementsView({ edits }: { edits: Array<{ oldText: string; newText: 
 	return <DiffView diff={diff} />;
 }
 
-function ToolBody({ block }: { block: ToolBlock }) {
+function ToolBody({ block, output }: { block: ToolBlock; output: string }) {
 	const { call, execution, result, status } = block;
 	const args = (call.arguments ?? {}) as Record<string, unknown>;
 	const running = status === "running";
-	const output = result ? toolOutputText(result) : toolOutputText(execution?.partialResult ?? execution?.result);
 	const isError = status === "error";
 
 	switch (call.name) {
@@ -240,10 +248,10 @@ export function ToolImages({ result }: { result: unknown }) {
 }
 
 function defaultOpen(block: ToolBlock): boolean {
-	if (block.status === "running" || block.status === "error") return true;
+	if (block.status === "done" || block.status === "error") return false;
+	if (block.status === "running") return true;
 	if (block.call.name === "edit") return true;
-	if (block.call.name === "bash" || block.call.name === "powershell") return block.status !== "done";
-	return false;
+	return block.call.name === "bash" || block.call.name === "powershell";
 }
 
 export const ToolCard = memo(function ToolCard({
@@ -259,32 +267,46 @@ export const ToolCard = memo(function ToolCard({
 	const summary = summarizeToolCall(call.name, call.arguments);
 	const label = TOOL_LABEL[call.name] ?? call.name;
 	const Icon = TOOL_ICON[call.name] ?? IconWrench;
-	const copyText = call.name === "bash" ? String((call.arguments as { command?: unknown }).command ?? "") : summary;
+	const isCommand = call.name === "bash" || call.name === "powershell";
+	const failed = status === "error" && !approval;
+	const result = block.result ?? block.execution?.result ?? block.execution?.partialResult;
+	const output = open || failed ? toolOutputText(result) : "";
+	const diagnostic = useMemo(() => (failed ? toolErrorLine(output) : ""), [failed, output]);
 	return (
 		<div className={`tool-card status-${status}${approval ? " awaiting" : ""}`}>
-			<button type="button" className="tool-header" onClick={() => setOpen(!open)}>
+			<button type="button" className="tool-header" aria-expanded={open} onClick={() => setOpen(!open)}>
 				<span className="tool-icon">
 					<Icon size={16} />
 				</span>
 				<span className="tool-name">{label}</span>
-				<span className="tool-summary" title={summary}>
-					{summary || (status === "generating" ? `${call.partialJson?.length ?? 0} 字节…` : "")}
-				</span>
+				{isCommand && diagnostic ? null : (
+					<span className="tool-summary" title={summary}>
+						{summary || (status === "generating" ? `${call.partialJson?.length ?? 0} 字节…` : "")}
+					</span>
+				)}
 				<span className={`tool-status ${approval ? "awaiting" : status}`}>
 					<StatusIcon status={status} awaiting={!!approval} />
 					{approval ? "等待审批" : STATUS_LABEL[status]}
 				</span>
+				{failed ? <span className="tool-disclosure">{open ? "收起详情" : "展开详情"}</span> : null}
 				<IconChevronRight size={14} className={`chevron${open ? " open" : ""}`} />
 			</button>
+			{diagnostic ? (
+				<div className="tool-diagnostic">
+					<code>{diagnostic}</code>
+					<CopyButton text={diagnostic} iconOnly label="复制错误信息" />
+				</div>
+			) : null}
 			{open ? (
 				<div className="tool-body">
-					{copyText ? (
-						<div className="tool-actions">
-							<CopyButton text={copyText} label={call.name === "bash" ? "复制命令" : "复制路径"} />
+					{summary ? (
+						<div className={failed ? "tool-detail-heading" : "tool-actions"}>
+							{failed && (isCommand ? "命令" : <code>{summary}</code>)}
+							<CopyButton text={summary} iconOnly={failed} label={isCommand ? "复制命令" : "复制路径"} />
 						</div>
 					) : null}
-					<ToolBody block={block} />
-					<ToolImages result={block.result ?? block.execution?.partialResult ?? block.execution?.result} />
+					<ToolBody block={block} output={output} />
+					<ToolImages result={result} />
 				</div>
 			) : null}
 		</div>

@@ -1,4 +1,4 @@
-/* Tool cards, terminal output, previews and diffs. Code surfaces stay dark in both themes. */
+/* Tool cards, terminal output, previews and diffs. */
 
 .tool-card {
 	margin: 10px 0;
@@ -16,6 +16,38 @@
 	border-color: var(--border-strong);
 }
 
+/* Consecutive completed calls share an outline. Some agents put each call in its own
+   assistant message, others send several calls in one message. */
+.tool-card.status-done {
+	background: transparent;
+}
+
+.tool-card.status-done:has(+ .tool-card.status-done),
+.message.assistant:has(+ .message.assistant > .tool-card.status-done:first-child) > .tool-card.status-done:last-child {
+	margin-bottom: 0;
+	border-bottom-right-radius: 0;
+	border-bottom-left-radius: 0;
+}
+
+.tool-card.status-done + .tool-card.status-done,
+.message.assistant:has(> .tool-card.status-done:last-child) + .message.assistant > .tool-card.status-done:first-child {
+	margin-top: 0;
+	border-top: none;
+	border-top-left-radius: 0;
+	border-top-right-radius: 0;
+}
+
+.message.assistant:has(> .tool-card.status-done:last-child)
+	+ .message.assistant:has(> .tool-card.status-done:first-child) {
+	margin-top: 0;
+}
+
+.message.assistant:has(> .tool-card.status-done:last-child):has(
+	+ .message.assistant > .tool-card.status-done:first-child
+) {
+	margin-bottom: 0;
+}
+
 .tool-card.awaiting,
 .tool-card.awaiting:hover {
 	border-color: var(--warning-line);
@@ -23,7 +55,9 @@
 }
 
 .tool-card.status-error {
+	container: failed-tool / inline-size;
 	border-color: var(--danger-line);
+	background: color-mix(in srgb, var(--danger-soft) 35%, var(--bg));
 }
 
 .tool-header {
@@ -44,6 +78,10 @@
 
 .tool-header:hover:not(:disabled) {
 	background: var(--bg-hover);
+}
+
+.tool-header:focus-visible {
+	outline-offset: -2px;
 }
 
 .tool-header.static {
@@ -74,6 +112,13 @@
 .tool-name {
 	font-weight: 600;
 	flex-shrink: 0;
+}
+
+.tool-header .tool-name {
+	flex-shrink: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .tool-summary {
@@ -107,8 +152,9 @@
 }
 
 .tool-status.done {
-	background: var(--success-soft);
-	color: var(--success);
+	padding: 0;
+	background: transparent;
+	color: color-mix(in srgb, var(--success) 72%, var(--text));
 }
 
 .tool-status.error {
@@ -119,6 +165,63 @@
 .tool-status.awaiting {
 	background: var(--warning-soft);
 	color: var(--warning);
+}
+
+.tool-disclosure {
+	margin-left: auto;
+	font-size: 12px;
+	color: var(--text-muted);
+}
+
+/* Keep the tool name and status readable in a narrow transcript or subagent panel. */
+@container failed-tool (max-width: 280px) {
+	.tool-header {
+		gap: 6px;
+	}
+
+	.tool-disclosure {
+		display: none;
+	}
+
+	.tool-header .chevron {
+		margin-left: auto;
+	}
+}
+
+.tool-diagnostic,
+.tool-detail-heading {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+	padding: 0 9px 10px 38px;
+}
+
+.tool-diagnostic code {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	font-size: 13px;
+	color: var(--del-text);
+}
+
+.tool-detail-heading {
+	padding: 6px 9px 0 14px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--code-muted);
+	overflow-wrap: anywhere;
+}
+
+.tool-detail-heading:not(:first-child) {
+	border-top: 1px solid var(--code-line);
+}
+
+.tool-detail-heading + pre {
+	border-top: none;
+	padding-top: 4px;
 }
 
 .tool-body {
@@ -137,7 +240,8 @@
 	transition: opacity 0.15s;
 }
 
-.tool-body:hover .tool-actions {
+.tool-body:hover .tool-actions,
+.tool-actions:focus-within {
 	opacity: 1;
 }
 
@@ -191,10 +295,6 @@
 
 .tool-body > .tool-output:first-child {
 	border-top: none;
-}
-
-.tool-output.error {
-	color: var(--del-text);
 }
 
 /* Images a tool returned (an image file `read`, a screenshot), under its text output. */

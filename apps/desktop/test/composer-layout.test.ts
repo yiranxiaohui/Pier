@@ -48,14 +48,15 @@ describe.skipIf(!executable)("composer layout", () => {
 
 	it("gives toolbar controls priority over hints and long model names while running", async () => {
 		const icon = (size: number) => `<svg class="icon-svg" width="${size}" height="${size}"></svg>`;
-		const markup = `<div class="session-bottom"><div class="composer"><div class="composer-toolbar">
+		const markup = `<div class="session-view"><div class="session-bottom"><div class="composer">
+			<div class="composer-input" contenteditable="true"></div><div class="composer-toolbar">
 			<div class="composer-toolbar-left">
 				<div class="voice-controls"><button class="ghost icon">${icon(16)}</button></div>
 				<button class="ghost icon composer-attach">${icon(16)}</button>
 				<div class="dropdown"><button class="chip policy-chip auto">${icon(14)}自动放行${icon(13)}</button></div>
 			</div>
 			<div class="composer-actions">
-				<div class="composer-hints"><span class="composer-hint">Enter 引导 · Alt+Enter 排队</span></div>
+				<div class="composer-hints"><span class="composer-hint shortcut">Enter 引导 · Alt+Enter 排队</span></div>
 				<div class="dropdown"><button class="chip agent-chip">${icon(14)}<span>Codex</span>${icon(13)}</button></div>
 				<div class="dropdown"><button class="chip composer-model-chip">
 					<span class="composer-model-name">GPT-6.3-Astra</span><span class="composer-model-thinking">max</span>
@@ -65,7 +66,7 @@ describe.skipIf(!executable)("composer layout", () => {
 					<button class="subtle">排队</button><button class="subtle accent">引导</button><button class="round-button stop">${icon(14)}</button>
 				</div>
 			</div>
-		</div></div></div>`;
+		</div></div></div></div>`;
 		const result = await browser?.action({
 			action: "evaluate",
 			expression: `(() => {
@@ -79,11 +80,16 @@ describe.skipIf(!executable)("composer layout", () => {
 					return rect.y + rect.height / 2;
 				};
 				const rows = selector => new Set(Array.from(toolbar.querySelectorAll(selector), center)).size;
+				const unfocused = getComputedStyle(hints.firstElementChild).visibility;
+				const height = document.querySelector('.composer').offsetHeight;
+				document.querySelector('.composer-input').focus();
 				const wide = rows('button');
 				const hint = hints.firstElementChild.getBoundingClientRect();
 				const box = hints.getBoundingClientRect();
-				const visible = hint.width > 0 && hint.left >= box.left && hint.right <= box.right &&
+				const visible = getComputedStyle(hints.firstElementChild).visibility === 'visible' &&
+					hint.width > 0 && hint.left >= box.left && hint.right <= box.right &&
 					hint.top >= box.top && hint.bottom <= box.bottom;
+				const stable = height === document.querySelector('.composer').offsetHeight;
 				area.style.width = '800px';
 				const compact = rows('button');
 				const hidden = hints.firstElementChild.getBoundingClientRect().top >= hints.getBoundingClientRect().bottom;
@@ -95,11 +101,13 @@ describe.skipIf(!executable)("composer layout", () => {
 				const narrow = rows('button');
 				const modelAndSend = rows('.composer-model-chip, .composer-send button');
 				area.style.width = '360px';
-				return { wide, visible, compact, hidden, long, narrow, modelAndSend, send: rows('.composer-send button'),
+				return { unfocused, stable, wide, visible, compact, hidden, long, narrow, modelAndSend, send: rows('.composer-send button'),
 					overflow: toolbar.scrollWidth > toolbar.clientWidth };
 			})()`,
 		});
 		expect(JSON.parse(result?.text ?? "null")).toEqual({
+			unfocused: "hidden",
+			stable: true,
 			wide: 1,
 			visible: true,
 			compact: 1,

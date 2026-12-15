@@ -312,6 +312,16 @@
 	opacity: 0.6;
 }
 
+/* Keep the larger writing area on the new-chat screen. */
+.session-view .composer {
+	gap: 6px;
+	padding: 12px 12px 10px 16px;
+}
+
+.session-view .composer-input {
+	min-height: 40px;
+}
+
 .composer-chip {
 	display: inline-flex;
 	align-items: center;
@@ -380,6 +390,12 @@
 	margin-left: -6px;
 	padding-top: 10px;
 	border-top: 1px solid var(--border);
+}
+
+.session-view .composer-toolbar {
+	margin-left: -4px;
+	padding-top: 0;
+	border-top: none;
 }
 
 .composer-toolbar-left {
@@ -492,6 +508,10 @@
 
 .composer-hint + .composer-hint {
 	margin-left: 10px;
+}
+
+.composer:not(:focus-within) .composer-hint.shortcut {
+	visibility: hidden;
 }
 
 /* In a narrow running session, pair the agent with the tools and the model with the send buttons. */

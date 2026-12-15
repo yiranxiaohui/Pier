@@ -127,7 +127,13 @@
 	text-align: left;
 }
 
-.running-agents-toggle .attention {
+.session-waiting {
+	flex: none;
+	color: var(--warning);
+	font-size: 11px;
+}
+
+.running-agents-toggle .session-waiting {
 	grid-area: 2 / 2 / auto / -1;
 	justify-self: start;
 }
@@ -160,33 +166,57 @@
 }
 
 .running-agent-list {
-	max-height: min(176px, 30vh);
+	/* Reserve whole rows as the window shrinks, leaving room for the workspace tree. */
+	--agent-height: 45px;
+	max-height: calc(6 * var(--agent-height));
 	overflow-y: auto;
-	padding-top: 2px;
+	scroll-snap-type: y proximity;
+}
+
+@media (max-height: 740px) {
+	.running-agent-list {
+		max-height: calc(5 * var(--agent-height));
+	}
+}
+
+@media (max-height: 620px) {
+	.running-agent-list {
+		max-height: calc(4 * var(--agent-height));
+	}
+}
+
+@media (max-height: 510px) {
+	.running-agent-list {
+		max-height: calc(3 * var(--agent-height));
+	}
 }
 
 .running-agent-row {
 	width: 100%;
+	height: var(--agent-height);
+	scroll-snap-align: start;
 	justify-content: flex-start;
 	gap: 8px;
-	margin: 1px 0;
-	padding: 6px 8px;
+	padding: 0 8px;
 	border: none;
 	border-radius: 8px;
 	background: transparent;
+	color: var(--text-faint);
 	text-align: left;
 	font-weight: 400;
 }
 
-.running-agent-row.selected {
+.running-agent-row[aria-current] {
 	background: var(--bg-active);
-	box-shadow: var(--highlight);
+	color: var(--text);
+	box-shadow: inset 2px 0 var(--accent);
 }
 
 .running-agent-text {
 	display: flex;
 	flex: 1;
 	flex-direction: column;
+	gap: 1px;
 	min-width: 0;
 }
 
@@ -202,26 +232,13 @@
 	color: var(--text);
 }
 
+.running-agent-row[aria-current] .running-agent-title {
+	font-weight: 550;
+}
+
 .running-agent-location {
 	font-size: 11px;
 	color: var(--text-faint);
-}
-
-.running-agent-meta {
-	display: flex;
-	flex: none;
-	flex-direction: column;
-	align-items: flex-end;
-	gap: 2px;
-}
-
-.running-agent-status {
-	font-size: 10px;
-	color: var(--accent-text);
-}
-
-.running-agent-status.attention {
-	color: var(--warning);
 }
 
 .sidebar-section-title {
@@ -441,12 +458,6 @@
 	-webkit-line-clamp: 2;
 	white-space: normal;
 	overflow-wrap: anywhere;
-}
-
-.session-waiting {
-	flex: none;
-	color: var(--warning);
-	font-size: 11px;
 }
 
 .session-actions {

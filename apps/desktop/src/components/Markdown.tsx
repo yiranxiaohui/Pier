@@ -62,6 +62,7 @@ export function CopyButton({
 			type="button"
 			className={`copy-button${iconOnly ? " icon-only" : ""}${copied ? " copied" : ""}`}
 			title={iconOnly ? label : undefined}
+			aria-label={iconOnly ? label : undefined}
 			onClick={() => {
 				void navigator.clipboard.writeText(typeof text === "function" ? text() : text).then(() => {
 					setCopied(true);
