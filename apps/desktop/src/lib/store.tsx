@@ -287,6 +287,8 @@ const NO_PAGE = {
 	hostHubOpen: false,
 	usageOpen: false,
 	studioOpen: false,
+	imageStudioOpen: false,
+	imageStudioInput: undefined,
 } as const;
 /**
  * Chats no longer live whose state is kept in memory: opening one again shows it at once and
@@ -453,6 +455,8 @@ export interface AppState {
 	usageOpen: boolean;
 	/** The Agent studio, an animated view of what every agent does, is on screen. */
 	studioOpen: boolean;
+	imageStudioOpen: boolean;
+	imageStudioInput?: string;
 	usageRange: UsageRange;
 	/** Token usage of each computer, by node. */
 	usageData: Record<string, UsageNodeData>;
@@ -923,6 +927,7 @@ export class PierStore {
 			taskData: {},
 			usageOpen: false,
 			studioOpen: false,
+			imageStudioOpen: false,
 			usageRange: "7d",
 			usageData: {},
 			host: { state: "starting", restarts: 0, generation: 0 },
@@ -3499,6 +3504,7 @@ export class PierStore {
 			scheduledTasksOpen: false,
 			usageOpen: false,
 			studioOpen: false,
+			imageStudioOpen: false,
 			selectedWorkspaceId: session.workspaceId,
 			selectedSessionId: session.id,
 			newChat: undefined,
@@ -3895,6 +3901,16 @@ export class PierStore {
 	}
 
 	// ---- Agent studio ------------------------------------------------------------------------
+
+	openImageStudio(src?: string): void {
+		this.set({ ...NO_PAGE, imageStudioOpen: true, imageStudioInput: src });
+	}
+
+	takeImageStudioInput(): string | undefined {
+		const src = this.state.imageStudioInput;
+		if (src) this.set({ imageStudioInput: undefined });
+		return src;
+	}
 
 	openStudio(): void {
 		this.set({ ...NO_PAGE, studioOpen: true });

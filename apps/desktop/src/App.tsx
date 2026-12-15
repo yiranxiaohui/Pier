@@ -6,6 +6,7 @@ import { Welcome, WorkspaceHome } from "./components/Home.tsx";
 import { HostHub } from "./components/HostHub.tsx";
 import { HostBanner } from "./components/HostPanels.tsx";
 import { IconAlert, IconInfo, IconMessage, IconX } from "./components/Icons.tsx";
+import { ImageStudioPage } from "./components/ImageStudio.tsx";
 import { AuthDialog } from "./components/ModelsPanel.tsx";
 import { NavigationRail } from "./components/NavigationRail.tsx";
 import { NewChatView } from "./components/NewChat.tsx";
@@ -103,6 +104,7 @@ export function App() {
 	const hosts = useAppState((s) => s.hostHubOpen);
 	const usage = useAppState((s) => s.usageOpen);
 	const studio = useAppState((s) => s.studioOpen);
+	const images = useAppState((s) => s.imageStudioOpen);
 	const sidebar = useAppState((s) => s.sidebar);
 	const sidebarWidth = useAppState((s) => s.sidebarWidth);
 	const screen = useScreenWorkspace();
@@ -122,7 +124,7 @@ export function App() {
 	// Ctrl/⌘+Shift+E and Ctrl/⌘+Shift+G open (or hide) the file and source control views, as in editors; Ctrl/⌘+B the sidebar;
 	// Ctrl+` the terminal tab (Ctrl on macOS too, as in editors: ⌘+` cycles windows there).
 	useEffect(() => {
-		if (settings || scheduled || hosts || usage || studio) return;
+		if (settings || scheduled || hosts || usage || studio || images) return;
 		const onKey = (e: KeyboardEvent) => {
 			if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "`") {
 				// The right-hand panel, and so its terminal tab, belongs to a workspace on screen.
@@ -145,14 +147,16 @@ export function App() {
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [store, settings, scheduled, hosts, usage, studio, screenWorkspace, hasTerminals, canOpenTerminal]);
+	}, [store, settings, scheduled, hosts, usage, studio, images, screenWorkspace, hasTerminals, canOpenTerminal]);
 
 	return (
 		<div className="window">
 			<TitleBar />
 			<div className="window-body">
 				<NavigationRail />
-				{hosts ? (
+				{/* Preserve the draft and any in-flight generation while visiting other pages. */}
+				<ImageStudioPage active={images} composerKey={screen.composerKey} footer={<StatusBar />} />
+				{images ? null : hosts ? (
 					<HostHub footer={<StatusBar />} />
 				) : scheduled ? (
 					<ScheduledTasksPage footer={<StatusBar />} />
@@ -180,7 +184,7 @@ export function App() {
 						<StatusBar />
 					</div>
 				)}
-				<SidePanel hidden={!!settings || scheduled || hosts || usage || studio} {...screen} />
+				<SidePanel hidden={!!settings || scheduled || hosts || usage || studio || images} {...screen} />
 			</div>
 			<Toasts />
 			<AuthDialog />

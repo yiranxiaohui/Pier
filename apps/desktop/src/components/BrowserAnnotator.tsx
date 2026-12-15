@@ -1,14 +1,11 @@
 import type { BrowserImage } from "@pier/protocol";
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
+import { type ReactNode, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import type { Rect } from "../lib/browser-context.ts";
+import { drawStrokes, type Stroke } from "../lib/image-strokes.ts";
 
 export type AnnotationTool = "select" | "region" | "draw" | "erase";
 
-/** A freehand mark on the screenshot, in its pixels. */
-export interface Stroke {
-	points: Array<{ x: number; y: number }>;
-	width: number;
-}
+export type { Stroke } from "../lib/image-strokes.ts";
 
 export const STROKE_COLOR = "#ef4444";
 /** On screen, whatever the screenshot's scale. */
@@ -53,13 +50,15 @@ function near(stroke: Stroke, point: { x: number; y: number }, radius: number): 
  */
 export function BrowserAnnotator({
 	shot,
+	brushSize = STROKE_PX,
 	tool,
 	region,
 	strokes,
 	onRegion,
 	onStrokes,
 }: {
-	shot: BrowserImage;
+	shot: BrowserImage | { width: number; height: number; preview: ReactNode };
+	brushSize?: number;
 	tool: Exclude<AnnotationTool, "select">;
 	region?: Rect | undefined;
 	strokes: Stroke[];
@@ -102,7 +101,7 @@ export function BrowserAnnotator({
 		pointer.current = e.pointerId;
 		const point = toImage(e);
 		if (tool === "region") setDrag({ from: point, to: point });
-		else if (tool === "draw") setDrawing({ points: [point], width: STROKE_PX / placed.scale });
+		else if (tool === "draw") setDrawing({ points: [point], width: brushSize / placed.scale });
 		else latest.current = erase(point, latest.current);
 	};
 	const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -165,7 +164,11 @@ export function BrowserAnnotator({
 					viewBox={`0 0 ${shot.width} ${shot.height}`}
 					aria-hidden="true"
 				>
-					<image href={`data:${shot.mimeType};base64,${shot.data}`} width={shot.width} height={shot.height} />
+					{"preview" in shot ? (
+						shot.preview
+					) : (
+						<image href={`data:${shot.mimeType};base64,${shot.data}`} width={shot.width} height={shot.height} />
+					)}
 					{all.map((stroke, i) => (
 						<path
 							// biome-ignore lint/suspicious/noArrayIndexKey: strokes are only appended or removed.
@@ -220,18 +223,7 @@ export async function renderAnnotated(
 	context.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
 	context.translate(-crop.x, -crop.y);
 	context.strokeStyle = STROKE_COLOR;
-	context.lineCap = "round";
-	context.lineJoin = "round";
-	for (const stroke of strokes) {
-		const [first, ...rest] = stroke.points;
-		if (!first) continue;
-		context.lineWidth = stroke.width;
-		context.beginPath();
-		context.moveTo(first.x, first.y);
-		if (!rest.length) context.lineTo(first.x + 0.01, first.y);
-		for (const p of rest) context.lineTo(p.x, p.y);
-		context.stroke();
-	}
+	drawStrokes(context, strokes);
 	let url = canvas.toDataURL("image/png");
 	let mimeType = "image/png";
 	// Keep large captures small enough for the model's request.

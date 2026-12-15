@@ -1,4 +1,4 @@
-# Pier 协议 v1.88
+# Pier 协议 v1.89
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -900,6 +900,22 @@ Linux 读取 `/proc`，macOS 执行固定 `ps` 查询，Windows 使用 PowerShel
 所有 TCP 流属于创建它的连接，其他连接访问时为 `NOT_FOUND`，关闭返回 `false`。每台 Host 最多 128 流，每条连接最多 64 流；每流读缓冲达到 512 KiB 后暂停套接字读取，低于 256 KiB 后继续。写入等待 Node 流回调后确认。客户端通过流背压按需读取，保持 HTTP(S)、WebSocket 和半关闭语义。连接断开 / Host 关闭时销毁所有所属套接字；目标连接断开或设备吊销时，本地回环监听器和独立浏览器也被清理。
 
 浏览器仅由本地客户端显式启动，`controlled` 默认关闭；网络方式启动独立浏览器本身不授予协议控制权限。独立浏览器配置按主机保存在本机 `browser-profiles`，配置目录由主机 ID 的 SHA-256 派生，浏览器控制不监听 TCP 调试端口。代理保持目标 origin，由远程 Host 解析域名与连接目标；关闭 QUIC 并限制 WebRTC 的非代理 UDP，覆盖 HTTP(S) / WebSocket 流量，不承诺系统级 VPN 语义。审计只记录连接目标 / 端口、工作区和动作名，不记录网页数据、输入、脚本或截图。
+
+### 图片工作室（1.89）
+
+以下方法仅供本机桌面连接调用。图片和提示词不写入 Host 会话或事件日志。
+
+| 方法 | 参数 | 返回和行为 |
+| --- | --- | --- |
+| `imageStudio.providers` | – | 返回本机图片服务数组。每项含 `id`、`name`、`baseUrl`、`models`、`requestBase64` 和 `hasApiKey`，不含密钥 |
+| `imageStudio.saveProvider` | `{ id, name, baseUrl, models, requestBase64, apiKey? }` | 按 ID 保存服务，返回更新后的服务列表。省略密钥只在地址不变时保留原值，空串清除。地址禁止内嵌凭据、查询参数和片段 |
+| `imageStudio.removeProvider` | `{ id }` | 删除服务和密钥，返回剩余服务列表 |
+| `imageStudio.create` | `{ id, providerId, baseUrl, model, prompt, size, quality, source?: { data, mimeType, mask? } }` | 返回一张 `{ data, mimeType }`。校验服务地址和模型仍匹配已保存的配置。无原图用 JSON 请求 `/images/generations`，有原图用 multipart 请求 `/images/edits`，字段为 `image` 和可选 `mask` |
+| `imageStudio.cancel` | `{ id }` | 仅取消这条连接的匹配请求，返回 `{ cancelled }` |
+
+`size` 可选 `auto`、`1024x1024`、`1536x1024`、`1024x1536`、`1536x864`、`864x1536`。`quality` 可选 `auto`、`low`、`medium`、`high`。选 `auto` 时省略相应字段。`requestBase64` 为真时显式传 `response_format=b64_json`。Host 只从服务同源地址下载图片，不附带 API Key，不跟随重定向。
+
+`data` 和 `mask` 使用标准 Base64。图片限 PNG、JPEG 或 WebP，解码后文件最多 10 MiB，最多 16,777,216 像素。蒙版必须与原图同尺寸，为小于 4 MiB 的 PNG，透明处表示编辑区域。同一连接最多一个请求，整个 Host 最多四个，请求超时 5 分钟，断开连接时取消。
 
 ### 语音输入（1.46）
 

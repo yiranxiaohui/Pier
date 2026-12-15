@@ -2,6 +2,7 @@ import {
 	type KeyboardEvent,
 	type MouseEvent,
 	type PointerEvent,
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -9,6 +10,7 @@ import {
 	useState,
 } from "react";
 import { clampZoom, wheelZoomFactor } from "../lib/document-preview.ts";
+import { canEditImage } from "../lib/image-library.ts";
 import {
 	doubleClickZoom,
 	fitImageScale,
@@ -17,7 +19,24 @@ import {
 	PIXELATED_ZOOM,
 	stepImageZoom,
 } from "../lib/image-zoom.ts";
+import { useStore } from "../lib/store.tsx";
 import { DocumentToolbar, ZoomControls } from "./DocumentToolbar.tsx";
+import { IconImage } from "./Icons.tsx";
+
+function EditInStudio({ src }: { src: string }) {
+	const store = useStore();
+	return (
+		<button
+			type="button"
+			className="ghost icon"
+			title="在图片工作室中编辑"
+			aria-label="在图片工作室中编辑"
+			onClick={() => store.openImageStudio(src)}
+		>
+			<IconImage size={15} />
+		</button>
+	);
+}
 
 /** The space around the image, as `.image-preview-canvas` pads it. */
 const GUTTER = 16;
@@ -54,7 +73,7 @@ const overflows = (element: HTMLElement) =>
  * double-click (100% at the pointer, and back), or + / − / 0 / 1 once focused. A zoomed-in image
  * scrolls, and can be dragged around with the mouse.
  */
-export function ImagePreview({ src, alt }: { src: string; alt: string }) {
+export function ImagePreview({ src, alt, actions }: { src: string; alt: string; actions?: ReactNode }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
 	/** The image's own size in pixels, known once it has loaded. */
@@ -269,6 +288,7 @@ export function ImagePreview({ src, alt }: { src: string; alt: string }) {
 		<div className="document-preview image-preview">
 			<DocumentToolbar>
 				<span className="image-preview-size">{size ? `${size.width} × ${size.height}` : null}</span>
+				{actions ?? (canEditImage(src) ? <EditInStudio src={src} /> : null)}
 				<span className="document-toolbar-spacer" />
 				<ZoomControls
 					scale={scale}

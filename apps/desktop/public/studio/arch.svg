@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500">
+  <title>海边的拱门和泳池</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#4aafbe"/><stop offset="1" stop-color="#c9eadc"/></linearGradient>
+    <linearGradient id="wall" x2=".9" y2=".2"><stop stop-color="#e99866"/><stop offset="1" stop-color="#ffd5a4"/></linearGradient>
+    <linearGradient id="pool" x2=".35" y2=".9"><stop stop-color="#16828b"/><stop offset="1" stop-color="#5dd2cb"/></linearGradient>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3" stitchTiles="stitch"/></filter>
+    <path id="leaf" d="M0 0q64-55 151-5Q95-21 0 0M6-5l26-20-9 24L52-29 36 3 73-25 51 6 93-26 69 9l40-26-17 26 34-20-11 14 38-9q-58-48-147 1"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h400v300H0z"/>
+  <path fill="#fff4cd" d="M45 173l56-4q25-28 43-4l70 8zm118 34 53-8 15 1q35-26 56 2l53 5z"/>
+  <path fill="#3995a4" d="M0 240h400v67H0z"/>
+  <path fill="#206377" d="M0 235l100-12 36 8 28 5 18 6H0zm400-23-99 11-33 12-51 5h183z"/>
+  <path d="M180 246h32l-8 4h-18z" fill="#225364"/><path d="M199 244v-25l-15 25zm2 0v-17l8 17z" fill="#fffbdb"/>
+  <path fill="#fff1ca" d="M0 272h400v228H0z"/>
+  <path fill="#c06e52" d="M0 0h400v311H271V168c0-107-168-107-168 0v117H0Z"/>
+  <path fill="url(#wall)" d="M0 0h400v372H289V166a109 109 0 0 0-218 0v195H0Z"/>
+  <path fill="#fff0ca" d="M0 0h400v11L279 110q-26-56-100-55C110 55 69 107 69 164v200L0 393Z"/>
+  <path fill="#f6bd8a" d="M0 230l69-43v177L0 395zm289-94L400 51v199l-111 43z"/>
+  <path d="M132 272h141l8 11H126v9h163v11H120v9h169v13H108v11h181v15H90v12h199v17H68v14h220v19H50v18h240v24H48" fill="#dc8761"/>
+  <path d="M132 272h141l-2 6H128zm-12 20h169v4H113zm-12 20h181v6H100zm-18 24h199v8H78zm-22 27h221v10H51zm-18 31h239v11H22zm-18 37h257v14H0z" fill="#fff3d1"/>
+  <path d="M133 272L0 404v96h309V273h-38v144H41z" fill="#fff0cd"/>
+  <path fill="url(#pool)" d="M271 273h14v153h97l18 74H0v-73h34z"/>
+  <path d="M278 279l10 148h76l36 73h-68l13-18-49-14 18-20-53-11 14-31-14-14 16-22-3-24 6-16z" fill="#17818e"/>
+  <path d="M0 312l48 35 132 21-77 24-61 55H0z" fill="#c17855" opacity=".6"/>
+  <g stroke="#e5fff0" fill="none" stroke-width="2.4" opacity=".68">
+    <path d="M0 477l75-5 35-13 30 3 11 12 102-8 35-16 61 9M98 500l42-14 12-12 47 6 14 20m70-63 36 31 81-3M122 409l15 8 32-5 25 4 14 13-19 11-72 3-15 11M213 374l33-4 20 18-44 5-19 13"/>
+  </g>
+  <g fill="#11474a">
+    <use href="#leaf" transform="translate(-15 16) rotate(15) scale(1.4)"/><use href="#leaf" transform="translate(-9 2) rotate(39) scale(1.55)"/><use href="#leaf" transform="translate(-7 -16) rotate(69) scale(1.8)"/><use href="#leaf" transform="translate(8 -15) rotate(7) scale(1.5)"/>
+  </g>
+  <path fill="#fff4cc" d="M289 355L400 204v240l-111-17Z"/>
+  <path d="M400 240c-38 40-87 126-98 183l35 6c3-58 35-100 63-130z" fill="#f6bd8a"/>
+  <path d="M0 0H400V500H0z" filter="url(#grain)" opacity=".15" style="mix-blend-mode:multiply"/>
+</svg>

@@ -1,8 +1,9 @@
 import { type MouseEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { canEditImage } from "../lib/image-library.ts";
 import { useStore } from "../lib/store.tsx";
 import { ContextMenu, type ContextMenuPosition, contextMenuPosition } from "./ContextMenu.tsx";
-import { IconCopy, IconDownload, IconX } from "./Icons.tsx";
+import { IconCopy, IconDownload, IconImage, IconX } from "./Icons.tsx";
 
 /** The right-click menu of a chat image (`src` is a data URL): copy or save it. */
 function useImageMenu(src: string) {
@@ -18,6 +19,11 @@ function useImageMenu(src: string) {
 			label="图片"
 			stayOnScroll
 			items={[
+				canEditImage(src) && {
+					label: "在图片工作室中编辑",
+					icon: <IconImage size={14} />,
+					onSelect: () => store.openImageStudio(src),
+				},
 				{ label: "复制图片", icon: <IconCopy size={14} />, onSelect: () => void store.copyImage(src) },
 				{ label: "保存图片…", icon: <IconDownload size={14} />, onSelect: () => void store.saveImage(src) },
 			]}

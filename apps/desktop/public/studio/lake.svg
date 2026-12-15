@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500">
+  <title>雪山与夕阳下的帆船</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#c46864"/><stop offset=".5" stop-color="#ffb580"/><stop offset="1" stop-color="#ffe9ad"/></linearGradient>
+    <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#f7af83"/><stop offset=".24" stop-color="#649c96"/><stop offset="1" stop-color="#143d48"/></linearGradient>
+    <linearGradient id="hill" x2="0" y2="1"><stop stop-color="#263850"/><stop offset="1" stop-color="#828598"/></linearGradient>
+    <path id="pine" d="M0 0l-7 23 4-1-9 18 6-2-12 20 9-3-12 18 18-4v25h5V68l17 5-11-19 9 4L6 38l6 2-9-18 4 1z"/>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".58" numOctaves="3" stitchTiles="stitch"/></filter>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h400v301H0z"/>
+  <circle cx="261" cy="160" r="79" fill="#fff3c8"/>
+  <path fill="#ffe2ae" d="M0 98l58-4 6-7 21 1 12 5 38 1 11 3 68 3H0zm212 35 93-7 22-11 41 4 32-3v17zM0 165l144-5 38 5z" opacity=".7"/>
+  <path d="M0 233l46-12 57-24 41 11 59 38 84-47 19 10 34-14 60-23v134H0z" fill="#d98270"/>
+  <path d="M-20 268Q60 231 144 134l9 3 11-4 18 6 16 18Q287 240 395 264v49H0Z" fill="url(#hill)"/>
+  <path d="M34 237Q97 193 144 134l9 3 11-4 18 6 16 18 74 60-66-37 16 20-31-26 13 24-39-47-8 23-7-10-15 23 3-24-32 43 12-29z" fill="#ffecd3"/>
+  <path d="M164 133l18 6 16 18 90 71-60-34 9 17-45-38 24 39z" fill="#ffb384"/>
+  <path d="M0 207l62 35 35-1 45 21 61 26 50 3H0z" fill="#2e5b66"/>
+  <path d="M400 210l-64 17-68 39-76 17-66 13h274Z" fill="#40757a"/>
+  <path fill="url(#lake)" d="M0 289h400v211H0z"/>
+  <path fill="#ffe4ab" d="M0 289h373l-106 5 51 2-119 3 35 3-50 2 104 2-70 2 64 3-76 2 61 2-57 2 49 2-32 3 43 3-21 2 27 3-60-1 22-2-59-3 49-2-53-4 14-5-95-1 76-4-84-1 79-6-95-3 33-4H0z"/>
+  <path fill="#123c47" d="M0 236q19-15 52 12t92 38l48 6H0zm400 18-61 22-66 13h127z"/>
+  <g fill="none" stroke-linecap="round"><path stroke="#ffddaa" opacity=".75" stroke-width="2" d="M25 322h83m-32 4h64m-12 11h35m45 4h47m-34 7h65m-94 6h32m86-38h55m-83 13h45m15 15h39m-65 24h84m-310 4h63m4 18h69m44 8h57m-121 7h57"/><path stroke="#0d4556" stroke-width="4" d="M139 378h44m42-4h103m-57 5h32m-187-28h24m-94 57h173m44 10h90m-157 15h116"/></g>
+  <path d="M197 358h84l-20 13h-54z" fill="#292532"/><path d="m205 358 31-10 35 10z" fill="#dd4d2b"/>
+  <path d="M240 357v-61l-28 55zm4-1v-45l20 42z" fill="#fff0ce"/>
+  <g fill="#092c37">
+    <path d="M0 348l38 37 59 19 45 40 104 56H0zM400 395l-40 46-70 25-47 34h157z"/>
+    <use href="#pine" transform="translate(20 181) scale(2.5)"/><use href="#pine" transform="translate(65 274) scale(1.7)"/><use href="#pine" transform="translate(100 357) scale(.88)"/><use href="#pine" transform="translate(140 400) scale(.9)"/><use href="#pine" transform="translate(386 275) scale(2.2)"/><use href="#pine" transform="translate(337 368) scale(1.3)"/><use href="#pine" transform="translate(310 429) scale(.7)"/>
+  </g>
+  <path d="M60 59q13 1 17 10 6-13 24-13M113 43q9 1 12 7 2-7 16-9M106 78q7-1 11 5 4-7 14-7" stroke="#513d46" fill="none" stroke-width="2"/>
+  <path d="M0 0H400V500H0z" filter="url(#grain)" opacity=".16" style="mix-blend-mode:multiply"/>
+</svg>

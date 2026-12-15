@@ -7,6 +7,7 @@ export * from "./events.ts";
 export * from "./fingerprint.ts";
 export * from "./frames.ts";
 export * from "./handoff.ts";
+export * from "./image-studio.ts";
 export * from "./methods.ts";
 export * from "./ports.ts";
 export * from "./processes.ts";

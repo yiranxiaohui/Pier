@@ -61,6 +61,7 @@ import { absoluteHostDirectory, listHostDirectories, listHostDrives } from "./ho
 import { hostFileTarget } from "./host-files.ts";
 import { HostProcessManager } from "./host-processes.ts";
 import { HostStatsSampler } from "./host-stats.ts";
+import { ImageStudioService } from "./image-studio.ts";
 import { errorMessage, type ManagedSession, runtimeName } from "./managed-session.ts";
 import { ModelPriceSync } from "./model-price-sync.ts";
 import {
@@ -696,6 +697,7 @@ function toProtocolError(error: unknown): PierProtocolError {
  * to any number of connections, independent of the transport.
  */
 export class PierHost implements RequestHandler {
+	readonly imageStudio: ImageStudioService;
 	readonly speech: SpeechService;
 	readonly pierDir: string;
 	readonly config: ConfigStore;
@@ -755,6 +757,7 @@ export class PierHost implements RequestHandler {
 		this.pierDir = options.pierDir ?? defaultPierDir();
 		mkdirSync(this.pierDir, { recursive: true, mode: 0o700 });
 		this.config = new ConfigStore(configPath(this.pierDir));
+		this.imageStudio = new ImageStudioService(join(this.pierDir, "image-studio.json"));
 		this.speech = new SpeechService(join(this.pierDir, "speech.json"));
 		this.env = env;
 		this.localToken = options.localToken;
@@ -1098,6 +1101,7 @@ export class PierHost implements RequestHandler {
 	}
 
 	disconnected(connection: Connection): void {
+		this.imageStudio.cancel(connection.connectionId);
 		this.speech.cancel(connection.connectionId);
 		this.portForwards.connectionClosed(connection);
 		this.browsers.connectionClosed(connection);
@@ -2274,6 +2278,13 @@ export class PierHost implements RequestHandler {
 				defaultModel: await this.providers.setDefault(params.provider, params.modelId),
 			}),
 
+			"imageStudio.providers": () => this.imageStudio.providers(),
+			"imageStudio.saveProvider": (_ctx, params) => this.imageStudio.saveProvider(params),
+			"imageStudio.removeProvider": (_ctx, params) => this.imageStudio.removeProvider(params.id),
+			"imageStudio.create": (ctx, params) => this.imageStudio.create(ctx.connection.connectionId, params),
+			"imageStudio.cancel": (ctx, params) => ({
+				cancelled: this.imageStudio.cancel(ctx.connection.connectionId, params.id),
+			}),
 			"speech.status": () => this.speech.status(),
 			"speech.configure": (_ctx, params) => this.speech.configure(params),
 			"speech.transcribe": (ctx, params) => this.speech.transcribe(ctx.connection.connectionId, params),
@@ -2539,6 +2550,7 @@ export class PierHost implements RequestHandler {
 		if (this.shuttingDown) return;
 		this.shuttingDown = true;
 		this.env.cancelDeferredLoad();
+		this.imageStudio.shutdown();
 		this.speech.shutdown();
 		this.portForwards.shutdown();
 		await this.browsers.shutdown();

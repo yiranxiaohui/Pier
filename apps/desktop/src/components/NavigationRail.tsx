@@ -10,6 +10,7 @@ import {
 	IconClock,
 	IconDownload,
 	IconHome,
+	IconImage,
 	IconLoader,
 	IconServer,
 	IconSettings,
@@ -37,7 +38,8 @@ export function NavigationRail() {
 	const hosts = useAppState((s) => s.hostHubOpen);
 	const usage = useAppState((s) => s.usageOpen);
 	const studio = useAppState((s) => s.studioOpen);
-	const workspacePage = !settings && !scheduled && !hosts && !usage && !studio;
+	const images = useAppState((s) => s.imageStudioOpen);
+	const workspacePage = !settings && !scheduled && !hosts && !usage && !studio && !images;
 	const agentsWaiting = useStudioAttention();
 	const unread = useAppState((s) => Object.values(s.taskData).some((data) => data.runs.some((run) => !run.read)));
 	const sidebar = useAppState((s) => s.sidebar);
@@ -57,7 +59,7 @@ export function NavigationRail() {
 
 	// Navigating away or completing an update dismisses the update card.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: every navigation change closes the card.
-	useEffect(() => setUpdateOpen(false), [settings, scheduled, hosts, usage, studio, pending]);
+	useEffect(() => setUpdateOpen(false), [settings, scheduled, hosts, usage, studio, images, pending]);
 
 	const utilities = (
 		<div className="navigation-utilities">
@@ -134,6 +136,16 @@ export function NavigationRail() {
 				>
 					<IconCat size={20} />
 					{agentsWaiting ? <span className="navigation-badge warning" /> : null}
+				</button>
+				<button
+					type="button"
+					className={`navigation-button${images ? " selected" : ""}`}
+					aria-label="图片工作室"
+					aria-current={images ? "page" : undefined}
+					title="图片工作室"
+					onClick={() => store.openImageStudio()}
+				>
+					<IconImage size={20} />
 				</button>
 				<button
 					type="button"

@@ -100,6 +100,7 @@ import {
 	type WorkspacePathTransferResult,
 	type WorkspaceUploadStart,
 } from "./domain.ts";
+import { ImageStudioMethodSchemas, type StudioImage, type StudioProvider } from "./image-studio.ts";
 import type { HostPorts, PortForward } from "./ports.ts";
 import type { HostProcesses } from "./processes.ts";
 import {
@@ -156,6 +157,7 @@ export const ClientInfoSchema = z.object({
 export const MethodParamsSchemas = {
 	...ResourceMethodSchemas,
 	...SpeechMethodSchemas,
+	...ImageStudioMethodSchemas,
 	"host.processes": z.object({}).optional(),
 	/** Signal one process, after verifying that its PID still has the listed start identity. */
 	"host.killProcess": z.object({
@@ -1100,6 +1102,11 @@ export function isMethodName(method: string): method is MethodName {
  * by running `pier` here (in a terminal, or through an agent in a workspace it set to auto-approve).
  */
 export const LOCAL_ONLY_METHODS: ReadonlySet<MethodName> = new Set([
+	"imageStudio.providers",
+	"imageStudio.saveProvider",
+	"imageStudio.removeProvider",
+	"imageStudio.create",
+	"imageStudio.cancel",
 	"portForward.open",
 	"portForward.list",
 	"portForward.close",
@@ -1144,6 +1151,11 @@ export interface SubscribeResult {
 }
 
 export interface MethodResults {
+	"imageStudio.providers": StudioProvider[];
+	"imageStudio.saveProvider": StudioProvider[];
+	"imageStudio.removeProvider": StudioProvider[];
+	"imageStudio.create": StudioImage;
+	"imageStudio.cancel": { cancelled: boolean };
 	"speech.status": SpeechStatus;
 	"speech.configure": SpeechStatus;
 	"speech.transcribe": { text: string };

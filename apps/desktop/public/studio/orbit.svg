@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500">
+  <title>飞向环形行星的小飞船</title>
+  <defs>
+    <linearGradient id="sky" x1=".7" y1="0" x2=".6" y2="1"><stop stop-color="#0c102e"/><stop offset=".64" stop-color="#342753"/><stop offset="1" stop-color="#69487a"/></linearGradient>
+    <linearGradient id="planet" x1=".9" y1=".1" x2=".2" y2=".92"><stop stop-color="#ffdf97"/><stop offset=".45" stop-color="#ff7741"/><stop offset=".8" stop-color="#c83b42"/><stop offset="1" stop-color="#681e4d"/></linearGradient>
+    <linearGradient id="moon" x2="1" y2=".4"><stop stop-color="#c7bcf1"/><stop offset="1" stop-color="#63499e"/></linearGradient>
+    <clipPath id="edge"><circle cx="0" cy="0" r="137"/></clipPath>
+    <path id="star" d="M0-12 2-2 9 0 2 2 0 12-2 2-9 0-2-2z" fill="#fff4e2"/>
+    <pattern id="dust" width="131" height="139" patternUnits="userSpaceOnUse">
+      <path d="M16 90h2m41-27h2m-19 53h2m47-18h2m-9-60h2m31 42h2m-98-60h2m28 14h1m64-33h2m-32 118h1" stroke="#e3dcff" stroke-width="2"/>
+    </pattern>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".53" numOctaves="3" stitchTiles="stitch"/></filter>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H400V500H0z"/>
+  <path fill="url(#dust)" d="M0 0H400V500H0z"/>
+  <g stroke="#c0a7eb" fill="none" opacity=".8">
+    <path d="M-40 153Q73 45 245-28M177 522q115-156 284-191M297 108l123-84m-116 95 66-43M6 388l61-47"/>
+    <path d="M0 440L170 287" stroke-width="3"/>
+  </g>
+  <use href="#star" x="65" y="136"/><use href="#star" x="214" y="51"/><use href="#star" x="340" y="351"/>
+  <use href="#star" x="276" y="427"/><use href="#star" x="307" y="66"/>
+  <circle cx="126" cy="86" r="33" fill="url(#moon)"/><path fill="#24204c" d="M119 54q46 16 7 65c40 0 47-68-7-65"/>
+  <g transform="translate(221 248) rotate(-29)">
+    <circle r="137" fill="url(#planet)"/>
+    <g clip-path="url(#edge)">
+      <path fill="#ffcc77" opacity=".55" d="M-118-99Q0-48 158-89v15Q0-39-118-88zm0 45Q22-9 153-63v32Q2 5-118-33zm-33 47Q-18 32 143-7v7Q8 45-151 4z"/>
+      <path d="M-155 20Q38 61 161 1v43q-45 50-309 15z" fill="#501944" opacity=".47"/>
+      <path d="M-38-140q-145 176 135 292h-245v-292z" fill="#581744" opacity=".47"/>
+      <path d="M-145 65q143 52 291-9m-266 34q120 41 247-9" stroke="#fc895b" stroke-width="6" opacity=".47" fill="none"/>
+    </g>
+    <g fill="none">
+      <path d="M-132-32C-370-13-251 53 0 47S345-15 132-32" stroke="#ffd892" stroke-width="17"/>
+      <path d="M-130-42C-426-4-291 74 0 65S442-17 130-42" stroke="#fa9169" stroke-width="5"/>
+      <path d="M-130-46C-447-1-332 88 0 79S488-29 130-46" stroke="#fbddbb" stroke-width="2"/>
+      <path d="M-134-24C-296-9-207 41 0 34S304-16 134-24" stroke="#fff2da" stroke-width="4"/>
+    </g>
+  </g>
+  <circle cx="339" cy="417" r="18" fill="url(#moon)"/>
+  <g transform="translate(103 405) rotate(51)">
+    <path d="M-9 26Q-10 64 0 134 11 58 9 26Z" fill="#ff7749"/>
+    <path d="M-5 26Q-6 54 0 91 5 59 5 26Z" fill="#fff5aa"/>
+    <path d="M-12 0q-20 8-16 39L0 18l28 21Q31 6 12 0" fill="#ff8654"/>
+    <path d="M0-51Q-25-19-13 26h26Q25-20 0-51" fill="#fff7df"/>
+    <path d="M0-51Q4-13 0 26h13Q25-20 0-51" fill="#b1b2eb"/>
+    <circle cy="-8" r="9" fill="#292647" stroke="#ff885a" stroke-width="3"/>
+    <path d="M-15 19h30" stroke="#f55736" stroke-width="5"/>
+  </g>
+  <path d="M0 0H400V500H0z" filter="url(#grain)" opacity=".25" style="mix-blend-mode:soft-light"/>
+</svg>

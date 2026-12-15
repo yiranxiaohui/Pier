@@ -8,7 +8,7 @@ const SENSITIVE_PATTERNS = [
 	/^\.env(\.(?!example$|sample$|template$|dist$)[^.]+)*$/i,
 	/^\.(netrc|pgpass|npmrc|pypirc|git-credentials)$/i,
 	/^(credentials|secrets?)(\.[\w-]+)?$/i,
-	/^auth\.json$/i,
+	/^(auth|image-studio)\.json$/i,
 ];
 
 export function isSensitiveFile(path: string): boolean {
