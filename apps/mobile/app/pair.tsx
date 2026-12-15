@@ -127,7 +127,7 @@ export default function Pair() {
 						<>
 							<View style={styles.intro}>
 								<Title style={styles.introTitle}>扫码配对</Title>
-								<Muted>扫描电脑上 Pier“手机与远程访问”中显示的二维码。</Muted>
+								<Muted>在电脑端 Pier 的「远程主机 → 本机 → 连接管理」中显示配对二维码，然后用手机扫描。</Muted>
 							</View>
 							{Platform.OS === "web" ? null : !permission ? (
 								<ActivityIndicator color={p.accent} />

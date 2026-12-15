@@ -57,7 +57,7 @@ export default function RootLayout() {
 						animation: "slide_from_right",
 					}}
 				>
-					<Stack.Screen name="index" options={{ title: "" }} />
+					<Stack.Screen name="index" options={{ title: "我的电脑", headerShown: false }} />
 					<Stack.Screen
 						name="pair"
 						options={{ title: "添加电脑", presentation: "modal", animation: "slide_from_bottom" }}
