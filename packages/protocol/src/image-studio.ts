@@ -6,6 +6,7 @@ export const STUDIO_IMAGE_PIXELS = 16_777_216;
 export const STUDIO_MASK_BYTES = 4 * 1024 * 1024 - 1;
 export const STUDIO_TIMEOUT_MS = 5 * 60_000;
 export const STUDIO_PROMPT_LIMIT = 32_000;
+export const STUDIO_MODEL_LIMIT = 100;
 
 const Id = z.string().min(1).max(128);
 const Model = z.string().trim().min(1).max(256);
@@ -26,7 +27,7 @@ export const StudioProviderSchema = z.object({
 	id: Id,
 	name: z.string().trim().min(1).max(80),
 	baseUrl: BaseUrl,
-	models: z.array(Model).min(1).max(100),
+	models: z.array(Model).min(1).max(STUDIO_MODEL_LIMIT),
 	/** Only for APIs that require an explicit response_format. */
 	requestBase64: z.boolean(),
 	/** Omission preserves a key only for an unchanged address. Empty removes it. */
@@ -54,7 +55,19 @@ const StudioImageSchema = z.object({
 });
 export type StudioImage = z.infer<typeof StudioImageSchema>;
 
+/** A draft connection can fetch its model list before saving a name or any model IDs. */
+export const StudioModelQuerySchema = StudioProviderSchema.pick({ baseUrl: true, apiKey: true }).extend({
+	providerId: Id.optional(),
+});
+export type StudioModelQuery = z.infer<typeof StudioModelQuerySchema>;
+export interface StudioModelOption {
+	id: string;
+	/** Only a hint for ordering the picker. Listing a model does not verify an edit or generation. */
+	hint: "declared" | "name" | "unknown";
+}
+
 export const ImageStudioMethodSchemas = {
+	"imageStudio.listModels": StudioModelQuerySchema,
 	"imageStudio.providers": z.object({}).optional(),
 	"imageStudio.saveProvider": StudioProviderSchema,
 	"imageStudio.removeProvider": z.object({ id: Id }),

@@ -62,6 +62,95 @@ describe("image studio", () => {
 		}
 	});
 
+	it("discovers NewAPI and OpenAI model IDs without changing saved settings or exposing the key", async () => {
+		const fetcher = vi.fn<typeof fetch>(async () =>
+			Response.json({
+				object: "list",
+				data: [
+					{ id: "chat" },
+					{ id: "gpt-image-2" },
+					{ id: "alias", supported_endpoint_types: ["openai"] },
+					{ id: "alias", supported_endpoint_types: ["openai", "image-generation"] },
+					{ id: "custom", architecture: { output_modalities: ["image"] } },
+					{ id: " DALL-E-3 " },
+					{ id: "image-embedding" },
+					"gpt-image-2",
+					null,
+					3,
+					{ id: " " },
+					{ id: provider.apiKey },
+					{ id: "invalid,model" },
+				],
+			}),
+		);
+		const studio = service(fetcher);
+		const before = readFileSync(file, "utf8");
+		expect(await studio.listModels({ providerId: provider.id, baseUrl: `${provider.baseUrl}/` })).toEqual([
+			{ id: "alias", hint: "declared" },
+			{ id: "custom", hint: "declared" },
+			{ id: "gpt-image-2", hint: "name" },
+			{ id: "DALL-E-3", hint: "name" },
+			{ id: "chat", hint: "unknown" },
+			{ id: "image-embedding", hint: "unknown" },
+		]);
+		expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+			`${provider.baseUrl}/models`,
+			expect.objectContaining({
+				method: "GET",
+				redirect: "error",
+				headers: expect.objectContaining({ Authorization: "Bearer test-secret" }),
+			}),
+		);
+		expect(readFileSync(file, "utf8")).toEqual(before);
+	});
+
+	it("uses a draft key but never forwards a saved key to a changed address or a cleared draft", async () => {
+		const fetcher = vi.fn<typeof fetch>(async () => Response.json(["custom-alias"]));
+		const studio = service(fetcher);
+		const lookup = { providerId: provider.id, baseUrl: provider.baseUrl };
+		expect(await studio.listModels({ baseUrl: provider.baseUrl, apiKey: "unsaved" })).toEqual([
+			{ id: "custom-alias", hint: "unknown" },
+		]);
+		await studio.listModels({ ...lookup, apiKey: "replacement" });
+		await studio.listModels({ ...lookup, apiKey: "" });
+		await studio.listModels({ ...lookup, baseUrl: `${provider.baseUrl}/other` });
+		await studio.listModels({ ...lookup, baseUrl: "https://different.example/v1" });
+		await studio.listModels({ ...lookup, providerId: "other" });
+		await studio.listModels(lookup);
+		expect(fetcher.mock.calls.map(([, opts]) => new Headers(opts?.headers).get("Authorization"))).toEqual([
+			"Bearer unsaved",
+			"Bearer replacement",
+			null,
+			null,
+			null,
+			null,
+			"Bearer test-secret",
+		]);
+	});
+
+	it("handles empty, oversized, failed and malformed model lists without echoing upstream data", async () => {
+		const fetcher = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({ data: [] }))
+			.mockResolvedValueOnce(new Response(provider.apiKey, { status: 401 }))
+			.mockResolvedValueOnce(new Response(provider.apiKey, { status: 404 }))
+			.mockResolvedValueOnce(new Response("x".repeat(4 * 1024 * 1024 + 1)))
+			.mockResolvedValueOnce(Response.json({ error: provider.apiKey }))
+			.mockResolvedValueOnce(new Response(provider.apiKey))
+			.mockRejectedValueOnce(new Error(provider.apiKey));
+		const studio = service(fetcher);
+		const lookup = { providerId: provider.id, baseUrl: provider.baseUrl };
+		expect(await studio.listModels(lookup)).toEqual([]);
+		for (const expected of ["HTTP 401", "HTTP 404", "4 MiB", "兼容的模型列表", "获取模型失败", "获取模型失败"]) {
+			const error = await studio.listModels(lookup).catch((e: Error) => e.message);
+			expect(error).toContain(expected);
+			expect(error).not.toContain(provider.apiKey);
+		}
+		expect(
+			ImageStudioMethodSchemas["imageStudio.listModels"].safeParse({ baseUrl: "https://host/v1?key=private" }).success,
+		).toBe(false);
+	});
+
 	it("keeps a private key only for the original address, rejecting stale selections", async () => {
 		const fetcher = vi.fn<typeof fetch>(async () => upstream());
 		const studio = service(fetcher);

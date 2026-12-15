@@ -1,4 +1,4 @@
-# Pier 协议 v1.89
+# Pier 协议 v1.90
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -907,6 +907,7 @@ Linux 读取 `/proc`，macOS 执行固定 `ps` 查询，Windows 使用 PowerShel
 
 | 方法 | 参数 | 返回和行为 |
 | --- | --- | --- |
+| `imageStudio.listModels`（1.90） | `{ baseUrl, providerId?, apiKey? }` | 请求 `GET <baseUrl>/models`，返回去重后的 `{ id, hint }[]`。按接口标注图片输出（`declared`）、名称匹配（`name`）、其他（`unknown`）排序。仅省略密钥且服务 ID 和地址均匹配时使用已保存的密钥，空串表示匿名请求。仅查询，不写入配置，不生成图片，不跟随重定向。超时 15 秒，响应最多 4 MiB，最多 20,000 个不同模型 |
 | `imageStudio.providers` | – | 返回本机图片服务数组。每项含 `id`、`name`、`baseUrl`、`models`、`requestBase64` 和 `hasApiKey`，不含密钥 |
 | `imageStudio.saveProvider` | `{ id, name, baseUrl, models, requestBase64, apiKey? }` | 按 ID 保存服务，返回更新后的服务列表。省略密钥只在地址不变时保留原值，空串清除。地址禁止内嵌凭据、查询参数和片段 |
 | `imageStudio.removeProvider` | `{ id }` | 删除服务和密钥，返回剩余服务列表 |

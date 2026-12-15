@@ -6,6 +6,8 @@ import {
 	STUDIO_MASK_BYTES,
 	STUDIO_TIMEOUT_MS,
 	type StudioImage,
+	type StudioModelOption,
+	type StudioModelQuery,
 	type StudioProvider,
 	StudioProviderSchema,
 	type StudioRequest,
@@ -25,15 +27,17 @@ function invalid(message: string): never {
 }
 
 /** Enforce byte limits while streaming, even for an untrusted Content-Length or compressed response. */
-async function readBody(response: Response, limit: number): Promise<Buffer> {
+async function readBody(response: Response, limit: number, kind: "image" | "models" = "image"): Promise<Buffer> {
 	if (!response.ok) {
 		await response.body?.cancel();
 		const hint =
-			response.status === 401 || response.status === 403
-				? "请检查 API Key 和模型权限"
-				: response.status === 429
-					? "请检查额度或稍后再试"
-					: "请检查服务地址、模型和所选参数";
+			kind === "models" && (response.status === 404 || response.status === 405)
+				? "请检查 Base URL，或手动填写模型 ID"
+				: response.status === 401 || response.status === 403
+					? "请检查 API Key 和模型权限"
+					: response.status === 429
+						? "请检查额度或稍后再试"
+						: "请检查服务地址、模型和所选参数";
 		invalid(`图片服务返回 HTTP ${response.status}，${hint}`);
 	}
 	const reader = response.body?.getReader();
@@ -46,11 +50,51 @@ async function readBody(response: Response, limit: number): Promise<Buffer> {
 		size += value.byteLength;
 		if (size > limit) {
 			await reader.cancel();
-			invalid("图片服务返回内容过大，请选择较小的尺寸");
+			invalid(kind === "models" ? "模型列表超过 4 MiB，请手动填写模型 ID" : "图片服务返回内容过大，请选择较小的尺寸");
 		}
 		chunks.push(value);
 	}
 	return Buffer.concat(chunks);
+}
+
+const IMAGE_NAME =
+	/(?:^|[/:._-])(?:image|imagen|dall-?e|flux|sdxl|stable-diffusion|recraft|ideogram|seedream|nano-banana)(?=$|[/:._-])/i;
+const IMAGE_ENDPOINTS = new Set([
+	"image-generation",
+	"image-edit",
+	"/images/generations",
+	"/images/edits",
+	"/v1/images/generations",
+	"/v1/images/edits",
+]);
+const RANK = { declared: 0, name: 1, unknown: 2 };
+
+function includesAny(list: unknown, match: (item: string) => boolean): boolean {
+	return Array.isArray(list) && list.some((value) => typeof value === "string" && match(value.toLowerCase()));
+}
+
+/** NewAPI advertises image-generation among the endpoint types. OpenAI usually only lists IDs.
+ * Keep every selectable alias, including IDs without a recognizable name or advertised capability. */
+function parseModels(body: unknown, key?: string): StudioModelOption[] {
+	const rows = Array.isArray(body) ? body : (body as { data?: unknown } | null)?.data;
+	if (!Array.isArray(rows)) invalid("未收到兼容的模型列表，请检查 Base URL 或手动填写模型 ID");
+	const found = new Map<string, StudioModelOption>();
+	for (const row of rows) {
+		const raw = typeof row === "string" ? row : row?.id;
+		if (typeof raw !== "string") continue;
+		const id = raw.trim();
+		if (!id || id.length > 256 || /[,，\r\n]/.test(id) || (key && id.includes(key))) continue;
+		const declared =
+			includesAny(row.supported_endpoint_types, (type) => IMAGE_ENDPOINTS.has(type)) ||
+			includesAny(row.architecture?.output_modalities ?? row.output_modalities, (type) => type === "image");
+		const hint = declared ? "declared" : IMAGE_NAME.test(id) && !/embedding/i.test(id) ? "name" : "unknown";
+		const existing = found.get(id);
+		if (!existing || RANK[hint] < RANK[existing.hint]) found.set(id, { id, hint });
+		// A response containing many short IDs can expand considerably in the protocol frame.
+		if (found.size > 20_000) invalid("模型列表过长，请缩小密钥的模型范围或手动填写");
+	}
+	if (rows.length && !found.size) invalid("列表没有可识别的模型 ID，请检查服务格式或手动填写");
+	return [...found.values()].sort((a, b) => RANK[a.hint] - RANK[b.hint]);
 }
 
 // Inspect the actual bytes, not a service-supplied content type or file extension.
@@ -118,6 +162,34 @@ export class ImageStudioService {
 
 	providers(): StudioProvider[] {
 		return this.read().map(({ apiKey, ...provider }) => ({ ...provider, hasApiKey: !!apiKey }));
+	}
+
+	/** Read-only discovery. Only the exact saved address can receive a stored key, never a redirect. */
+	async listModels(input: StudioModelQuery): Promise<StudioModelOption[]> {
+		const baseUrl = input.baseUrl.replace(/\/+$/, "");
+		const saved =
+			input.providerId && input.apiKey === undefined
+				? this.read().find((p) => p.id === input.providerId && p.baseUrl === baseUrl)
+				: undefined;
+		const key = input.apiKey ?? saved?.apiKey;
+		const signal = AbortSignal.timeout(15_000);
+		try {
+			const response = await this.fetcher(`${baseUrl}/models`, {
+				method: "GET",
+				signal,
+				redirect: "error",
+				headers: { Accept: "application/json", ...(key && { Authorization: `Bearer ${key}` }) },
+			});
+			const body = await readBody(response, 4 * 1024 * 1024, "models");
+			return parseModels(JSON.parse(body.toString("utf8")), key);
+		} catch (cause) {
+			if (cause instanceof PierProtocolError) throw cause;
+			invalid(
+				signal.aborted
+					? "获取模型超时，请稍后重试或手动填写"
+					: "获取模型失败，请检查网络、Base URL 和 /models 接口格式",
+			);
+		}
 	}
 
 	private write(settings: Settings[]) {

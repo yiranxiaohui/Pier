@@ -2278,6 +2278,7 @@ export class PierHost implements RequestHandler {
 				defaultModel: await this.providers.setDefault(params.provider, params.modelId),
 			}),
 
+			"imageStudio.listModels": (_ctx, params) => this.imageStudio.listModels(params),
 			"imageStudio.providers": () => this.imageStudio.providers(),
 			"imageStudio.saveProvider": (_ctx, params) => this.imageStudio.saveProvider(params),
 			"imageStudio.removeProvider": (_ctx, params) => this.imageStudio.removeProvider(params.id),

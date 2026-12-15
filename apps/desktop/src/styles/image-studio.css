@@ -576,3 +576,46 @@ button.im-idea:hover:not(:disabled) span {
 .im-panel > .im-control-stack {
 	gap: 16px;
 }
+
+.im-discovery {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+	padding: 10px;
+	font-weight: 400;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-lg);
+	background: var(--bg);
+	scroll-margin-block: 54px 100px;
+}
+.im-discovery .im-segments > button {
+	padding: 4px 10px;
+	font-size: 12px;
+}
+.im-discovery input {
+	width: 100%;
+	min-width: 0;
+}
+.im-discovery-list {
+	display: flex;
+	flex-direction: column;
+	max-height: min(24vh, 185px);
+	overflow: auto;
+}
+.im-discovery-list button.ghost {
+	justify-content: flex-start;
+	gap: 9px;
+	padding: 6px 8px;
+}
+.im-discovery-list button[aria-pressed="true"] {
+	background: var(--accent-soft);
+	color: var(--text);
+}
+.im-model-name {
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+.im-discovery-list small {
+	flex: none;
+	margin-left: auto;
+}

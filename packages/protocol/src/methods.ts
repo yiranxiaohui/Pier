@@ -100,7 +100,12 @@ import {
 	type WorkspacePathTransferResult,
 	type WorkspaceUploadStart,
 } from "./domain.ts";
-import { ImageStudioMethodSchemas, type StudioImage, type StudioProvider } from "./image-studio.ts";
+import {
+	ImageStudioMethodSchemas,
+	type StudioImage,
+	type StudioModelOption,
+	type StudioProvider,
+} from "./image-studio.ts";
 import type { HostPorts, PortForward } from "./ports.ts";
 import type { HostProcesses } from "./processes.ts";
 import {
@@ -1102,6 +1107,7 @@ export function isMethodName(method: string): method is MethodName {
  * by running `pier` here (in a terminal, or through an agent in a workspace it set to auto-approve).
  */
 export const LOCAL_ONLY_METHODS: ReadonlySet<MethodName> = new Set([
+	"imageStudio.listModels",
 	"imageStudio.providers",
 	"imageStudio.saveProvider",
 	"imageStudio.removeProvider",
@@ -1151,6 +1157,7 @@ export interface SubscribeResult {
 }
 
 export interface MethodResults {
+	"imageStudio.listModels": StudioModelOption[];
 	"imageStudio.providers": StudioProvider[];
 	"imageStudio.saveProvider": StudioProvider[];
 	"imageStudio.removeProvider": StudioProvider[];
