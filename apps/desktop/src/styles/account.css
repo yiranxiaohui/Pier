@@ -419,7 +419,7 @@ button.line-switch-track:hover:not(:disabled) {
 	height: 30px;
 	border-radius: 50%;
 	background: var(--accent);
-	color: #fff;
+	color: var(--on-color);
 	font-size: 13px;
 	font-weight: 600;
 }

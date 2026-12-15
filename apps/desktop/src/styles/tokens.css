@@ -4,68 +4,75 @@
 :root {
 	color-scheme: dark;
 
-	/* surfaces: a warm graphite, ink rather than steel, under ivory text. The chrome (rail,
-	   sidebar, status bar) sits darkest and each layer above it steps up evenly: panel, then cards
-	   and inputs, then menus. */
-	--bg-app: #0e0d0c;
-	--bg-nav: #0b0b0a;
-	--hero-wash: rgba(235, 231, 223, 0.03);
-	--bg: #181715;
-	--bg-elevated: #201f1c;
-	--bg-raised: #282724;
-	--bg-input: #1e1d1a;
-	--bg-code: #0f0e0d;
-	--bg-hover: rgba(255, 255, 255, 0.05);
-	--bg-active: rgba(255, 255, 255, 0.085);
-	--bubble: #292825;
+	/* Keep the dark swatch available in Settings even when light mode is selected. */
+	--dark-shell: #121315;
+	--dark-panel: #1a1b1e;
+	--dark-bubble: #2c3037;
+	--dark-accent: #a6c7ff;
+
+	/* Charcoal surfaces, from the navigation rail up to floating menus. */
+	--bg-app: var(--dark-shell);
+	--bg-nav: #101113;
+	--hero-wash: rgba(166, 199, 255, 0.04);
+	--bg: var(--dark-panel);
+	--bg-elevated: #222428;
+	--bg-raised: #2b2d32;
+	--bg-input: #24262b;
+	--bg-code: #141518;
+	--bg-hover: rgba(255, 255, 255, 0.055);
+	--bg-active: rgba(255, 255, 255, 0.09);
+	--bubble: var(--dark-bubble);
 
 	/* lines */
-	--border: rgba(255, 255, 255, 0.07);
-	--border-strong: rgba(255, 255, 255, 0.115);
-	/* 1px top highlight that gives raised surfaces a lit edge */
-	--highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+	--border: rgba(255, 255, 255, 0.08);
+	--border-strong: rgba(255, 255, 255, 0.14);
+	--highlight: inset 0 1px 0 rgba(255, 255, 255, 0.035);
 
 	/* text */
-	--text: #edebe6;
-	--text-muted: #aaa69e;
-	--text-faint: #928e86;
+	--text: #e5e7eb;
+	--text-muted: #b2b6bf;
+	--text-faint: #979da8;
 
-	/* brand & semantic: the accent is the ink itself, ivory here and near-black in the light
-	   theme, so the only colours on screen are the states (success, warning, danger). */
-	--accent: #ebe7df;
-	--accent-contrast: #1c1b19;
-	--accent-strong: #ffffff;
-	--accent-text: #ebe7df;
-	--accent-soft: rgba(235, 231, 223, 0.08);
-	--accent-ring: rgba(235, 231, 223, 0.32);
-	--brand-glow: rgba(235, 231, 223, 0.08);
+	/* A restrained blue for actions, selections and keyboard focus. */
+	--accent: var(--dark-accent);
+	--accent-contrast: #142033;
+	--accent-strong: #c4d9ff;
+	--accent-text: var(--dark-accent);
+	--accent-soft: rgba(139, 180, 255, 0.14);
+	--accent-ring: rgba(150, 190, 255, 0.53);
+	/* A solid focus edge needs more contrast than a selection behind text. */
+	--selection: rgba(112, 161, 255, 0.3);
+	--on-color: var(--accent-contrast);
+	--brand-glow: rgba(139, 180, 255, 0.12);
 	/* Brand mark without its tile: a white P and a mint prompt, as on the app icon. */
 	--logo-ink-start: #ffffff;
 	--logo-ink-end: #dcf4f7;
 	--logo-signal-start: #a2f4e6;
 	--logo-signal-end: #4edcc5;
-	--success: #3fb96f;
-	--success-soft: rgba(63, 185, 111, 0.13);
-	--danger: #f06464;
-	--danger-soft: rgba(240, 100, 100, 0.12);
-	--danger-line: rgba(240, 100, 100, 0.4);
-	--warning: #e9b44c;
-	--warning-soft: rgba(233, 180, 76, 0.12);
-	--warning-line: rgba(233, 180, 76, 0.45);
-	--info: #6aa4f0;
-	--info-soft: rgba(106, 164, 240, 0.12);
+	--success: #66c99a;
+	--success-soft: rgba(102, 201, 154, 0.13);
+	--danger: #ff8989;
+	--danger-soft: rgba(255, 137, 137, 0.12);
+	--danger-line: rgba(255, 137, 137, 0.4);
+	--warning: #edbd73;
+	--warning-soft: rgba(237, 189, 115, 0.12);
+	--warning-line: rgba(237, 189, 115, 0.45);
+	--info: #8cbcff;
+	--info-soft: rgba(140, 188, 255, 0.12);
+	--thinking-text: #c0a8ff;
+	--thinking-ring: rgba(192, 168, 255, 0.55);
 
 	/* code surfaces (--bg-code): tool output, diffs, code blocks, the file editor */
 	--code-text: #e6e8eb;
 	--code-muted: #b9bec8;
-	--code-faint: #8a8f9c;
-	--code-gutter: #5c6370;
+	--code-faint: #959ca8;
+	--code-gutter: #838a96;
 	--code-line: rgba(255, 255, 255, 0.06);
 	--code-tint: rgba(255, 255, 255, 0.03);
 	--code-hover: rgba(255, 255, 255, 0.07);
 	/* the file editor's status bar and the sticky file headers of a diff */
-	--code-bar: #1a1917;
-	--code-heading: #2a2825;
+	--code-bar: #1e2024;
+	--code-heading: var(--bg-raised);
 
 	/* diff */
 	--add: rgba(63, 185, 80, 0.15);
@@ -144,6 +151,8 @@
 	--accent-text: #1c1b19;
 	--accent-soft: rgba(40, 32, 20, 0.06);
 	--accent-ring: rgba(40, 32, 20, 0.25);
+	--selection: var(--accent-ring);
+	--on-color: #ffffff;
 	--brand-glow: rgba(40, 32, 20, 0.06);
 	/* On light surfaces the P takes the app icon's navy tile color and the prompt its teal. */
 	--logo-ink-start: #294775;
@@ -160,6 +169,8 @@
 	--warning-line: rgba(214, 158, 46, 0.5);
 	--info: #2f6fc4;
 	--info-soft: rgba(47, 111, 196, 0.08);
+	--thinking-text: #8b5cf6;
+	--thinking-ring: rgba(139, 92, 246, 0.45);
 	--code-text: #1c1b19;
 	--code-muted: #57534c;
 	--code-faint: #6e6a63;

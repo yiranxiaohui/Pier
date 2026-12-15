@@ -658,7 +658,7 @@ button.sidebar-update-info:hover:not(:disabled) {
 	height: 26px;
 	border-radius: 50%;
 	background: var(--accent);
-	color: #fff;
+	color: var(--on-color);
 	box-shadow: 0 2px 8px -2px var(--brand-glow);
 }
 

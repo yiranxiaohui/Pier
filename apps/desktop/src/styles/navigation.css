@@ -203,6 +203,11 @@ button.quota-tank-readout:hover:not(:disabled) {
 	transition: height 0.9s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Tone down the fill on charcoal without dimming the readout or utility icons. */
+:root[data-theme="dark"] .quota-tank-water {
+	opacity: 0.45;
+}
+
 .quota-tank-value {
 	position: relative;
 	display: inline-flex;

@@ -16,7 +16,7 @@
 	height: 38px;
 	border-radius: 11px;
 	background: var(--accent);
-	color: #fff;
+	color: var(--on-color);
 	box-shadow: 0 4px 16px var(--brand-glow);
 }
 

@@ -31,7 +31,7 @@ export interface Palette {
 	scrim: string;
 }
 
-/** Warm ink, as on the desktop: graphite and ivory here, paper and near-black in `light`. The
+/** Warm ink pairs graphite with ivory here and paper with near-black in `light`. The
  *  accent is the ink itself, so the only colours on screen are the states. */
 const dark: Palette = {
 	dark: true,
@@ -106,7 +106,7 @@ export const RADIUS = { sm: 6, md: 8, lg: 12, xl: 16, pill: 999 } as const;
 /** Keep list and settings content readable on tablets and the web preview. */
 export const PAGE = { width: "100%", maxWidth: 800, alignSelf: "center" } as const;
 
-/** Thinking-level labels use the same purple as the desktop, in both palettes. */
+/** Thinking-level labels use the same purple in both mobile palettes. */
 export const THINKING_COLOR = "#8b5cf6";
 
 /** Soft, layered card elevation (React Native's `boxShadow` works on every platform). */

@@ -155,12 +155,13 @@ function cssVar(name: string, fallback: string): string {
 
 function currentTheme(): ITheme {
 	const light = currentAppTheme() === "light";
+	const background = cssVar("--bg", light ? "#ffffff" : "#1a1b1e");
 	return {
-		background: cssVar("--bg", light ? "#ffffff" : "#111217"),
-		foreground: cssVar("--text", light ? "#1c1d22" : "#ececf1"),
-		cursor: cssVar("--accent", light ? "#1c1b19" : "#ebe7df"),
-		cursorAccent: cssVar("--bg", light ? "#ffffff" : "#111217"),
-		selectionBackground: cssVar("--accent-ring", light ? "rgba(40, 32, 20, 0.25)" : "rgba(235, 231, 223, 0.32)"),
+		background,
+		foreground: cssVar("--text", light ? "#1c1d22" : "#e5e7eb"),
+		cursor: cssVar("--accent", light ? "#1c1b19" : "#a6c7ff"),
+		cursorAccent: background,
+		selectionBackground: cssVar("--selection", light ? "rgba(40, 32, 20, 0.25)" : "rgba(112, 161, 255, 0.3)"),
 		scrollbarSliderBackground: light ? "rgba(0, 0, 0, 0.14)" : "rgba(255, 255, 255, 0.12)",
 		scrollbarSliderHoverBackground: light ? "rgba(0, 0, 0, 0.24)" : "rgba(255, 255, 255, 0.2)",
 		scrollbarSliderActiveBackground: light ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.26)",

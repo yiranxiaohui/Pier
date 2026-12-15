@@ -770,6 +770,7 @@ button.switch.on:hover:not(:disabled) {
 }
 
 button.switch.on .switch-thumb {
+	background: var(--on-color);
 	transform: translateX(16px);
 }
 
@@ -956,10 +957,11 @@ button.switch.on .switch-thumb {
 }
 
 .settings-theme-preview.dark {
-	--preview-bg: #16171b;
-	--preview-nav: #26272d;
-	--preview-card: #313238;
-	--preview-line: #5c5f69;
+	--preview-bg: var(--dark-panel);
+	--preview-nav: var(--dark-shell);
+	--preview-card: var(--dark-bubble);
+	--preview-line: #707682;
+	--preview-accent: var(--dark-accent);
 }
 
 .settings-theme-sidebar {
@@ -980,7 +982,7 @@ button.switch.on .switch-thumb {
 }
 
 .settings-theme-sidebar i:first-child {
-	background: #42b8a6;
+	background: var(--preview-accent, #42b8a6);
 }
 
 .settings-theme-window {
@@ -1293,10 +1295,11 @@ button.switch.on .switch-thumb {
 
 @media (prefers-color-scheme: dark) {
 	.settings-theme-preview.system {
-		--preview-bg: #16171b;
-		--preview-nav: #26272d;
-		--preview-card: #313238;
-		--preview-line: #5c5f69;
+		--preview-bg: var(--dark-panel);
+		--preview-nav: var(--dark-shell);
+		--preview-card: var(--dark-bubble);
+		--preview-line: #707682;
+		--preview-accent: var(--dark-accent);
 	}
 }
 

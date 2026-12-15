@@ -64,7 +64,7 @@ export function AppearanceSettings() {
 				<View style={[styles.swatch, { backgroundColor: p.accent }]} />
 				<View style={styles.brandText}>
 					<Text style={[styles.brandTitle, { color: p.text }]}>Pier 暖墨</Text>
-					<Muted>与桌面端一致的主题色</Muted>
+					<Muted>浅色用暖白，深色用暖石墨</Muted>
 				</View>
 				<Icon name="checkmark-circle" size={22} color={p.accentText} />
 			</View>

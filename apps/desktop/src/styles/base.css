@@ -13,7 +13,7 @@ body,
 }
 
 ::selection {
-	background: var(--accent-ring);
+	background: var(--selection);
 }
 
 button,

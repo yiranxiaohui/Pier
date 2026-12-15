@@ -576,7 +576,7 @@
 
 .round-button.stop:hover:not(:disabled) {
 	background: var(--danger);
-	color: #fff;
+	color: var(--on-color);
 }
 
 .composer-images {
@@ -963,12 +963,6 @@
 }
 
 /* ---- model & thinking picker (composer toolbar) ------------------------------------ */
-
-.composer-model-chip,
-.thinking-panel {
-	--thinking-text: #8b5cf6;
-	--thinking-ring: rgba(139, 92, 246, 0.45);
-}
 
 .composer-model-chip {
 	max-width: 100%;

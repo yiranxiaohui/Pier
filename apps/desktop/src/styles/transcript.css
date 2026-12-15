@@ -783,7 +783,7 @@ button.markdown-image {
 	margin-bottom: 18px;
 	border-radius: 18px;
 	background: var(--accent);
-	color: #fff;
+	color: var(--on-color);
 	box-shadow: 0 10px 30px var(--brand-glow);
 }
 
