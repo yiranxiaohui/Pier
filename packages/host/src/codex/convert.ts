@@ -1,4 +1,12 @@
-import type { ApprovalPolicy, ModelInfo, SubagentInfo, SubagentStatus, ThinkingLevel } from "@pier/protocol";
+import { contentText } from "@pier/chat-state";
+import {
+	type ApprovalPolicy,
+	handoffDisplayText,
+	type ModelInfo,
+	type SubagentInfo,
+	type SubagentStatus,
+	type ThinkingLevel,
+} from "@pier/protocol";
 import { additionDiff, hunksToDiff, parseUnifiedDiff } from "../runtimes/diff.ts";
 import type {
 	AssistantMessage,
@@ -278,6 +286,25 @@ export function toolResultFor(item: Json, streamedOutput?: string): ToolResultIn
 		default:
 			return { text: "" };
 	}
+}
+
+/**
+ * The latest prompts and replies from a descending summary page. Even a summary can
+ * contain images or many tool calls on older servers. Only send bounded text.
+ */
+export function previewTurns(turns: Json[]): TranscriptMessage[] {
+	const messages: TranscriptMessage[] = [];
+	for (const turn of turns.slice(0, 3).reverse()) {
+		const items = Array.isArray(turn.items) ? (turn.items as Json[]) : [];
+		const user = items.find((item) => item.type === "userMessage");
+		const reply = items.findLast((item) => item.type === "agentMessage");
+		const timestamp = typeof turn.startedAt === "number" ? turn.startedAt * 1000 : Date.now();
+		const prompt = clip(handoffDisplayText(contentText(user?.content)), 1024);
+		const text = clip(str(reply?.text), 4096);
+		if (prompt) messages.push({ role: "user", content: prompt, timestamp });
+		if (text) messages.push({ role: "assistant", content: [{ type: "text", text }], timestamp });
+	}
+	return messages;
 }
 
 /** Convert the turns of a stored Codex thread to pi messages. */

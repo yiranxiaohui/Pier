@@ -2130,16 +2130,35 @@ export class PierHost implements RequestHandler {
 				let session = this.pool.get(params.sessionId);
 				if (!session && params.workspaceId) {
 					// Opening and subscribing in one request saves the client a round trip (1.63).
-					session = await this.pool.open(this.requireWorkspace(params.workspaceId), { sessionId: params.sessionId });
 					const device = ctx.connection.device;
-					if (device) {
+					let recorded = false;
+					const recordOpen = () => {
+						if (!device || recorded) return;
+						recorded = true;
 						this.remote.record({
 							event: "session.open",
 							deviceId: device.id,
 							deviceName: device.name,
 							sessionId: params.sessionId,
 						});
-					}
+					};
+					const preview =
+						params.preview && !params.known && !params.epoch
+							? (messages: unknown[]) => {
+									recordOpen();
+									ctx.connection.send({
+										type: "evt",
+										sessionId: params.sessionId,
+										event: { type: "session.preview", messages },
+									});
+								}
+							: undefined;
+					session = await this.pool.open(
+						this.requireWorkspace(params.workspaceId),
+						{ sessionId: params.sessionId },
+						preview,
+					);
+					recordOpen();
 				}
 				return this.subscribeConnection(
 					ctx,

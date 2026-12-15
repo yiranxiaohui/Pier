@@ -48,6 +48,8 @@ export interface CommandList {
 
 export interface ChatView {
 	chat: ChatState;
+	/** Temporary text for display only. It never participates in caching, pagination or replay. */
+	preview?: ChatState["messages"];
 	/** Failure to open or subscribe to the session. */
 	error?: string;
 	/** Whether earlier messages of the transcript are being read (`loadEarlier`). */
@@ -56,6 +58,8 @@ export interface ChatView {
 
 /** How a chat follows its session's transcript. */
 export interface ChatOptions {
+	/** Show recent messages while the host opens a stored session, if available (1.88). */
+	preview?: boolean;
 	/**
 	 * Recent messages to load when opening a session (1.85): the ones before are read with
 	 * `loadEarlier`. Without it the whole transcript loads at once.
@@ -163,17 +167,29 @@ export class ChatController {
 				// snapshot without the transcript prefix this device already has.
 				...(chat.loaded && chat.epoch ? { resume: { seq: chat.seq, epoch: chat.epoch } } : {}),
 				known: () => (this.view.chat.loaded ? knownTranscript(this.view.chat) : undefined),
+				...(this.options.preview && !chat.loaded ? { preview: true } : {}),
 				...(this.options.tail ? { tail: this.options.tail } : {}),
 			});
 			if (this.disposed) await sub.unsubscribe();
 			else this.sub = sub;
 		} catch (error) {
-			this.update({ ...this.view, error: message(error) });
+			this.update({ chat: this.view.chat, error: message(error) });
 		}
 	}
 
 	private onFrame(frame: EventFrame): void {
 		const previousId = this.view.chat.sessionId;
+		if (frame.event.type === "session.preview") {
+			if (
+				this.options.preview &&
+				frame.sessionId === previousId &&
+				!this.view.chat.loaded &&
+				Array.isArray(frame.event.messages)
+			) {
+				this.update({ ...this.view, preview: frame.event.messages });
+			}
+			return;
+		}
 		let chat = reduceChat(this.view.chat, frame);
 		if (chat === this.view.chat) return;
 		if (frame.event.type === "session.replaced") {
@@ -186,7 +202,7 @@ export class ChatController {
 			chat = clearResync(chat);
 			void this.resync();
 		}
-		const { error: _e, ...rest } = this.view;
+		const { error: _e, preview: _preview, ...rest } = this.view;
 		this.update({ ...rest, chat });
 		if (frame.event.type === "agent_settled") this.hooks.onSettled(this);
 	}

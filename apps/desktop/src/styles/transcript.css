@@ -18,6 +18,11 @@
 	animation: rise-in 0.22s var(--ease);
 }
 
+/* Show history immediately, including the snapshot that replaces a text preview. */
+.transcript-inner[data-running="false"] .message {
+	animation-duration: 0s;
+}
+
 /* ChatGPT's message text: 16px on a 24px line. */
 .message.assistant {
 	font-size: 16px;

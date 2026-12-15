@@ -47,6 +47,8 @@ import {
 
 /** Earlier messages start loading when the reader scrolls this close to the top (px). */
 const EARLIER_MARGIN = 600;
+/** Ignore the scroll event from positioning the transcript at its end. */
+const BOTTOM_MARGIN = 80;
 
 function Thinking({ text, redacted, live }: { text: string; redacted: boolean; live: boolean }) {
 	const [open, setOpen] = useState<boolean | undefined>(undefined);
@@ -619,6 +621,8 @@ const ItemView = memo(function ItemView({
 
 export function Transcript({
 	chat,
+	preview,
+	loadFailed,
 	workspaceId,
 	scope,
 	emptyText,
@@ -628,6 +632,9 @@ export function Transcript({
 	loadingEarlier = false,
 }: {
 	chat: ChatState;
+	/** Recent text while opening. Keep it separate from the editable, paged transcript. */
+	preview?: ChatState["messages"] | undefined;
+	loadFailed?: boolean;
 	workspaceId: string;
 	/** Session whose subagents the transcript's subagent cards open and stop. */
 	scope?: SubagentScope;
@@ -645,7 +652,11 @@ export function Transcript({
 	/** Whether earlier messages are being read. */
 	loadingEarlier?: boolean;
 }) {
-	const items = useMemo(() => buildTranscript(chat), [chat]);
+	const showingPreview = !chat.loaded && !!preview?.length;
+	const items = useMemo(
+		() => buildTranscript(showingPreview ? { ...chat, messages: preview } : chat),
+		[chat, preview, showingPreview],
+	);
 	// How many user messages follow each one, which places it among the session's fork points.
 	const userFromEnd = useMemo(() => {
 		const counts = new Map<string, number>();
@@ -705,7 +716,7 @@ export function Transcript({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: check again whenever the items change.
 	useEffect(() => {
 		const el = scroller.current;
-		if (el && omitted && el.scrollHeight <= el.clientHeight + EARLIER_MARGIN) loadEarlier(true);
+		if (el && omitted && el.scrollHeight <= el.clientHeight + BOTTOM_MARGIN) loadEarlier(true);
 	}, [omitted, loadEarlier, items]);
 
 	// Start at the bottom when switching sessions.
@@ -729,14 +740,14 @@ export function Transcript({
 						ref={scroller}
 						onScroll={(event) => {
 							const el = event.currentTarget;
-							const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+							const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_MARGIN;
 							stick.current = atBottom;
 							setShowJump(!atBottom);
-							if (el.scrollTop < EARLIER_MARGIN) loadEarlier(true);
+							if (!atBottom && el.scrollTop < EARLIER_MARGIN) loadEarlier(true);
 						}}
 					>
-						<div className="transcript-inner">
-							{!chat.loaded ? <div className="placeholder">正在加载会话…</div> : null}
+						<div className="transcript-inner" data-running={running}>
+							{!chat.loaded && !showingPreview && !loadFailed ? <div className="placeholder">正在加载会话…</div> : null}
 							{omitted ? (
 								<div className="transcript-earlier">
 									<button
@@ -774,6 +785,12 @@ export function Transcript({
 									editInPlace={editInPlace}
 								/>
 							))}
+							{showingPreview ? (
+								<div className="model-activity" role="status">
+									<IconLoader size={14} className="spin" />
+									<span>正在恢复会话…</span>
+								</div>
+							) : null}
 							{waitingForModel ? (
 								<div className="model-activity" role="status">
 									<IconBrain size={14} className="thinking-live" />

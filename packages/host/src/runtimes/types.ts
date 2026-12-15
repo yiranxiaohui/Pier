@@ -57,6 +57,9 @@ export interface ForkResult {
 	selectedText?: string;
 }
 
+/** Send recent text to the client waiting for a stored session to open (1.88). */
+export type SessionPreview = (messages: unknown[]) => void;
+
 /**
  * An agent runtime (pi, Claude Code, Codex, ...). The session pool asks every runtime for its
  * sessions and routes session operations to the runtime that owns them. Each runtime's
@@ -72,7 +75,7 @@ export interface AgentRuntime {
 	listSessions(workspace: WorkspaceInfo): Promise<StoredSession[]>;
 	create(options: ManagedSessionOptions): Promise<ManagedSession>;
 	/** Open a stored session returned by {@link listSessions}. */
-	open(options: ManagedSessionOptions, stored: StoredSession): Promise<ManagedSession>;
+	open(options: ManagedSessionOptions, stored: StoredSession, preview?: SessionPreview): Promise<ManagedSession>;
 	fork(
 		source: ManagedSession,
 		entryId: string,

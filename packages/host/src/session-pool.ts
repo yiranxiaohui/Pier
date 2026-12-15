@@ -19,7 +19,7 @@ import type { ContextLimitStore } from "./context-limits.ts";
 import type { ManagedSession, ManagedSessionOptions } from "./managed-session.ts";
 import type { ImportConversation } from "./native-handoff/conversation.ts";
 import type { ProgressStore } from "./progress-store.ts";
-import type { AgentRuntime, StoredSession } from "./runtimes/types.ts";
+import type { AgentRuntime, SessionPreview, StoredSession } from "./runtimes/types.ts";
 import type { SessionArchiveStore } from "./session-archive.ts";
 import { SessionLock } from "./session-lock.ts";
 
@@ -347,7 +347,7 @@ export class SessionPool {
 	 * Open a session that belongs to `workspace`. Paths must come from the workspace's
 	 * session list, so clients cannot make the host parse arbitrary files.
 	 */
-	async open(workspace: WorkspaceInfo, target: OpenTarget): Promise<ManagedSession> {
+	async open(workspace: WorkspaceInfo, target: OpenTarget, preview?: SessionPreview): Promise<ManagedSession> {
 		if ("sessionId" in target) {
 			const active = this.sessions.get(target.sessionId);
 			if (active) {
@@ -358,7 +358,7 @@ export class SessionPool {
 		const recent = this.recentStored(workspace, target);
 		if (recent) {
 			try {
-				return await this.openStored(workspace, recent);
+				return await this.openStored(workspace, recent, preview);
 			} catch (error) {
 				// Listed a while ago: when it is gone since, say so instead of how opening it failed.
 				this.storedLists.delete(workspace.id);
@@ -371,10 +371,14 @@ export class SessionPool {
 		}
 		const entry = findEntry(await this.listStored(workspace), target);
 		if (!entry) throw new PierProtocolError("NOT_FOUND", "Session not found in this workspace");
-		return this.openStored(workspace, entry);
+		return this.openStored(workspace, entry, preview);
 	}
 
-	private async openStored(workspace: WorkspaceInfo, entry: StoredEntry): Promise<ManagedSession> {
+	private async openStored(
+		workspace: WorkspaceInfo,
+		entry: StoredEntry,
+		preview?: SessionPreview,
+	): Promise<ManagedSession> {
 		const { runtime, stored } = entry;
 		const active = (stored.path ? this.findActiveByPath(stored.path) : undefined) ?? this.sessions.get(stored.id);
 		if (active) return active;
@@ -387,7 +391,8 @@ export class SessionPool {
 		const window = runtime.capabilities.sessionContextWindow
 			? this.options.contextWindows?.get(runtime.id, stored.id)
 			: undefined;
-		const promise = (async () => this.add(await runtime.open(this.sessionOptions(workspace, limit, window), stored)))();
+		const promise = (async () =>
+			this.add(await runtime.open(this.sessionOptions(workspace, limit, window), stored, preview)))();
 		this.opening.set(key, promise);
 		try {
 			return await promise;

@@ -127,6 +127,8 @@ export interface CodexSessionHost {
 	configGeneration(): number;
 	groupOverrides(provider: unknown): Promise<Json>;
 	model(id: string): ModelInfo | undefined;
+	/** Model changes require the provider's list, even while a stored session is opening. */
+	selectableModel(id: string): Promise<ModelInfo | undefined>;
 	defaultModel(): ModelInfo | undefined;
 	/** Route the app server's requests for this thread to the session; returns the unregister function. */
 	register(session: CodexSession): () => void;
@@ -225,7 +227,7 @@ export class CodexSession extends ManagedSession {
 	private readonly createdAt: string;
 	private readonly forkedFrom: string | undefined;
 	private modelId: string | undefined;
-	private thinkingLevel: ThinkingLevel;
+	private effort: ThinkingLevel | undefined;
 	private serviceTier: string | null | undefined;
 	/** Changes of thread settings (Fast mode, reloading for a context limit), one after another. */
 	private settingsChange: Promise<unknown> = Promise.resolve();
@@ -291,9 +293,7 @@ export class CodexSession extends ManagedSession {
 		this.forkedFrom = typeof thread.forkedFromId === "string" ? thread.forkedFromId : undefined;
 		this.modelId = start.model ?? (typeof thread.model === "string" ? thread.model : undefined);
 		this.serviceTier = start.serviceTier;
-		this.thinkingLevel =
-			effortToLevel(start.effort ?? thread.reasoningEffort) ??
-			(this.currentModel()?.thinkingLevels?.includes("medium") ? "medium" : "off");
+		this.effort = effortToLevel(start.effort ?? thread.reasoningEffort) ?? this.defaultEffort();
 		this.transcript = new LiveTranscript(
 			(event) => this.emit(event),
 			() => ({ provider: CODEX_PROVIDER, api: "openai-responses", ...(this.modelId ? { model: this.modelId } : {}) }),
@@ -339,6 +339,32 @@ export class CodexSession extends ManagedSession {
 		return this.modelId ? this.host.model(this.modelId) : this.host.defaultModel();
 	}
 
+	/** Resolve an unspecified effort once the local catalog describes the thread's model. */
+	private defaultEffort(): ThinkingLevel | undefined {
+		const model = this.currentModel();
+		if (!model) return undefined;
+		return model.thinkingLevels?.includes("medium") ? "medium" : "off";
+	}
+
+	private get thinkingLevel(): ThinkingLevel {
+		return this.effort ?? "off";
+	}
+
+	private displayModel(): ModelInfo | undefined {
+		return (
+			this.currentModel() ??
+			(this.modelId
+				? {
+						provider: CODEX_PROVIDER,
+						id: this.modelId,
+						name: this.modelId,
+						reasoning: true,
+						input: ["text", "image"],
+					}
+				: undefined)
+		);
+	}
+
 	private contextInfo(model = this.currentModel()): SessionContextInfo {
 		// Codex reports the usable window after its model maximum and reserved headroom.
 		const contextWindow = this.contextWindow ?? model?.contextWindow;
@@ -374,7 +400,13 @@ export class CodexSession extends ManagedSession {
 	/** A token usage report from the app server: clients learn the new context size at once. */
 	private applyTokenUsage(usage: Json): void {
 		if (!this.recordTokenUsage(usage)) return;
-		const model = this.currentModel();
+		this.modelsChanged();
+	}
+
+	/** Refresh just the model controls, keeping the live transcript and any user choices. */
+	modelsChanged(): void {
+		this.effort ??= this.defaultEffort();
+		const model = this.displayModel();
 		this.emit({
 			type: "session.model",
 			...(model ? { model } : {}),
@@ -1252,25 +1284,13 @@ export class CodexSession extends ManagedSession {
 
 	protected content(): SessionContent {
 		const t = this.transcript;
-		const model = this.currentModel();
+		const model = this.displayModel();
 		return {
 			messages: t.publicMessages(),
 			...(t.streaming ? { streamingMessage: structuredClone(t.streaming) } : {}),
 			pendingToolCalls: t.pendingToolCalls,
 			contextInfo: this.contextInfo(model),
-			...(model
-				? { model }
-				: this.modelId
-					? {
-							model: {
-								provider: CODEX_PROVIDER,
-								id: this.modelId,
-								name: this.modelId,
-								reasoning: true,
-								input: ["text", "image"],
-							},
-						}
-					: {}),
+			...(model ? { model } : {}),
 			thinkingLevel: this.thinkingLevel,
 			speed: this.speed,
 			...(t.errorMessage ? { errorMessage: t.errorMessage } : {}),
@@ -1307,7 +1327,8 @@ export class CodexSession extends ManagedSession {
 				approvalPolicy: policy.approvalPolicy,
 				sandboxPolicy: policy.sandboxPolicy,
 				...(this.modelId ? { model: this.modelId } : {}),
-				effort: levelToEffort(this.thinkingLevel),
+				// Leave Codex's own default intact if its catalog is still unavailable.
+				...(this.effort ? { effort: levelToEffort(this.effort) } : {}),
 				...(this.serviceTier !== undefined ? { serviceTier: this.serviceTier } : {}),
 			});
 			const turnId = typeof response.turn?.id === "string" ? response.turn.id : undefined;
@@ -1500,16 +1521,15 @@ export class CodexSession extends ManagedSession {
 	async setModel(provider: string, modelId: string, _persist: boolean): Promise<ModelInfo> {
 		if (provider !== CODEX_PROVIDER)
 			throw new PierProtocolError("BAD_REQUEST", "Codex sessions can only use Codex models");
-		const info = this.host.model(modelId);
-		if (!info) throw new PierProtocolError("NOT_FOUND", `Unknown model ${provider}/${modelId}`);
 		return this.changeSettings(async () => {
+			const info = await this.host.selectableModel(modelId);
+			if (!info) throw new PierProtocolError("NOT_FOUND", `Unknown model ${provider}/${modelId}`);
 			if (this.speed === "ultrafast" && !info.supportsUltrafast) await this.writeSpeed("standard");
+			const effort = this.thinkingLevel;
 			if (modelId !== this.modelId) this.contextWindow = undefined;
 			this.modelId = modelId;
 			const levels = info.thinkingLevels ?? ["off"];
-			if (!levels.includes(this.thinkingLevel)) {
-				this.thinkingLevel = levels.includes("medium") ? "medium" : (levels.at(-1) ?? "off");
-			}
+			this.effort = levels.includes(effort) ? effort : levels.includes("medium") ? "medium" : (levels.at(-1) ?? "off");
 			this.emit({
 				type: "session.model",
 				model: info,
@@ -1530,7 +1550,7 @@ export class CodexSession extends ManagedSession {
 				Math.abs(order.indexOf(l) - wanted) < Math.abs(order.indexOf(best) - wanted) ? l : best,
 			);
 		}
-		this.thinkingLevel = next;
+		this.effort = next;
 		this.emit({ type: "thinking_level_changed", level: next });
 		return next;
 	}

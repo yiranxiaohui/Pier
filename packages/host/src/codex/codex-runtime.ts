@@ -15,10 +15,10 @@ import { codexRollout, rolloutName, uuidv7 } from "../native-handoff/codex.ts";
 import type { ImportConversation } from "../native-handoff/conversation.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import { AgentInstaller } from "../runtimes/installation.ts";
-import type { AgentRuntime, ForkResult, StoredSession, UsageRecord } from "../runtimes/types.ts";
+import type { AgentRuntime, ForkResult, SessionPreview, StoredSession, UsageRecord } from "../runtimes/types.ts";
 import { CodexAppServer } from "./app-server.ts";
 import { CODEX_CAPABILITIES, CodexSession, type CodexSessionHost, codexContextConfig } from "./codex-session.ts";
-import { codexPolicy, convertTurns, storedSubagents, toModelInfo } from "./convert.ts";
+import { codexPolicy, convertTurns, previewTurns, storedSubagents, toModelInfo } from "./convert.ts";
 import {
 	type CodexModelConfig,
 	codexGroupOverrides,
@@ -192,6 +192,7 @@ export class CodexRuntime implements AgentRuntime {
 			configGeneration: () => this.modelsGeneration,
 			groupOverrides: (provider) => this.groupOverrides(cwd, provider),
 			model: (id) => this.models.get(cwd)?.list.find((m) => m.id === id),
+			selectableModel: async (id) => (await this.listModels(cwd)).find((m) => m.id === id),
 			defaultModel: () => this.models.get(cwd)?.list[0],
 			register: (session) => {
 				this.sessions.set(session.id, session);
@@ -333,12 +334,32 @@ export class CodexRuntime implements AgentRuntime {
 		return { of: (threadId) => reports.get(threadId), stop };
 	}
 
-	async open(options: ManagedSessionOptions, stored: StoredSession): Promise<ManagedSession> {
+	async open(options: ManagedSessionOptions, stored: StoredSession, preview?: SessionPreview): Promise<ManagedSession> {
 		const workspace = options.workspace();
-		await this.listModels(workspace.path).catch(() => []);
 		const policy = codexPolicy(workspace.policy);
 		const usage = this.captureTokenUsage();
+		let opening = true;
 		try {
+			// Codex can read the recent text of indexed threads before it resumes them.
+			// Neither missing summaries nor a late answer should delay or replace the snapshot.
+			if (preview) {
+				void this.server()
+					.request<{ data?: Json[] }>("thread/turns/list", {
+						threadId: stored.id,
+						itemsView: "summary",
+						sortDirection: "desc",
+						limit: 3,
+					})
+					.then(({ data }) => {
+						if (!opening || !data?.length) return;
+						const messages = previewTurns(data);
+						if (messages.length) preview(messages);
+					})
+					.catch(() => {});
+			}
+			// Resume already reports the thread's model. Provider discovery is only needed
+			// for the model picker and must not hold up a stored conversation.
+			void this.listModels(workspace.path).catch(() => {});
 			const generation = this.modelsGeneration;
 			const overrides = await this.groupOverrides(workspace.path, stored.modelProvider);
 			const response = await this.server().request<Json>("thread/resume", {
@@ -363,6 +384,7 @@ export class CodexRuntime implements AgentRuntime {
 				...(tokenUsage ? { tokenUsage } : {}),
 			});
 		} finally {
+			opening = false;
 			usage.stop();
 		}
 	}
@@ -490,9 +512,9 @@ export class CodexRuntime implements AgentRuntime {
 		let pending = this.modelsPending.get(key);
 		if (!pending) {
 			const generation = this.modelsGeneration;
-			pending = this.loadModels(cwd)
+			pending = this.loadModels(cwd, generation)
 				.then((entry) => {
-					if (generation === this.modelsGeneration) this.models.set(key, entry);
+					if (generation === this.modelsGeneration) this.rememberModels(key, entry);
 					return entry;
 				})
 				.finally(() => {
@@ -503,7 +525,14 @@ export class CodexRuntime implements AgentRuntime {
 		return (await pending).list;
 	}
 
-	private async loadModels(cwd: string | undefined): Promise<ModelsEntry> {
+	private rememberModels(key: string, entry: ModelsEntry): void {
+		this.models.set(key, entry);
+		for (const session of this.sessions.values()) {
+			if (session.workspacePath === key) session.modelsChanged();
+		}
+	}
+
+	private async loadModels(cwd: string | undefined, generation: number): Promise<ModelsEntry> {
 		const config = await this.modelConfig(cwd);
 		const catalog = await this.catalogModels(config.providerId).catch(async (error) => {
 			if (!config.providerId) throw error;
@@ -514,6 +543,12 @@ export class CodexRuntime implements AgentRuntime {
 		let providerModels: string[] | undefined;
 		let ttl = MODELS_TTL_MS;
 		if (config.provider) {
+			// Expose local descriptions for the resumed model immediately. With zero TTL
+			// listModels (including model.set) still waits for the provider's actual list.
+			const key = cwd ?? "";
+			if (generation === this.modelsGeneration && !this.models.has(key)) {
+				this.rememberModels(key, { list: codexModelList(catalog, config), expires: 0, fromProvider: false });
+			}
 			try {
 				providerModels = await fetchProviderModels(config.provider, AbortSignal.timeout(PROVIDER_MODELS_TIMEOUT_MS));
 			} catch (error) {

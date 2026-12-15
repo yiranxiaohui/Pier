@@ -641,6 +641,8 @@ export const MethodParamsSchemas = {
 		 * `session.open` would), which saves the client a round trip. Older hosts ignore it.
 		 */
 		workspaceId: Id.optional(),
+		/** Allow a read-only session.preview before the subscription response while opening (1.88). */
+		preview: z.boolean().optional(),
 		/** Last seq the client has applied. Only honored together with a matching `epoch`. */
 		sinceSeq: z.number().int().nonnegative().optional(),
 		/** Event-log epoch the `sinceSeq` belongs to (from a previous subscribe result or snapshot). */

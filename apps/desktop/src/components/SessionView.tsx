@@ -393,9 +393,11 @@ export function SessionView({ session }: { session: SessionSummary }) {
 			{error ? <div className="banner error">无法打开会话：{error}</div> : null}
 			<Transcript
 				chat={chat}
+				preview={view.preview}
+				loadFailed={!!error}
 				workspaceId={session.workspaceId}
 				scope={scope}
-				onEdit={canEdit ? editMessage : undefined}
+				onEdit={chat.loaded && canEdit ? editMessage : undefined}
 				editInPlace={editInPlace}
 				onLoadEarlier={loadEarlier}
 				loadingEarlier={view.loadingEarlier === true}

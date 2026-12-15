@@ -66,8 +66,10 @@ export interface PiEvent {
 	[key: string]: unknown;
 }
 
-/** Pier-specific session events. All of these carry a `seq` except `session.snapshot`. */
+/** Pier-specific session events. All carry a `seq` except `session.snapshot` and `session.preview`. */
 export type PierSessionEvent =
+	/** Recent text only, replaced by the first snapshot. Never part of the replay log (1.88). */
+	| { type: "session.preview"; messages: unknown[] }
 	| { type: "session.snapshot"; snapshot: SessionSnapshot }
 	| { type: "session.status"; state: SessionRunState }
 	| { type: "session.replaced"; previousSessionId: string; session: SessionSummary }

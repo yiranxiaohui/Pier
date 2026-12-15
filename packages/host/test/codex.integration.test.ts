@@ -21,10 +21,10 @@ import {
 } from "@pier/chat-state";
 import type { PierClient } from "@pier/client";
 import type { AccountLine, SessionSummary, WorkspaceInfo } from "@pier/protocol";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexRuntime } from "../src/codex/codex-runtime.ts";
 import { messageText, samplePiSession } from "./handoff-fixtures.ts";
-import { fauxAssistantMessage, Recorder, startTestHost, type TestHost } from "./helpers.ts";
+import { deferred, fauxAssistantMessage, Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
 const FAKE_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-codex-app-server.mjs");
 
@@ -440,6 +440,116 @@ describe("Codex runtime", () => {
 		await rec.waitForType("session.snapshot");
 		return { rec, state: () => state };
 	}
+
+	async function storedThread(turns = 1) {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec } = await open(session);
+		for (let i = 1; i <= turns; i++) {
+			const from = rec.mark();
+			await client.request("session.prompt", {
+				sessionId: session.id,
+				text: `question ${i}`,
+				images: [{ type: "image", mimeType: "image/png", data: "YWJj" }],
+			});
+			await rec.waitForType("agent_settled", from);
+		}
+		await client.request("session.close", { sessionId: session.id });
+		return session;
+	}
+
+	it("previews only recent text before resume, then replaces it with a pageable snapshot", async () => {
+		const session = await storedThread(4);
+		const server = runtime().server();
+		const request = server.request.bind(server);
+		const resume = deferred<void>();
+		vi.spyOn(server, "request").mockImplementation(async (method, params) => {
+			if (method === "thread/resume") await resume.promise;
+			return request(method, params);
+		});
+		const desktop = await t.connect();
+		const rec = new Recorder();
+		desktop.onEvent(rec.handler);
+		const controller = new ChatController(
+			desktop,
+			session,
+			{
+				onChange() {},
+				onReplaced() {},
+				onSettled() {},
+				onError() {},
+			},
+			undefined,
+			{ preview: true, tail: 2 },
+		);
+		const starting = controller.start();
+		try {
+			const frame = await rec.waitForType("session.preview");
+			expect(frame.seq).toBeUndefined();
+			expect(controller.getView().preview).toMatchObject(
+				[2, 3, 4].flatMap((i) => [
+					{ role: "user", content: `question ${i}` },
+					{ role: "assistant", content: [{ type: "text", text: `Reply to question ${i}` }] },
+				]),
+			);
+			expect(JSON.stringify(frame)).not.toMatch(/YWJj|Thinking|entryId/);
+			expect(controller.chat).toMatchObject({ loaded: false, messages: [], seq: 0 });
+			expect(await controller.loadEarlier()).toBe(false);
+		} finally {
+			resume.resolve();
+		}
+		await starting;
+		await rec.waitForType("session.snapshot");
+		expect(controller.getView().preview).toBeUndefined();
+		expect(controller.chat).toMatchObject({ loaded: true, omittedMessages: 6 });
+		expect(controller.chat.messages).toHaveLength(2);
+		expect(await controller.loadEarlier()).toBe(true);
+		expect(controller.chat.messages).toHaveLength(8);
+		expect(controller.chat.messages).toEqual(
+			(await desktop.request("session.snapshot", { sessionId: session.id })).messages,
+		);
+		expect(JSON.stringify(controller.chat.messages)).toContain("YWJj");
+		controller.dispose();
+	});
+
+	it("does not wait for a slow summary or deliver it after the snapshot", async () => {
+		const session = await storedThread();
+		const server = runtime().server();
+		const request = server.request.bind(server);
+		const summary = deferred<void>();
+		vi.spyOn(server, "request").mockImplementation(async (method, params) => {
+			if (method === "thread/turns/list" && (params as { itemsView: string }).itemsView === "summary") {
+				await summary.promise;
+			}
+			return request(method, params);
+		});
+		const desktop = await t.connect();
+		const rec = new Recorder();
+		await desktop.subscribe(session.id, rec.handler, { workspaceId: workspace.id, preview: true });
+		await rec.waitForType("session.snapshot");
+		summary.resolve();
+		await server.request("thread/read", { threadId: session.id });
+		await desktop.request("session.rename", { sessionId: session.id, name: "after" });
+		await rec.waitForType("session_info_changed");
+		expect(rec.types()).not.toContain("session.preview");
+	});
+
+	it("still opens when the CLI cannot read summaries before resume", async () => {
+		const session = await storedThread();
+		const server = runtime().server();
+		const request = server.request.bind(server);
+		vi.spyOn(server, "request").mockImplementation(async (method, params) => {
+			if (method === "thread/turns/list" && (params as { itemsView: string }).itemsView === "summary") {
+				throw new Error("thread not loaded");
+			}
+			return request(method, params);
+		});
+		const desktop = await t.connect();
+		const rec = new Recorder();
+		await desktop.subscribe(session.id, rec.handler, { workspaceId: workspace.id, preview: true });
+		const snapshot = await rec.waitForType("session.snapshot");
+		expect(rec.types()).not.toContain("session.preview");
+		expect(JSON.stringify(snapshot)).toContain("Reply to question 1");
+	});
 
 	it("reports the context window returned with token usage", async () => {
 		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
@@ -1148,6 +1258,56 @@ describe("Codex runtime", () => {
 		function group(name: string) {
 			return { name, base_url: baseUrl, wire_api: "responses", experimental_bearer_token: `test-${name}` };
 		}
+
+		it("can resume and prompt while provider discovery is blocked, but only selects provider models", async () => {
+			const { id: sessionId } = await storedThread();
+			// Keep the in-memory fake server alive through the configuration change.
+			await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+			configure({ model: "gpt-test" });
+			const requested = deferred<void>();
+			const release = deferred<void>();
+			provider.removeAllListeners("request");
+			provider.on("request", async (_req, res) => {
+				requested.resolve();
+				await release.promise;
+				res.end(JSON.stringify({ data: [{ id: "deepseek-flash" }] }));
+			});
+			const desktop = await t.connect();
+			const rec = new Recorder();
+			const subscribing = desktop.subscribe(sessionId, rec.handler, { workspaceId: workspace.id });
+			try {
+				await requested.promise;
+				await rec.waitForType("session.snapshot");
+				expect(rec.types()).not.toContain("session.preview");
+				expect(await desktop.request("session.snapshot", { sessionId })).toMatchObject({
+					model: { id: "gpt-test", supportsUltrafast: true },
+					thinkingLevel: "medium",
+					contextInfo: { contextTokens: 30 },
+				});
+				await desktop.request("thinking.set", { sessionId, level: "high" });
+				await desktop.request("session.prompt", { sessionId, text: "another turn" });
+				await rec.waitForType("agent_settled");
+				expect(await runtime().server().request("fake/lastTurn", { threadId: sessionId })).toMatchObject({
+					model: "gpt-test",
+					effort: "high",
+				});
+				const from = rec.mark();
+				const changing = desktop.request("model.set", { sessionId, provider: "codex", modelId: "gpt-mini" });
+				// A subsequent response proves the host got the selection request before discovery finished.
+				await desktop.request("session.snapshot", { sessionId });
+				release.resolve();
+				await expect(changing).rejects.toThrow("Unknown model");
+				const changed = await rec.waitForType("session.model", from);
+				expect(changed.event).toMatchObject({ model: { id: "gpt-test" }, thinkingLevel: "high" });
+				expect((await desktop.request("model.list", { sessionId })).models.map((m) => m.id)).toEqual([
+					"gpt-test",
+					"deepseek-flash",
+				]);
+			} finally {
+				release.resolve();
+				await subscribing;
+			}
+		});
 
 		it("follows the active Yunlian group between turns, including when the old group still exists", async () => {
 			const old = "yunlian-default";

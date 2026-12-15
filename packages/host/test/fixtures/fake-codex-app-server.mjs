@@ -611,7 +611,13 @@ const handlers = {
 			serviceTier: thread.serviceTier,
 		};
 	},
-	"thread/turns/list": (params) => ({ data: threads.get(params.threadId)?.turns ?? [], nextCursor: null }),
+	"thread/turns/list": (params) => {
+		const turns = threads.get(params.threadId)?.turns ?? [];
+		const data = params.sortDirection === "desc" ? turns.toReversed() : turns;
+		const start = Number(params.cursor ?? 0);
+		const end = start + (params.limit ?? data.length);
+		return { data: data.slice(start, end), nextCursor: end < data.length ? String(end) : null };
+	},
 	"thread/read": (params) => {
 		const thread = threads.get(params.threadId);
 		if (!thread) throw new Error("no such thread");

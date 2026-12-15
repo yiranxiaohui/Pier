@@ -1,4 +1,4 @@
-# Pier 协议 v1.87
+# Pier 协议 v1.88
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -348,7 +348,7 @@ SubagentInfo = {
 | `session.rewind`（1.72） | `{ sessionId, entryId }` | `{ session }`；在**原会话**中回到 `entryId`（`session.forkPoints` 中的用户消息）之前：这条消息及之后的对话从会话中移除，下一条消息接着它的上一条继续，会话 ID 不变，各运行时的做法见上文「回退」。Agent 已修改的文件不会还原。运行中或有待回答的请求 → `CONFLICT`；`entryId` 不在 `forkPoints` 中 → `BAD_REQUEST`；运行时不支持（`capabilities.rewind` 不为 `true`）→ `UNSUPPORTED`。成功后 Host 重新开始这个会话的事件日志（新的 `epoch`），向所有订阅者发送 `session.snapshot`，并广播 `session.listChanged`。客户端编辑已发送的消息时先调用它，再用 `session.prompt` 发送修改后的消息 |
 | `session.handoff`（1.81） | `{ workspaceId, sessionId, runtime?, name?, mode? }` | `{ session, handoff: HandoffInfo }`；让 `runtime`（默认 `pi`）的 Agent 在新会话中接续 `sessionId`，见上文「交给其他 Agent 继续」。`mode`（1.87）为 `native`（目标运行时有 `nativeHandoff` 时的默认值，转换失败时改用交接记录）或 `record`，旧版 Host 忽略它。源会话未打开时先打开它；源会话运行中或有待回答的请求 → `CONFLICT`；工作区中没有该会话或会话属于其他工作区 → `NOT_FOUND`；目标运行时未知 → `NOT_FOUND`、不可用 → `CONFLICT`。`runtime` 可以与源会话相同。新会话的 `pendingHandoff` 指向源会话，原会话不变。成功后广播 `session.listChanged` |
 | `session.rename` | `{ sessionId, name }` | `{ session }` |
-| `session.subscribe` | `{ sessionId, workspaceId?, sinceSeq?, epoch?, known?: { count, fingerprint }, tail? }`（`known` 1.27，`workspaceId` 1.63，`tail` 1.85） | `{ mode: "replay"\|"snapshot", currentSeq, epoch }`，见 §5。带 `workspaceId` 时（1.63），会话不在活跃池中就先像 `session.open` 一样打开它，客户端因此不必先调用 `session.open`（少一次往返）；不带时对未打开的会话返回 `NOT_FOUND`。旧版 Host 忽略 `workspaceId`。`tail`（1–10000，1.85）是快照至少要带的最近消息数，更早的消息留给 `session.messages`，见 §5「长转录」；旧版 Host 忽略它，照常发完整转录 |
+| `session.subscribe` | `{ sessionId, workspaceId?, sinceSeq?, epoch?, known?: { count, fingerprint }, tail?, preview? }`（`known` 1.27，`workspaceId` 1.63，`tail` 1.85，`preview` 1.88） | `{ mode: "replay"\|"snapshot", currentSeq, epoch }`，见 §5。带 `workspaceId` 时（1.63），会话不在活跃池中就先像 `session.open` 一样打开它，客户端因此不必先调用 `session.open`（少一次往返）；不带时对未打开的会话返回 `NOT_FOUND`。旧版 Host 忽略 `workspaceId`。`tail`（1–10000，1.85）是快照至少要带的最近消息数，更早的消息留给 `session.messages`，见 §5「长转录」；旧版 Host 忽略它，照常发完整转录 |
 | `session.unsubscribe` | `{ sessionId }` | `{ unsubscribed }` |
 | `session.snapshot` | `{ sessionId, tail? }` | `SessionSnapshot`（一次性读取，不影响订阅）；`tail` 同 `session.subscribe`（1.85） |
 | `session.messages`（1.85） | `{ sessionId, before, limit?, fingerprint? }` | `TranscriptPage = { messages, start, omittedUsage? }`：转录中第 `start` 到 `before`（不含）条消息，供快照省略了开头的客户端向上翻看。约 `limit` 条（默认 100，最多 1000）：起点向前移到不会把工具结果和它的调用分开的位置，剩下不到 `limit` 的四分之一时一并返回（`start: 0`）。`omittedUsage` 是 `start` 之前消息的用量（`TranscriptUsage`），`start` 为 0 时省略。`fingerprint` 是客户端所持第 `before` 条消息的指纹（`messageFingerprint`）；转录此后已变化（压缩、回退）、指纹不符或 `before` 超出转录时 → `CONFLICT`，客户端应重新获取快照。消息形式与快照相同（不含提供商签名，`imageRefs` 时图片为引用） |
@@ -656,8 +656,9 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 | 事件 | 字段 | 说明 |
 |---|---|---|
 | `session.snapshot` | `snapshot` | 仅在订阅 / 恢复时单独发给该连接，**不带 seq**，不写入日志 |
+| `session.preview`（1.88） | `messages` | 打开会话时可选的只读文字预览，仅发给请求预览的连接，不带 `seq`，不写入日志 |
 | `session.status` | `state: idle\|streaming\|compacting\|retrying` | 状态变化时发送 |
-| `session.model` | `model?, contextInfo?, thinkingLevel` | `model.set` 之后；运行时报告新的上下文窗口或上下文大小时也会发送（Codex 每次模型请求之后） |
+| `session.model` | `model?, contextInfo?, thinkingLevel` | 切换模型、Codex 在后台取得模型信息、运行时报告新的上下文窗口或上下文大小时发送 |
 | `session.fast` | `enabled: boolean, speed?: CodexSpeed` | 1.77 起区分三个档位，Fast 与 Ultrafast 的 `enabled` 均为 true。Codex Fast 状态变化时发送（1.43），包括原生 `thread/settings/updated` 通知 |
 | `session.suggestion` | `text?: string` | 预测的下一条用户消息（1.76，`suggestions.set` 开启时）：一轮回复正常结束后发送，没有 `text` 表示清除（新一轮开始、会话回退或关闭了设置）。客户端在输入框为空时显示，由用户决定是否采用；Host 不会自动发送。Claude Code 由 CLI 自己预测（Agent SDK 的 `promptSuggestions`，第一轮、plan 模式和额度将满时不预测）；Codex 在当前线程的临时分叉上预测（`thread/fork` 的 `experimentalPredictionMode`，需要 Codex 0.165 或更新版本，只读沙箱、不审批，以便复用缓存）；pi 用会话的模型和完整上下文追加一条预测请求（不执行工具）；OpenCode 在工作区以外新建一个临时会话，用 `small_model`（未配置时用会话的模型）根据最近几轮对话预测，关闭全部工具，结束后删除；Hermes 不预测 |
 | `session.progress` | `progress: SessionProgressState, entry?: ProgressEntry` | 会话的进展有变化（1.78，`progress.set` 开启时）：开始写一条（`writing: true`）、写好了一条（带 `entry`，`count` 加一）或没写成（`error`）。`SessionProgressState = { count, writing?, error? }`，`count` 为已有的进展条数，`error` 为上一次没写成的原因，下一次开始写时清除；完整列表用 `progress.list` 读取。Agent 每次模型回复算一步（assistant 消息的 `message_end`），每走 `everySteps` 步写一条；一次运行结束（`agent_settled`）时，若距上一条已有至少 3 步（`everySteps` 更小时按它），也补写一条；没写成时再走 `everySteps` 步才重试。进展由 Host 在会话之外请求模型写成，不加入会话、不执行工具：请求只含 Pier 从会话记录中摘取的上一条进展之后的内容（用户消息、Agent 回复、工具调用及截短的结果，约 1.6 万字符内，保留最新的部分）、上一条进展和对话最初的请求。Claude Code 由一个单独的 `claude` 进程用 `haiku`（配置了 `ANTHROPIC_DEFAULT_HAIKU_MODEL` 时为它指定的模型）回答，不保存记录（`persistSession: false`）、不读取用户的设置文件（不加载 hooks、CLAUDE.md、插件与 MCP，只沿用 `~/.claude/settings.json` 的 `env` 与 `apiKeyHelper`）、不带工具；它失败而会话的模型能用时，这个会话之后改用会话的模型。Codex 在工作区以外开一个临时线程（`thread/start` 的 `ephemeral: true`，不保存、不出现在会话列表里），用会话的模型和较低的思考程度，只读、不审批，进展说明作为 `developerInstructions`，一遇到工具调用就停止，结束后取消订阅。pi 用会话的模型发一次请求（不带会话上下文与工具）。OpenCode 在工作区以外的临时会话里关闭全部工具，用 `small_model`（未配置时用会话的模型），结束后删除。Hermes 不写进展 |
@@ -729,6 +730,7 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 
 - 每个活跃会话有一个 EventLog：单调递增的 `seq`（从 1 开始）与环形缓冲（默认 5000 条），以及随机的 `epoch`。Host 重启、会话被重新加载或被替换都会产生新的 epoch。
 - `session.subscribe` 的语义：
+  - 订阅带有 `workspaceId`、`preview: true` 且没有 `known` 和 `epoch` 时（1.88），Host 打开已保存的 Codex 会话期间可以在订阅响应**之前**发送一次 `session.preview`。其中的 `messages` 采用快照的消息格式，只含最近至多 3 轮的提问与回复文字，可能截短。客户端只在尚无快照时显示，不据此启用发送或编辑，也不把它计入 `known`、分页、缓存或断线恢复。收到快照或订阅失败时丢弃预览。旧 Host 忽略该参数，预览缺失不影响订阅。
   - 带 `sinceSeq` 且 `epoch` 与当前一致、缺口仍在缓冲内 → `mode: "replay"`，随后按序补发 `seq > sinceSeq` 的事件；
   - 否则 → `mode: "snapshot"`，随后发送一个 `session.snapshot`，再接实时事件。
   - **已有的转录前缀**（1.27）：客户端可在 `known` 中说明它已有转录的前 `count` 条消息，以及最后一条的指纹 `fingerprint`（`@pier/protocol` 的 `messageFingerprint`：消息按键排序的规范 JSON 的 64 位哈希，16 位十六进制）。需要发快照且 Host 转录的第 `count` 条消息指纹一致时，快照的 `messages` 只含其后的消息，并带 `messagesFrom: count`；客户端保留自己的前 `count` 条再接上。不一致（压缩、换分支或缓存过旧）时照常发完整快照。旧版 Host 忽略 `known`。手机端把看过的会话缓存在本地，下次打开时用 `sinceSeq/epoch` 只补发错过的事件；会话已被 Host 重新加载（新的 epoch）时，用 `known` 只下载新增的消息。

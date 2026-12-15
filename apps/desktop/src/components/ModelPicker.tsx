@@ -567,7 +567,7 @@ export function SessionModelPicker({ chat, controller }: { chat: ChatState; cont
 			thinkingLevel={chat.thinkingLevel}
 			speed={chat.speed}
 			loading={!chat.loaded}
-			disabled={!!chat.closed || chat.capabilities?.setModel === false}
+			disabled={!chat.loaded || !!chat.closed || chat.capabilities?.setModel === false}
 			manageable={(chat.session?.runtime ?? "pi") === "pi"}
 			loadModels={() => controller.listModels().then((r) => r.models)}
 			onModel={(m) => void controller.setModel(m.provider, m.id)}

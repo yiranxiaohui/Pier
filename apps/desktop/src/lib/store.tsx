@@ -298,6 +298,8 @@ const MAX_CACHED_CHATS = 16;
  * long session (on another computer above all) opens about as fast as a short one.
  */
 const TRANSCRIPT_TAIL = 120;
+/** Codex tool results can be large even with images deferred. Start with a smaller page. */
+const CODEX_TRANSCRIPT_TAIL = 48;
 /** How long a live chat may disagree with its host's session list before it follows the session again. */
 const CHAT_CHECK_DELAY_MS = 3000;
 /** Minimum time between two such attempts for one chat. */
@@ -3543,7 +3545,7 @@ export class PierStore {
 					onError: (m) => this.toast("error", m),
 				},
 				cached,
-				{ tail: TRANSCRIPT_TAIL },
+				session.runtime === "codex" ? { tail: CODEX_TRANSCRIPT_TAIL, preview: true } : { tail: TRANSCRIPT_TAIL },
 			);
 			this.chats.set(session.id, chat);
 			this.chatNodes.set(chat, node);

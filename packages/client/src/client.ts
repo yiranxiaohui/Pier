@@ -95,6 +95,7 @@ interface SubscriptionState {
 	/** The transcript prefix the subscriber already has, asked on every (re)subscribe. */
 	known?: () => KnownMessages | undefined;
 	tail?: number;
+	preview?: boolean;
 	handlers: Set<SessionEventHandler>;
 }
 
@@ -120,6 +121,8 @@ export interface SubscribeOptions {
 	 * (`omittedMessages`), which `session.messages` reads. Older hosts send everything.
 	 */
 	tail?: number;
+	/** Accept a temporary text preview while the host opens a stored session (1.88). */
+	preview?: boolean;
 }
 
 export interface Subscription {
@@ -496,8 +499,9 @@ export class PierClient {
 	}
 
 	/**
-	 * Subscribe to a session's events. The first event is either a `session.snapshot`
-	 * or the replay of missed events; after reconnects the client resumes automatically.
+	 * Subscribe to a session's events. A snapshot or the replay of missed events follows
+	 * the response. With `preview`, a session.preview can arrive before the response.
+	 * After reconnects the client resumes automatically.
 	 */
 	async subscribe(
 		sessionId: string,
@@ -514,6 +518,7 @@ export class PierClient {
 				...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
 				...(options.known ? { known: options.known } : {}),
 				...(options.tail ? { tail: options.tail } : {}),
+				...(options.preview ? { preview: true } : {}),
 			};
 			this.subscriptions.set(sessionId, sub);
 		}
@@ -561,6 +566,7 @@ export class PierClient {
 			...(sub.workspaceId && this.subscribeOpensSessions ? { workspaceId: sub.workspaceId } : {}),
 			...(sub.epoch !== undefined ? { sinceSeq: sub.lastSeq, epoch: sub.epoch } : {}),
 			...(known ? { known } : {}),
+			...(sub.preview && !known && !sub.epoch ? { preview: true } : {}),
 			...(sub.tail ? { tail: sub.tail } : {}),
 		};
 		const result = await this.request("session.subscribe", params);
