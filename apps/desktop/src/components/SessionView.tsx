@@ -1,5 +1,6 @@
 import type { ChatController } from "@pier/chat-state";
 import {
+	type AssistantMessage,
 	agentRuntimeLabel,
 	type ChatState,
 	type ContextBudget,
@@ -8,8 +9,9 @@ import {
 	userText,
 } from "@pier/chat-state";
 import { handoffDisplayText, type SessionContextInfo, type SessionSummary } from "@pier/protocol";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { formatCost, formatPercent, formatTokens, RUN_STATE_LABEL, sessionTitle } from "../lib/format.ts";
+import { estimatedOutput, formatOutputRate, lastOutputRate } from "../lib/output-rate.ts";
 import { LOCAL_NODE, useAppState, useChatView, useStore } from "../lib/store.tsx";
 import { BrowserButton } from "./BrowserPanel.tsx";
 import { Composer } from "./Composer.tsx";
@@ -17,6 +19,7 @@ import { ContextLimitControl } from "./ContextLimit.tsx";
 import { FileRefText } from "./FileRefText.tsx";
 import { FilesPanelToggle } from "./FilesPanel.tsx";
 import {
+	IconActivity,
 	IconAlert,
 	IconArrowDown,
 	IconArrowUp,
@@ -284,6 +287,41 @@ function ContextRing({ share }: { share: number | undefined }) {
 	);
 }
 
+/** Sample only new content while this reply is on screen, even when joining a remote session mid-stream. */
+function StreamingRate({ message }: { message: AssistantMessage }) {
+	const sample = useEffectEvent(() => estimatedOutput(message));
+	const [label, setLabel] = useState<string>();
+	useEffect(() => {
+		const initial = sample();
+		const startedAt = performance.now();
+		const timer = setInterval(() => {
+			setLabel(formatOutputRate(sample() - initial, performance.now() - startedAt, true));
+		}, 500);
+		return () => clearInterval(timer);
+	}, []);
+	return label ? (
+		<span title="根据当前收到的正文、思考和工具参数估算输出速度，回复结束后按实际用量计算">
+			<IconActivity size={11} />
+			{label}
+		</span>
+	) : null;
+}
+
+function OutputRate({ chat }: { chat: ChatState }) {
+	if (chat.streaming) {
+		return chat.runState === "streaming" ? (
+			<StreamingRate key={`${chat.sessionId}:${chat.streaming.timestamp}`} message={chat.streaming} />
+		) : null;
+	}
+	const rate = lastOutputRate(chat);
+	return rate ? (
+		<span title={rate.title}>
+			<IconActivity size={11} />
+			{rate.label}
+		</span>
+	) : null;
+}
+
 function StatusBar({ chat, controller }: { chat: ChatState; controller: ChatController }) {
 	const usage = sessionUsage(chat);
 	const context = contextBudget(chat, usage);
@@ -323,6 +361,7 @@ function StatusBar({ chat, controller }: { chat: ChatState; controller: ChatCont
 						{usage.cost ? <span>{formatCost(usage.cost)}</span> : null}
 					</span>
 				) : null}
+				<OutputRate chat={chat} />
 				{usage.cacheHitRate !== undefined ? (
 					<span
 						title={`缓存命中率\n本会话累计：缓存读取 ${formatTokens(usage.cacheRead)}，缓存写入 ${formatTokens(usage.cacheWrite)}，输入合计 ${formatTokens(usage.input)}`}

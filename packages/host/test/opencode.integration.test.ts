@@ -441,8 +441,13 @@ it("shows OpenCode's stored compactions as compaction markers", async () => {
 			info: { ...assistant, id: "a1", summary: true, time: { created: 6, completed: 7 } },
 			parts: [{ id: "t2", sessionID: id, messageID: "a1", type: "text", text: "## Summary" }],
 		},
+		{
+			info: { ...assistant, id: "a2", time: { created: 10, completed: 2010 } },
+			parts: [{ id: "t3", sessionID: id, messageID: "a2", type: "text", text: "done" }],
+		},
 	] as never);
-	expect(transcript.messages.map((m) => m.role)).toEqual(["user", "compactionSummary"]);
+	expect(transcript.messages.map((m) => m.role)).toEqual(["user", "compactionSummary", "assistant"]);
+	expect(transcript.messages[2]).toMatchObject({ durationMs: 2000, usage: { output: 50 } });
 	expect(transcript.messages[1]).toMatchObject({ summary: "## Summary", timestamp: 6 });
 });
 

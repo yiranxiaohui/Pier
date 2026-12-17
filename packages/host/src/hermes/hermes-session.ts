@@ -536,6 +536,7 @@ export class HermesSession extends ManagedSession {
 		const cancel = () => connection.notify("session/cancel", { sessionId: this.id });
 		turn.signal.addEventListener("abort", cancel, { once: true });
 		let result: Json;
+		const startedAt = performance.now();
 		try {
 			const request = connection.request<Json>("session/prompt", { sessionId: this.id, prompt }, { timeoutMs: 0 });
 			// An abort waits for Hermes to end the turn, but not forever.
@@ -567,7 +568,8 @@ export class HermesSession extends ManagedSession {
 			: stop === "cancelled" || turn.signal.aborted
 				? { stopReason: "aborted" }
 				: {};
-		this.reducer.finish({ ...(usage ? { usage } : {}), ...end });
+		// Hermes reports output across all model requests, including those before tool calls.
+		this.reducer.finish({ ...(usage ? { usage, durationMs: Math.round(performance.now() - startedAt) } : {}), ...end });
 		if (failure) this.transcript.endRun(failure);
 	}
 

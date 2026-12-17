@@ -63,6 +63,10 @@ export interface AssistantMessage {
 	provider?: string;
 	model?: string;
 	usage?: Usage;
+	/** Wall time of the request (the whole turn for Hermes), when reported. */
+	durationMs?: number;
+	/** When request timing is unavailable, time between streamed deltas on the host. */
+	streamDurationMs?: number;
 	stopReason?: string;
 	errorMessage?: string;
 	timestamp: number;
@@ -125,6 +129,13 @@ export type ChatMessage =
 	| BranchSummaryMessage;
 
 export type AnyMessage = ChatMessage | UnknownMessage;
+
+/** Rough token count: about four characters of ASCII per token, and more tokens for other text. */
+export function estimateTokens(text: string): number {
+	let ascii = 0;
+	for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++;
+	return Math.ceil(ascii / 4 + (text.length - ascii) * 0.75);
+}
 
 /** Plain text of a message content value (string or content parts). */
 export function contentText(content: unknown): string {

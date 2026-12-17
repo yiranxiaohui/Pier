@@ -150,6 +150,10 @@ describe("chat-state against a live host", () => {
 		await rec.waitForType("agent_settled");
 		const snapshot = await late.request("session.snapshot", { sessionId: session.id });
 		expect(state.messages).toEqual(snapshot.messages);
+		expect(state.messages.at(-1)).toMatchObject({
+			durationMs: expect.any(Number),
+			usage: { output: expect.any(Number) },
+		});
 	});
 
 	/** Run a two-turn conversation in a new session, following it with a controller. */

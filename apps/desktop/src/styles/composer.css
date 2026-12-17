@@ -700,7 +700,12 @@
 .status-usage {
 	display: inline-flex;
 	align-items: center;
-	gap: 16px;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 4px 16px;
+	/* Keep the context button's focus ring inside the clipped area, including on wrapped rows. */
+	margin: -2px -6px;
+	padding: 2px 6px;
 	min-width: 0;
 	overflow: hidden;
 }

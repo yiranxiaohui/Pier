@@ -4,6 +4,7 @@ import {
 	type BashExecutionMessage,
 	contentImages,
 	contentText,
+	estimateTokens,
 	type ToolCallPart,
 	type ToolResultMessage,
 	toolOutputText,
@@ -417,13 +418,6 @@ export function buildConversation(input: {
 		summarizedTurns: 0,
 		omittedTurns: 0,
 	};
-}
-
-/** Rough token count: about four characters of ASCII per token, and more tokens for other text. */
-export function estimateTokens(text: string): number {
-	let ascii = 0;
-	for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++;
-	return Math.ceil(ascii / 4 + (text.length - ascii) * 0.75);
 }
 
 /** What an image costs a model, roughly. */

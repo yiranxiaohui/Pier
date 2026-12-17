@@ -145,6 +145,7 @@ export class OpenCodeTranscript {
 			const errorMessage = errorText(info.error);
 			t.endAssistant({
 				model: info.modelID,
+				durationMs: info.time.completed === undefined ? undefined : info.time.completed - info.time.created,
 				usage: usageFrom({
 					input: info.tokens.input,
 					output: info.tokens.output,

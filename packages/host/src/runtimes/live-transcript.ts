@@ -59,6 +59,10 @@ export interface AssistantMessage {
 	provider?: string;
 	model?: string;
 	usage?: Usage;
+	/** Wall time of the request (the whole turn for Hermes), when reported. */
+	durationMs?: number;
+	/** When request timing is unavailable, time between streamed deltas on the host. */
+	streamDurationMs?: number;
 	stopReason?: string;
 	errorMessage?: string;
 	timestamp: number;
@@ -88,6 +92,7 @@ export const EMPTY_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrit
 export class LiveTranscript {
 	readonly messages: TranscriptMessage[] = [];
 	private draft: AssistantMessage | undefined;
+	private streamTiming?: { first: number; last: number };
 	/** Tool calls that were generated but have no result yet. */
 	private readonly pending = new Map<string, ToolCallPart>();
 	private running = false;
@@ -143,6 +148,7 @@ export class LiveTranscript {
 	beginAssistant(): AssistantMessage {
 		if (this.draft) return this.draft;
 		const meta = this.meta();
+		this.streamTiming = undefined;
 		this.draft = {
 			role: "assistant",
 			content: [],
@@ -157,6 +163,13 @@ export class LiveTranscript {
 	}
 
 	private update(event: Record<string, unknown>): void {
+		// Time only live deltas. Replaying a stored conversation or receiving a complete block
+		// in one event gives no indication of how fast the model generated it.
+		if (this.running && event.delta) {
+			const now = performance.now();
+			if (this.streamTiming) this.streamTiming.last = now;
+			else this.streamTiming = { first: now, last: now };
+		}
 		this.emit({ type: "message_update", usage: this.draft?.usage, assistantMessageEvent: event });
 	}
 
@@ -264,6 +277,7 @@ export class LiveTranscript {
 			else if (part.type === "toolCall") this.pending.delete(part.id);
 		}
 		draft.content = content;
+		this.streamTiming = undefined;
 		this.emit({ type: "message_start", message: structuredClone(draft) });
 	}
 
@@ -276,7 +290,9 @@ export class LiveTranscript {
 	 * Finish the streamed assistant message and start executing its tool calls (as pi does:
 	 * `tool_execution_start` follows the assistant's `message_end`).
 	 */
-	endAssistant(extra: { stopReason?: string; errorMessage?: string; usage?: Usage; model?: string } = {}): void {
+	endAssistant(
+		extra: Pick<AssistantMessage, "stopReason" | "errorMessage" | "usage" | "model" | "durationMs"> = {},
+	): void {
 		const draft = this.draft;
 		if (!draft) return;
 		this.draft = undefined;
@@ -284,6 +300,10 @@ export class LiveTranscript {
 		draft.content = draft.content.filter(Boolean);
 		if (extra.usage) draft.usage = extra.usage;
 		if (extra.model) draft.model = extra.model;
+		if (extra.durationMs !== undefined) draft.durationMs = extra.durationMs;
+		else if (draft.usage?.output && this.streamTiming && this.streamTiming.last > this.streamTiming.first) {
+			draft.streamDurationMs = Math.round(this.streamTiming.last - this.streamTiming.first);
+		}
 		const calls = draft.content.filter((p): p is ToolCallPart => p.type === "toolCall");
 		draft.stopReason = extra.stopReason ?? (calls.length ? "toolUse" : "stop");
 		if (extra.errorMessage) draft.errorMessage = extra.errorMessage;

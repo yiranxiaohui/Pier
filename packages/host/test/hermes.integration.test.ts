@@ -106,6 +106,7 @@ describe("Hermes runtime", () => {
 			],
 			// 100 prompt tokens, 40 of them cached.
 			usage: { input: 60, output: 20, cacheRead: 40 },
+			durationMs: expect.any(Number),
 		});
 		expect(snapshot.model).toMatchObject({ provider: "deepseek", id: "deepseek-reasoner" });
 		expect(snapshot.thinkingLevel).toBe("high");
