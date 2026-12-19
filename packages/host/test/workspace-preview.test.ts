@@ -54,7 +54,7 @@ describe("Markdown file previews on the host", () => {
 		await expect(readWorkspaceFile(workspace, path)).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		expect(await previewWorkspaceFile(workspace, "../screen.png")).toMatchObject({
 			kind: "image",
-			resolvedPath: realpathSync(path),
+			resolvedPath: realpathSync.native(path),
 			data: png.toString("base64"),
 		});
 		await expect(readWorkspaceFile(workspace, "../screen.png")).rejects.toMatchObject({ code: "BAD_REQUEST" });
@@ -79,7 +79,7 @@ describe("Markdown file previews on the host", () => {
 			writeFileSync(path, text);
 			expect(await previewWorkspaceFile(workspace, path)).toMatchObject({
 				path,
-				resolvedPath: realpathSync(path),
+				resolvedPath: realpathSync.native(path),
 				kind: "text",
 				text,
 			});
@@ -95,7 +95,7 @@ describe("Markdown file previews on the host", () => {
 			offset: 0,
 			eof: false,
 		});
-		expect(await readPreviewBytes(workspace, path, 4, 4, realpathSync(path))).toMatchObject({
+		expect(await readPreviewBytes(workspace, path, 4, 4, realpathSync.native(path))).toMatchObject({
 			data: Buffer.from("ide").toString("base64"),
 			eof: true,
 		});
@@ -111,7 +111,7 @@ describe("Markdown file previews on the host", () => {
 			writeFileSync(second, "different file");
 			symlinkSync(first, link);
 			const preview = await previewWorkspaceFile(workspace, "linked.txt");
-			expect(preview).toMatchObject({ resolvedPath: realpathSync(first), text: "outside" });
+			expect(preview).toMatchObject({ resolvedPath: realpathSync.native(first), text: "outside" });
 			await expect(readWorkspaceFile(workspace, "linked.txt")).rejects.toMatchObject({ code: "FORBIDDEN" });
 			expect(await readPreviewBytes(workspace, "linked.txt", 0, 4, preview.resolvedPath)).toMatchObject({
 				data: Buffer.from("outs").toString("base64"),
@@ -123,7 +123,7 @@ describe("Markdown file previews on the host", () => {
 				data: { reason: "PREVIEW_TARGET_CHANGED" },
 			});
 			expect(await previewWorkspaceFile(workspace, "linked.txt")).toMatchObject({
-				resolvedPath: realpathSync(second),
+				resolvedPath: realpathSync.native(second),
 				text: "different file",
 			});
 		},
@@ -178,7 +178,7 @@ describe("Markdown file previews on the host", () => {
 			const path = join(outside, "private.txt");
 			const params = { workspaceId: info.id, path };
 			const preview = await client.request("workspace.previewFile", params);
-			expect(preview).toMatchObject({ text: "outside", resolvedPath: realpathSync(path) });
+			expect(preview).toMatchObject({ text: "outside", resolvedPath: realpathSync.native(path) });
 			expect(
 				await client.request("workspace.readBytes", {
 					...params,
@@ -189,7 +189,10 @@ describe("Markdown file previews on the host", () => {
 			).toMatchObject({ data: Buffer.from("outs").toString("base64"), eof: false });
 			// A pre-1.91 client can still use the old method with a pinned target.
 			expect(
-				await client.request("workspace.authorizeFilePreview", { ...params, expectedRealPath: realpathSync(path) }),
+				await client.request("workspace.authorizeFilePreview", {
+					...params,
+					expectedRealPath: realpathSync.native(path),
+				}),
 			).toMatchObject({ text: "outside" });
 			await expect(
 				client.request("workspace.authorizeFilePreview", { ...params, expectedRealPath: join(outside, "other.txt") }),

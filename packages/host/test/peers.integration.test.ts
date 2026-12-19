@@ -479,7 +479,7 @@ describe("computer-to-computer (peers)", () => {
 			const remote = viaA((await pair()).id);
 			await remote.connect();
 			const params = { workspaceId: bWorkspace.id, path };
-			const expectedRealPath = realpathSync(path);
+			const expectedRealPath = realpathSync.native(path);
 			for (let i = 0; i < 2; i++) {
 				expect(await remote.request("workspace.previewFile", params)).toMatchObject({
 					path,
