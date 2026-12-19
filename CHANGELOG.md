@@ -4,6 +4,8 @@ Pier 的所有重要变更都记录在这里。版本号规则：日常发版只
 
 ## Unreleased
 
+- **桌面端能预览更多 Agent 回复中的图片。** 聊天和 Markdown 预览支持 `sandbox:/tmp/screen.png`、`attachment:screen.png` 和主机名与工作区所在电脑一致的 `file://主机名/路径`。仅带文件名的 `attachment:` 图片优先从工作区根目录或 Markdown 文档所在目录读取，找不到时再查 `.pier/attachments`。原有的文件授权规则和 8 MiB 上限不变。
+
 ## v0.3.35 — 2026-12-17
 
 - **桌面端会话底栏新增输出速度。** 输入框下方的 `token/s` 显示每秒输出的 token 数。生成时每半秒更新一次估算值，用 `≈` 标记。回复结束后，悬停可查看输出量、耗时和计算方式。

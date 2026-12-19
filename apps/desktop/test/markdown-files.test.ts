@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
 	filePreviewAuthorizationPath,
 	filePreviewError,
+	markdownAttachmentFallback,
 	markdownFilePath,
 	markdownUrlTransform,
 } from "../src/lib/markdown-files.ts";
@@ -25,6 +26,71 @@ describe("Markdown file references", () => {
 		expect(markdownFilePath("../README.md", "docs")).toBe("docs/../README.md");
 		expect(markdownFilePath("screen.png", "/tmp/screens")).toBe("/tmp/screens/screen.png");
 		expect(markdownFilePath("/tmp/screen.png", "docs")).toBe("/tmp/screen.png");
+	});
+
+	it("resolves agent image URIs once, relative to the document when needed", () => {
+		for (const [url, path] of [
+			["sandbox:/tmp/screen.png", "/tmp/screen.png"],
+			["sandbox:///mnt/data/%E6%88%AA%E5%9B%BE%20a.png?raw=1#view", "/mnt/data/截图 a.png"],
+			["SANDBOX:/C:/Work/test.png", "C:/Work/test.png"],
+			["attachment:screen.png", "docs/screen.png"],
+			["attachment:images/a%23b%2520.png", "docs/images/a#b%20.png"],
+		]) {
+			expect(markdownUrlTransform(url, "src")).toBe(url);
+			expect(markdownFilePath(url, "docs")).toBe(path);
+			expect(markdownUrlTransform(url, "href")).toBe("");
+		}
+	});
+
+	it("only accepts a named file URL for images on the workspace's own host", () => {
+		const url = "file://spark-4d0f/tmp/screen%20one.png";
+		expect(markdownUrlTransform(url, "src", "SPARK-4D0F")).toBe(url);
+		expect(markdownFilePath(url, "docs", "SPARK-4D0F")).toBe("/tmp/screen one.png");
+		expect(markdownFilePath("file://spark-4d0f/C:/test.png", "", "spark-4d0f")).toBe("C:/test.png");
+		expect(markdownUrlTransform(url, "href", "spark-4d0f")).toBe("");
+		for (const host of [undefined, "other", "spark-4d0f.example"]) {
+			expect(markdownFilePath(url, "", host)).toBeUndefined();
+			expect(markdownUrlTransform(url, "src", host)).toBe("");
+		}
+	});
+
+	it("only looks up missing bare attachment names in Pier's upload folder", () => {
+		const missing = { code: "NOT_FOUND" };
+		expect(markdownAttachmentFallback("attachment:screen%20one.png", missing)).toBe(".pier/attachments/screen one.png");
+		for (const error of [{ code: "FORBIDDEN" }, { code: "BAD_REQUEST" }, new Error("offline")]) {
+			expect(markdownAttachmentFallback("attachment:screen.png", error)).toBeUndefined();
+		}
+		for (const url of [
+			"screen.png",
+			"sandbox:screen.png",
+			"attachment:..",
+			"attachment:..%2Fs.png",
+			"attachment:/tmp/s.png",
+		]) {
+			expect(markdownAttachmentFallback(url, missing)).toBeUndefined();
+		}
+	});
+
+	it("rejects malformed agent paths, network shares and nested URI schemes", () => {
+		for (const url of [
+			"sandbox:",
+			"attachment:",
+			"sandbox://server/share.png",
+			"sandbox:////server/share.png",
+			"attachment:%5C%5Cserver%5Cshare.png",
+			"attachment:bad%00name.png",
+			"attachment:%XX",
+			"sandbox:https://example.com/a.png",
+			"sandbox:file://server/share.png",
+			"attachment:javascript:alert(1)",
+			"attachment:javascript:123",
+			"attachment:data%3Aimage/png;base64,AA==",
+			"file://other@host/tmp/x.png",
+			"file://host//other/x.png",
+		]) {
+			expect(markdownFilePath(url, "", "host"), url).toBeUndefined();
+			expect(markdownUrlTransform(url, "src", "host"), url).toBe("");
+		}
 	});
 
 	it("does not treat web URLs, anchors, unsafe schemes or network shares as local files", () => {

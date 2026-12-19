@@ -3,9 +3,18 @@ import { createElement, Fragment, useRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { TextFileView, useTextPreview } from "../src/components/TextFileView.tsx";
+import type { AppState } from "../src/lib/store.tsx";
 
 vi.mock("../src/lib/bridge.ts", () => ({ isTauri: false }));
-vi.mock("../src/lib/store.tsx", () => ({ useStore: () => ({}) }));
+vi.mock("../src/lib/store.tsx", () => ({
+	useStore: () => ({}),
+	useAppState: (select: (state: AppState) => unknown) =>
+		select({
+			node: "local",
+			workspaceNodes: { workspace: "remote" },
+			nodes: { local: { hostInfo: { hostName: "desktop" } }, remote: { hostInfo: { hostName: "spark-4d0f" } } },
+		} as AppState),
+}));
 
 function render(path: string, overrides: Partial<WorkspaceFileContent> = {}, workspaceId?: string) {
 	const file: WorkspaceFileContent = { path, kind: "text", text: "test", size: 4, modifiedAt: "", ...overrides };
@@ -45,5 +54,20 @@ describe("text file preview", () => {
 	it("only renders Markdown with a workspace for resolving links", () => {
 		expect(render("readme.md")).toContain("file-viewer-source");
 		expect(render("readme.md", {}, "workspace")).toContain("file-viewer-markdown");
+	});
+
+	it("routes local image URIs to the document's computer without exposing them to the browser", () => {
+		const text = [
+			"![计分界面](sandbox:/tmp/score.png)",
+			"![开场设置](attachment:setup.png)",
+			"![服务器连接](file://spark-4d0f/tmp/connect.png)",
+			"![其他电脑](file://desktop/tmp/connect.png)",
+			"![敏感文件](attachment:.env)",
+		].join("\n\n");
+		const html = render("docs/readme.md", { text }, "workspace");
+		expect(html.match(/正在读取图片/g)).toHaveLength(3);
+		expect(html).toContain("其他电脑</strong><span>图片地址为空或不受支持");
+		expect(html).toContain("敏感文件</strong><span>点击预览文件");
+		expect(html).not.toContain("<img");
 	});
 });

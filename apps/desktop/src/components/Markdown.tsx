@@ -11,12 +11,23 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
-import { filePreviewError, markdownFilePath, markdownUrlTransform } from "../lib/markdown-files.ts";
+import {
+	filePreviewError,
+	markdownAttachmentFallback,
+	markdownFilePath,
+	markdownUrlTransform,
+} from "../lib/markdown-files.ts";
 import { isSensitiveFile } from "../lib/sensitive-files.ts";
-import { useStore } from "../lib/store.tsx";
+import { useAppState, useStore } from "../lib/store.tsx";
 import { IconCheck, IconCopy } from "./Icons.tsx";
 
-const FileContext = createContext<{ workspaceId: string; basePath?: string } | undefined>(undefined);
+interface MarkdownFileContext {
+	workspaceId: string;
+	basePath?: string;
+	hostName?: string;
+}
+
+const FileContext = createContext<MarkdownFileContext | undefined>(undefined);
 
 /** Resolve references against this conversation's host, even when another computer is selected. */
 export function MarkdownFiles({
@@ -28,12 +39,16 @@ export function MarkdownFiles({
 	basePath?: string;
 	children: ReactNode;
 }) {
-	const value = useMemo(() => ({ workspaceId, basePath }), [workspaceId, basePath]);
+	const hostName = useAppState((s) => {
+		const node = s.workspaceNodes[workspaceId];
+		return node ? s.nodes[node]?.hostInfo?.hostName : undefined;
+	});
+	const value = useMemo(() => ({ workspaceId, basePath, hostName }), [workspaceId, basePath, hostName]);
 	return <FileContext.Provider value={value}>{children}</FileContext.Provider>;
 }
 
 /** The conversation whose files the surrounding `MarkdownFiles` resolves references against. */
-export function useMarkdownFiles(): { workspaceId: string; basePath?: string } | undefined {
+export function useMarkdownFiles(): MarkdownFileContext | undefined {
 	return useContext(FileContext);
 }
 
@@ -122,9 +137,10 @@ function Link({ href, children }: ComponentProps<"a">) {
 function Image({ src, alt, title }: ComponentProps<"img">) {
 	const store = useStore();
 	const files = useContext(FileContext);
-	const path = markdownFilePath(typeof src === "string" ? src : undefined, files?.basePath);
+	const url = typeof src === "string" ? src : undefined;
+	const path = markdownFilePath(url, files?.basePath, files?.hostName);
 	const workspaceId = files?.workspaceId;
-	const [image, setImage] = useState<{ src?: string; error?: string }>();
+	const [image, setImage] = useState<{ path: string; src?: string; error?: string }>();
 	const [failed, setFailed] = useState(false);
 	const sensitive = !!path && isSensitiveFile(path);
 	useEffect(() => {
@@ -132,30 +148,42 @@ function Image({ src, alt, title }: ComponentProps<"img">) {
 		setImage(undefined);
 		setFailed(false);
 		if (workspaceId && path && !sensitive) {
-			void store.previewFile(workspaceId, path).then(
-				(file) => {
-					if (!active) return;
-					if (file.kind !== "image") setImage({ error: "该文件不是可预览的图片" });
-					else if (file.tooLarge || !file.data) setImage({ error: "图片太大，无法预览（上限 8 MiB）" });
-					else setImage({ src: `data:${file.mimeType};base64,${file.data}` });
-				},
-				(error: unknown) => active && setImage({ error: filePreviewError(error) }),
-			);
+			let target = path;
+			void store
+				.previewFile(workspaceId, path)
+				.catch((error: unknown) => {
+					const fallback = markdownAttachmentFallback(url, error);
+					if (!active || !fallback || fallback === path) throw error;
+					target = fallback;
+					return store.previewFile(workspaceId, target);
+				})
+				.then(
+					(file) => {
+						if (!active) return;
+						if (file.kind !== "image") setImage({ path: target, error: "该文件不是可预览的图片" });
+						else if (file.tooLarge || !file.data) setImage({ path: target, error: "图片太大，无法预览（上限 8 MiB）" });
+						else setImage({ path: target, src: `data:${file.mimeType};base64,${file.data}` });
+					},
+					(error: unknown) => active && setImage({ path: target, error: filePreviewError(error) }),
+				);
 		}
 		return () => {
 			active = false;
 		};
-	}, [store, workspaceId, path, sensitive]);
+	}, [store, workspaceId, path, url, sensitive]);
 
 	const imageSrc = path ? image?.src : src;
-	const error = failed ? "图片无法显示" : image?.error;
+	const error = failed ? "图片无法显示" : !src ? "图片地址为空或不受支持" : image?.error;
 	const content =
 		imageSrc && !error ? (
 			<img src={imageSrc} alt={alt ?? "图片"} title={title} loading="lazy" onError={() => setFailed(true)} />
 		) : (
 			<span className="markdown-image-placeholder">
 				{alt ? <strong>{alt}</strong> : null}
-				<span>{error ?? (sensitive ? "点击预览文件" : path && workspaceId ? "正在读取图片…" : "无法读取图片")}</span>
+				<span>
+					{error ??
+						(sensitive ? "点击预览文件" : path && workspaceId ? "正在读取图片…" : "缺少工作区，无法读取本地图片")}
+				</span>
 			</span>
 		);
 	return path && workspaceId ? (
@@ -163,7 +191,7 @@ function Image({ src, alt, title }: ComponentProps<"img">) {
 			type="button"
 			className="markdown-image"
 			title={error ?? "查看图片"}
-			onClick={() => store.openMarkdownFilePreview(workspaceId, path)}
+			onClick={() => store.openMarkdownFilePreview(workspaceId, image?.path ?? path)}
 		>
 			{content}
 		</button>
@@ -179,13 +207,14 @@ const rehypePlugins = [[rehypeHighlight, { detect: false, ignoreMissing: true }]
 >["rehypePlugins"];
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
+	const files = useContext(FileContext);
 	return (
 		<div className="markdown">
 			<ReactMarkdown
 				remarkPlugins={remarkPlugins}
 				rehypePlugins={rehypePlugins}
 				components={components}
-				urlTransform={markdownUrlTransform}
+				urlTransform={(url, key) => markdownUrlTransform(url, key, files?.hostName)}
 			>
 				{text}
 			</ReactMarkdown>

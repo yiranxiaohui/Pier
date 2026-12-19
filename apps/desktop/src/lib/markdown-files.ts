@@ -1,20 +1,31 @@
+import { ATTACHMENTS_DIR } from "@pier/chat-state";
 import { defaultUrlTransform } from "react-markdown";
 
+const AGENT_IMAGE = /^(?:sandbox|attachment):/i;
+const SCHEME = /^[a-zA-Z][\w+.-]*:/;
+const DRIVE = /^[a-zA-Z]:[\\/]/;
+
 /** File links in agent replies can be paths, file URLs, or source references with line numbers. */
-export function markdownFilePath(url: string | undefined, basePath = ""): string | undefined {
+export function markdownFilePath(url: string | undefined, basePath = "", hostName?: string): string | undefined {
 	if (!url) return undefined;
 	let path = url.trim();
 	if (!path || path.startsWith("#") || path.startsWith("//") || path.startsWith("\\\\")) return undefined;
-	if (/^file:/i.test(path)) {
+	const fileUrl = /^file:/i.test(path);
+	const agentImage = AGENT_IMAGE.test(path);
+	if (fileUrl) {
 		try {
 			const file = new URL(path);
-			if (file.hostname && file.hostname !== "localhost") return undefined;
+			// A file URL can name the conversation's computer, never select a different computer.
+			if (file.hostname && file.hostname !== "localhost" && file.hostname !== hostName?.toLowerCase()) return undefined;
 			path = file.pathname;
-			if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
 		} catch {
 			return undefined;
 		}
-	} else if (/^[a-zA-Z][\w+.-]*:/.test(path) && !/^[a-zA-Z]:[\\/]/.test(path)) {
+	} else if (agentImage) {
+		// Keep the original path for Host authorization. Three slashes mean an empty authority.
+		path = path.replace(AGENT_IMAGE, "").replace(/[?#].*$/, "");
+		if (path.startsWith("///")) path = path.slice(2);
+	} else if (SCHEME.test(path) && !DRIVE.test(path)) {
 		return undefined;
 	} else {
 		path = path.replace(/#.*$/, "");
@@ -24,14 +35,25 @@ export function markdownFilePath(url: string | undefined, basePath = ""): string
 	} catch {
 		return undefined;
 	}
+	if (agentImage && SCHEME.test(path) && !DRIVE.test(path)) return undefined;
 	path = path.replace(/\\/g, "/").replace(/:\d+(?::\d+)?$/, "");
 	if (!path || path.includes("\0") || path.startsWith("//")) return undefined;
-	return path.startsWith("/") || /^[a-zA-Z]:\//.test(path) || !basePath ? path : `${basePath}/${path}`;
+	if ((fileUrl || agentImage) && /^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
+	return path.startsWith("/") || DRIVE.test(path) || !basePath ? path : `${basePath}/${path}`;
+}
+
+/** Check Pier's uploads only for a bare attachment name missing beside the document. */
+export function markdownAttachmentFallback(url: string | undefined, error: unknown): string | undefined {
+	if ((error as { code?: string })?.code !== "NOT_FOUND" || !url || !/^attachment:/i.test(url)) return undefined;
+	const name = markdownFilePath(url);
+	if (!name || name.includes("/") || name === "." || name === "..") return undefined;
+	return `${ATTACHMENTS_DIR}/${name}`;
 }
 
 /** Preserve local paths for our components while retaining react-markdown's scheme filtering. */
-export function markdownUrlTransform(url: string, key: string): string {
-	if (markdownFilePath(url) !== undefined) return url;
+export function markdownUrlTransform(url: string, key: string, hostName?: string): string {
+	if (key !== "src" && AGENT_IMAGE.test(url.trim())) return "";
+	if (markdownFilePath(url, "", key === "src" ? hostName : undefined) !== undefined) return url;
 	if (key === "src" && /^data:image\/(png|jpe?g|gif|webp|bmp|ico|avif);base64,[a-zA-Z0-9+/=\s]+$/i.test(url)) {
 		return url;
 	}
