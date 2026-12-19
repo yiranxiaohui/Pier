@@ -2,11 +2,10 @@ import type { WorkspaceFileContent } from "@pier/protocol";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { downloadFile, fileBytesReader } from "../lib/file-transfers.ts";
 import { formatBytes, joinPath, relativeTime, relativeWorkspacePath } from "../lib/format.ts";
-import { filePreviewAuthorizationPath, filePreviewError } from "../lib/markdown-files.ts";
+import { filePreviewError } from "../lib/markdown-files.ts";
 import { isDocument, previewMediaType } from "../lib/media-files.ts";
 import { isSensitiveFile } from "../lib/sensitive-files.ts";
 import {
-	hostAuthorizesFilePreviews,
 	hostSupportsPreviewDownloads,
 	hostTransfersFiles,
 	LOCAL_NODE,
@@ -107,7 +106,6 @@ export function FileViewer({
 	/** Bumped for every read, so the editor starts over with the file's new text. */
 	const [reads, setReads] = useState(0);
 	const [error, setError] = useState<unknown>();
-	const [authorizationPrompt, setAuthorizationPrompt] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [dirty, setDirty] = useState(false);
 	const [saving, setSaving] = useState(false);
@@ -115,42 +113,32 @@ export function FileViewer({
 	const [conflict, setConflict] = useState(false);
 	const [closePrompt, setClosePrompt] = useState(false);
 	const [downloading, setDownloading] = useState(false);
-	const [authorizedPreviewPath, setAuthorizedPreviewPath] = useState<string>();
 	const request = useRef(0);
 	const editor = useRef<CodeEditorHandle>(null);
 	const { tabs, view, resetDraft } = useTextPreview(path, file, editor, workspaceId);
 
-	const load = useCallback(
-		async (authorizedPath?: string) => {
-			const id = ++request.current;
-			setLoading(true);
-			setError(undefined);
-			setFile(undefined);
-			resetDraft();
-			setAuthorizationPrompt(false);
-			setDirty(false);
-			setSaveError(undefined);
-			setConflict(false);
-			setClosePrompt(false);
-			try {
-				const result = await (authorizedPath
-					? store.authorizeFilePreview(workspaceId, path, authorizedPath)
-					: fromMarkdown
-						? store.previewFile(workspaceId, path)
-						: store.readFile(workspaceId, path));
-				if (request.current === id) {
-					setFile(result);
-					setReads((n) => n + 1);
-					setAuthorizedPreviewPath(authorizedPath);
-				}
-			} catch (e) {
-				if (request.current === id) setError(e);
-			} finally {
-				if (request.current === id) setLoading(false);
+	const load = useCallback(async () => {
+		const id = ++request.current;
+		setLoading(true);
+		setError(undefined);
+		setFile(undefined);
+		resetDraft();
+		setDirty(false);
+		setSaveError(undefined);
+		setConflict(false);
+		setClosePrompt(false);
+		try {
+			const result = await (fromMarkdown ? store.previewFile(workspaceId, path) : store.readFile(workspaceId, path));
+			if (request.current === id) {
+				setFile(result);
+				setReads((n) => n + 1);
 			}
-		},
-		[store, workspaceId, path, fromMarkdown, resetDraft],
-	);
+		} catch (e) {
+			if (request.current === id) setError(e);
+		} finally {
+			if (request.current === id) setLoading(false);
+		}
+	}, [store, workspaceId, path, fromMarkdown, resetDraft]);
 
 	useEffect(() => {
 		if (confirmed) void load();
@@ -169,17 +157,12 @@ export function FileViewer({
 			? joinPath(workspacePath, path)
 			: undefined;
 	const downloadPath = workspacePath && absolutePath ? relativeWorkspacePath(workspacePath, absolutePath) : undefined;
-	const previewDownloadPath = downloadPath ?? (fromMarkdown ? path : undefined);
-	const expectedRealPath = downloadPath ? undefined : authorizedPreviewPath;
-	const previewDownload = !downloadPath && fromMarkdown;
-	const canDownload =
-		!!workspace &&
-		!!previewDownloadPath &&
-		hostTransfersFiles(previewHost) &&
-		(!previewDownload || hostSupportsPreviewDownloads(previewHost, previewNode !== LOCAL_NODE));
+	// Keep the original reference for previews, including ".." and links that resolve outside
+	// the workspace. Older Hosts can only transfer ordinary workspace-relative files.
+	const previewDownload = fromMarkdown && hostSupportsPreviewDownloads(previewHost);
+	const previewDownloadPath = previewDownload ? path : file?.resolvedPath ? undefined : downloadPath;
+	const canDownload = !!workspace && !!previewDownloadPath && hostTransfersFiles(previewHost);
 	const canReveal = previewNode === LOCAL_NODE && store.canRevealPaths && !!absolutePath;
-	const authorizationPath = fromMarkdown ? filePreviewAuthorizationPath(error) : undefined;
-	const canAuthorize = !!authorizationPath && hostAuthorizesFilePreviews(previewHost, previewNode !== LOCAL_NODE);
 
 	const name = path.split(/[\\/]/).pop() || path;
 	const media = file ? previewMediaType(path, file.kind) : undefined;
@@ -258,7 +241,7 @@ export function FileViewer({
 		if (!workspace || !previewDownloadPath || downloading) return;
 		setDownloading(true);
 		try {
-			await downloadFile(store, workspace, previewDownloadPath, expectedRealPath, previewDownload);
+			await downloadFile(store, workspace, previewDownloadPath, file?.resolvedPath, previewDownload);
 		} finally {
 			setDownloading(false);
 		}
@@ -278,27 +261,6 @@ export function FileViewer({
 				</button>
 			</div>
 		);
-	} else if (authorizationPrompt && canAuthorize && authorizationPath) {
-		body = (
-			<div className="file-viewer-notice warning file-viewer-authorization">
-				<IconShieldAlert size={22} />
-				<div>
-					<strong>授权读取工作区外的文件？</strong>
-					<p>将读取并显示「{store.nodeName(previewNode)}」上的以下文件：</p>
-					<p className="file-viewer-authorization-path">{authorizationPath}</p>
-					<p>仅授权这次只读预览。刷新或重新打开文件时需要再次确认。</p>
-					{isSensitiveFile(authorizationPath) ? <p>该文件可能包含私钥或凭据，请确认后再显示。</p> : null}
-					<div className="file-viewer-confirm-actions">
-						<button type="button" className="subtle" onClick={() => setAuthorizationPrompt(false)}>
-							取消
-						</button>
-						<button type="button" className="primary" onClick={() => void load(authorizationPath)}>
-							仅授权这次预览
-						</button>
-					</div>
-				</div>
-			</div>
-		);
 	} else if (error !== undefined) {
 		body = (
 			<div className="file-viewer-notice error">
@@ -306,20 +268,9 @@ export function FileViewer({
 				<div>
 					<strong>无法打开文件</strong>
 					<p>{fromMarkdown ? filePreviewError(error, previewHost?.platform) : errorText(error)}</p>
-					{authorizationPath && !canAuthorize ? (
-						<p>
-							{previewNode === LOCAL_NODE
-								? "请更新 Pier 后授权预览，或将文件放到当前工作区。"
-								: "请更新文件所在电脑的 Pier 以支持远程授权，或将文件放到当前工作区。"}
-						</p>
-					) : null}
 				</div>
-				<button
-					type="button"
-					className={canAuthorize ? "primary" : "subtle"}
-					onClick={() => (canAuthorize ? setAuthorizationPrompt(true) : void load())}
-				>
-					{canAuthorize ? "授权并打开" : "重试"}
+				<button type="button" className="subtle" onClick={() => void load()}>
+					重试
 				</button>
 			</div>
 		);
@@ -345,11 +296,11 @@ export function FileViewer({
 				type={media}
 				reader={
 					canDownload && workspace && previewDownloadPath
-						? () => fileBytesReader(store, workspace, previewDownloadPath, expectedRealPath, previewDownload)
+						? () => fileBytesReader(store, workspace, previewDownloadPath, file?.resolvedPath, previewDownload)
 						: undefined
 				}
 				unavailable={
-					previewDownload
+					fromMarkdown
 						? `当前 Pier 版本不支持${mediaVerb}预览文件，请先更新`
 						: !previewDownloadPath
 							? `只能${mediaVerb}工作区内的文件，请将文件放入当前工作区`
@@ -451,7 +402,7 @@ export function FileViewer({
 							title={
 								canDownload
 									? "下载到本机"
-									: previewDownload
+									: fromMarkdown
 										? "当前 Pier 版本不支持下载预览文件，请先更新"
 										: "只能下载工作区内的文件，请将文件放入当前工作区"
 							}

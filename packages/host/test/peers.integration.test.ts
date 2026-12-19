@@ -466,7 +466,7 @@ describe("computer-to-computer (peers)", () => {
 		remote.close();
 	});
 
-	it("previews a confirmed artifact outside the remote workspace once through the local gateway", async () => {
+	it("opens, reopens and downloads outside artifacts directly through the paired host gateway", async () => {
 		const outside = mkdtempSync(join(homedir(), ".pier-peer-preview-test-"));
 		try {
 			const directory = join(outside, "artifacts", "Pier", "sidebar-navigation");
@@ -479,41 +479,44 @@ describe("computer-to-computer (peers)", () => {
 			const remote = viaA((await pair()).id);
 			await remote.connect();
 			const params = { workspaceId: bWorkspace.id, path };
-			const denied = await expectCode(remote.request("workspace.previewFile", params), "FORBIDDEN");
 			const expectedRealPath = realpathSync(path);
-			expect(denied).toMatchObject({ data: { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath: expectedRealPath } });
-			expect(await remote.request("workspace.authorizeFilePreview", { ...params, expectedRealPath })).toMatchObject({
-				path,
-				kind: "image",
-				mimeType: "image/png",
-				data: png,
+			for (let i = 0; i < 2; i++) {
+				expect(await remote.request("workspace.previewFile", params)).toMatchObject({
+					path,
+					resolvedPath: expectedRealPath,
+					kind: "image",
+					mimeType: "image/png",
+					data: png,
+				});
+			}
+			const range = { ...params, preview: true, length: 4 };
+			expect(await remote.request("workspace.readBytes", { ...range, offset: 0 })).toMatchObject({
+				data: Buffer.from(png, "base64").subarray(0, 4).toString("base64"),
 			});
-			// Confirming one target must neither authorize a different target nor persist access.
+			expect(await remote.request("workspace.readBytes", { ...range, offset: 4, expectedRealPath })).toMatchObject({
+				data: Buffer.from(png, "base64").subarray(4, 8).toString("base64"),
+			});
+			expect(await remote.request("workspace.previewFile", { ...params, path: otherPath })).toMatchObject({
+				text: "ARTIFACT-CONTENT-MUST-NOT-BE-AUDITED",
+			});
+			await expectCode(remote.request("workspace.readFile", params), "BAD_REQUEST");
+			await expectCode(remote.request("workspace.readBytes", { ...params, offset: 0, length: 4 }), "BAD_REQUEST");
 			await expectCode(
-				remote.request("workspace.authorizeFilePreview", { ...params, path: otherPath, expectedRealPath }),
+				remote.request("workspace.readBytes", { ...range, offset: 8, path: otherPath, expectedRealPath }),
 				"CONFLICT",
 			);
-			for (const client of [remote, bDesktop]) {
-				await expectCode(client.request("workspace.previewFile", params), "FORBIDDEN");
-				await expectCode(client.request("workspace.previewFile", { ...params, path: otherPath }), "FORBIDDEN");
-				await expectCode(client.request("workspace.readFile", params), "BAD_REQUEST");
-			}
-			await remote.request("workspace.authorizeFilePreview", {
-				...params,
-				path: otherPath,
-				expectedRealPath: realpathSync(otherPath),
-			});
 			const audit = readFileSync(join(b.root, "pier", "audit.log"), "utf8");
 			const entries = audit
 				.split("\n")
 				.filter(Boolean)
 				.map((line) => JSON.parse(line));
-			expect(entries).toContainEqual(
-				expect.objectContaining({
-					event: "workspace.authorizeFilePreview",
-					detail: { workspaceId: bWorkspace.id, path, expectedRealPath },
-				}),
-			);
+			expect(entries.filter((e) => e.event === "workspace.previewFile").map((e) => e.detail)).toEqual([
+				params,
+				params,
+				{ ...params, path: otherPath },
+			]);
+			expect(entries.filter((e) => e.event === "workspace.readBytes").map((e) => e.detail)).toEqual([params]);
+			expect(audit).not.toContain("workspace.authorizeFilePreview");
 			expect(audit).not.toContain(png);
 			expect(audit).not.toContain("ARTIFACT-CONTENT-MUST-NOT-BE-AUDITED");
 		} finally {

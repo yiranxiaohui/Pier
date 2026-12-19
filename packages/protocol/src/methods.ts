@@ -358,13 +358,11 @@ export const MethodParamsSchemas = {
 	"workspace.files": z.object({ workspaceId: Id, path: z.string().max(4096).optional() }),
 	/** Read one workspace file for preview (1.7). `path` is relative to the workspace root. */
 	"workspace.readFile": z.object({ workspaceId: Id, path: z.string().min(1).max(4096) }),
-	/** Preview a Markdown file reference in the workspace or an absolute path in host temp directories (1.31). */
+	/** Preview a Markdown reference (1.31). Since 1.91 any regular file readable by the Host is allowed. */
 	"workspace.previewFile": z.object({ workspaceId: Id, path: z.string().min(1).max(4096) }),
 	/**
-	 * Read one file after explicit user confirmation (local since 1.33, paired devices since 1.35).
-	 * `expectedRealPath` is the resolved
-	 * path shown in previewFile's OUTSIDE_ALLOWED_ROOTS error; changing targets requires a new
-	 * confirmation. Grants no lasting access.
+	 * Compatibility with Hosts that return OUTSIDE_ALLOWED_ROOTS for previews (local 1.33,
+	 * paired 1.35). Read only if the target still matches the resolved path in that error.
 	 */
 	"workspace.authorizeFilePreview": z.object({
 		workspaceId: Id,
@@ -407,9 +405,8 @@ export const MethodParamsSchemas = {
 	}),
 	/**
 	 * Read up to `length` bytes of a workspace file from `offset` (1.21), base64-encoded, e.g.
-	 * to download it in chunks. With `preview` (1.44), accept Markdown references using the
-	 * same workspace/temporary roots as `workspace.previewFile`. `expectedRealPath` permits
-	 * the exact outside target explicitly confirmed by the user, checked on every chunk.
+	 * to download it in chunks. With `preview` (1.44), resolve Markdown references as in
+	 * `workspace.previewFile`. If supplied, `expectedRealPath` is checked on every chunk.
 	 */
 	"workspace.readBytes": z.object({
 		workspaceId: Id,

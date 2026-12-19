@@ -3,11 +3,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-	authorizeWorkspaceFilePreview,
 	MAX_IMAGE_PREVIEW_BYTES,
 	MAX_TEXT_PREVIEW_BYTES,
 	previewWorkspaceFile,
 	readPreviewBytes,
+	readWorkspaceBytes,
 	readWorkspaceFile,
 } from "../src/workspace-files.ts";
 import { startTestHost } from "./helpers.ts";
@@ -52,7 +52,12 @@ describe("Markdown file previews on the host", () => {
 			data: png.toString("base64"),
 		});
 		await expect(readWorkspaceFile(workspace, path)).rejects.toMatchObject({ code: "BAD_REQUEST" });
-		await expect(previewWorkspaceFile(workspace, "../screen.png")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(await previewWorkspaceFile(workspace, "../screen.png")).toMatchObject({
+			kind: "image",
+			resolvedPath: realpathSync(path),
+			data: png.toString("base64"),
+		});
+		await expect(readWorkspaceFile(workspace, "../screen.png")).rejects.toMatchObject({ code: "BAD_REQUEST" });
 	});
 
 	it("reports missing files, directories, malformed paths and oversized images", async () => {
@@ -68,115 +73,87 @@ describe("Markdown file previews on the host", () => {
 		});
 	});
 
-	it("rejects absolute files outside the workspace and temporary directories", async () => {
+	it("previews absolute paths outside the workspace and temporary directories on every open", async () => {
 		const path = join(outside, "private.txt");
-		await expect(previewWorkspaceFile(workspace, path)).rejects.toMatchObject({
-			code: "FORBIDDEN",
-			data: { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath: realpathSync(path) },
-		});
-	});
-
-	it("reads only the confirmed file once, preserving boundaries for subsequent previews and workspace reads", async () => {
-		const path = join(outside, "private.txt");
-		const expectedRealPath = realpathSync(path);
-		expect(await authorizeWorkspaceFilePreview(workspace, path, expectedRealPath)).toMatchObject({
-			path,
-			kind: "text",
-			text: "outside",
-		});
-		await expect(previewWorkspaceFile(workspace, path)).rejects.toMatchObject({ code: "FORBIDDEN" });
+		for (const text of ["outside", "updated"]) {
+			writeFileSync(path, text);
+			expect(await previewWorkspaceFile(workspace, path)).toMatchObject({
+				path,
+				resolvedPath: realpathSync(path),
+				kind: "text",
+				text,
+			});
+		}
 		await expect(readWorkspaceFile(workspace, path)).rejects.toMatchObject({ code: "BAD_REQUEST" });
-		writeFileSync(join(outside, "other.txt"), "another file");
-		await expect(
-			authorizeWorkspaceFilePreview(workspace, join(outside, "other.txt"), expectedRealPath),
-		).rejects.toMatchObject({ code: "CONFLICT", data: { reason: "PREVIEW_TARGET_CHANGED" } });
 	});
 
-	it("reads preview files in chunks without widening workspace reads", async () => {
+	it("downloads preview files with or without a pinned target and keeps ordinary workspace reads confined", async () => {
 		const path = join(outside, "private.txt");
-		const expectedRealPath = realpathSync(path);
-		expect(await readPreviewBytes(workspace, path, 0, 4, expectedRealPath)).toMatchObject({
+		expect(await readPreviewBytes(workspace, path, 0, 4)).toMatchObject({
 			path,
 			data: Buffer.from("outs").toString("base64"),
 			offset: 0,
 			eof: false,
 		});
-		await expect(readPreviewBytes(workspace, path, 0, 4, join(outside, "other.txt"))).rejects.toMatchObject({
-			code: "CONFLICT",
-			data: { reason: "PREVIEW_TARGET_CHANGED" },
+		expect(await readPreviewBytes(workspace, path, 4, 4, realpathSync(path))).toMatchObject({
+			data: Buffer.from("ide").toString("base64"),
+			eof: true,
 		});
+		await expect(readWorkspaceBytes(workspace, path, 0, 4)).rejects.toMatchObject({ code: "BAD_REQUEST" });
 	});
 
-	it.skipIf(process.platform === "win32")("requires fresh confirmation after a symlink changes target", async () => {
-		const link = join(workspace, "linked.txt");
-		const first = join(outside, "private.txt");
-		const second = join(outside, "other.txt");
-		writeFileSync(second, "different file");
-		symlinkSync(first, link);
-		await expect(previewWorkspaceFile(workspace, "linked.txt")).rejects.toMatchObject({
-			data: { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath: realpathSync(first) },
-		});
-		rmSync(link);
-		symlinkSync(second, link);
-		await expect(authorizeWorkspaceFilePreview(workspace, "linked.txt", realpathSync(first))).rejects.toMatchObject({
-			code: "CONFLICT",
-		});
-		expect(await authorizeWorkspaceFilePreview(workspace, "linked.txt", realpathSync(second))).toMatchObject({
-			text: "different file",
-		});
-	});
+	it.skipIf(process.platform === "win32")(
+		"follows outside links and notices a target change between chunks",
+		async () => {
+			const link = join(workspace, "linked.txt");
+			const first = join(outside, "private.txt");
+			const second = join(outside, "other.txt");
+			writeFileSync(second, "different file");
+			symlinkSync(first, link);
+			const preview = await previewWorkspaceFile(workspace, "linked.txt");
+			expect(preview).toMatchObject({ resolvedPath: realpathSync(first), text: "outside" });
+			await expect(readWorkspaceFile(workspace, "linked.txt")).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(await readPreviewBytes(workspace, "linked.txt", 0, 4, preview.resolvedPath)).toMatchObject({
+				data: Buffer.from("outs").toString("base64"),
+			});
+			rmSync(link);
+			symlinkSync(second, link);
+			await expect(readPreviewBytes(workspace, "linked.txt", 4, 4, preview.resolvedPath)).rejects.toMatchObject({
+				code: "CONFLICT",
+				data: { reason: "PREVIEW_TARGET_CHANGED" },
+			});
+			expect(await previewWorkspaceFile(workspace, "linked.txt")).toMatchObject({
+				resolvedPath: realpathSync(second),
+				text: "different file",
+			});
+		},
+	);
 
-	it("retains size limits, file-type checks and path validation for authorized reads", async () => {
+	it("retains size limits and file-type checks outside the workspace", async () => {
 		const text = join(outside, "large.txt");
 		const image = join(outside, "large.png");
 		writeFileSync(text, "x".repeat(MAX_TEXT_PREVIEW_BYTES + 1));
 		writeFileSync(image, Buffer.alloc(MAX_IMAGE_PREVIEW_BYTES + 1));
-		expect(await authorizeWorkspaceFilePreview(workspace, text, realpathSync(text))).toMatchObject({
-			kind: "text",
-			truncated: true,
-		});
-		expect(await authorizeWorkspaceFilePreview(workspace, image, realpathSync(image))).toMatchObject({
-			kind: "image",
-			tooLarge: true,
-		});
-		await expect(authorizeWorkspaceFilePreview(workspace, outside, realpathSync(outside))).rejects.toMatchObject({
-			code: "BAD_REQUEST",
-		});
-		for (const path of ["file:///tmp/screen.png", "https://example.com/screen.png", "x\0.png", "//server/share.png"]) {
-			await expect(authorizeWorkspaceFilePreview(workspace, path, path)).rejects.toMatchObject({ code: "BAD_REQUEST" });
-		}
+		expect(await previewWorkspaceFile(workspace, text)).toMatchObject({ kind: "text", truncated: true });
+		expect(await previewWorkspaceFile(workspace, image)).toMatchObject({ kind: "image", tooLarge: true });
+		await expect(previewWorkspaceFile(workspace, outside)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		await expect(readPreviewBytes(workspace, outside, 0, 4)).rejects.toMatchObject({ code: "BAD_REQUEST" });
 	});
 
 	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-		"keeps OS permission failures distinct and cannot override them with preview authorization",
+		"reports OS permission failures for previews and downloads",
 		async () => {
 			const path = join(outside, "private.txt");
-			const expectedRealPath = realpathSync(path);
 			chmodSync(path, 0);
 			try {
-				await expect(authorizeWorkspaceFilePreview(workspace, path, expectedRealPath)).rejects.toMatchObject({
-					code: "FORBIDDEN",
-					data: { reason: "FILESYSTEM_PERMISSION_DENIED" },
-				});
+				const denied = { code: "FORBIDDEN", data: { reason: "FILESYSTEM_PERMISSION_DENIED" } };
+				await expect(previewWorkspaceFile(workspace, path)).rejects.toMatchObject(denied);
+				await expect(readPreviewBytes(workspace, path, 0, 4)).rejects.toMatchObject(denied);
 			} finally {
 				chmodSync(path, 0o600);
 			}
 		},
 	);
-
-	it.skipIf(process.platform === "win32")("checks symlink targets before reading", async () => {
-		symlinkSync(join(outside, "private.txt"), join(root, "escape.txt"));
-		symlinkSync(join(outside, "private.txt"), join(workspace, "escape.txt"));
-		symlinkSync(join(workspace, "screen.png"), join(workspace, "alias.png"));
-		await expect(previewWorkspaceFile(workspace, join(root, "escape.txt"))).rejects.toMatchObject({
-			code: "FORBIDDEN",
-		});
-		await expect(previewWorkspaceFile(workspace, "escape.txt")).rejects.toMatchObject({ code: "FORBIDDEN" });
-		expect(await previewWorkspaceFile(workspace, "alias.png")).toMatchObject({
-			kind: "image",
-			data: png.toString("base64"),
-		});
-	});
 
 	it("serves previews through the authenticated Host protocol", async () => {
 		const host = await startTestHost();
@@ -199,18 +176,21 @@ describe("Markdown file previews on the host", () => {
 				}),
 			).toMatchObject({ path: join(root, "screen.png"), data: png.toString("base64"), eof: true });
 			const path = join(outside, "private.txt");
-			const params = { workspaceId: info.id, path, expectedRealPath: realpathSync(path) };
-			expect(await client.request("workspace.authorizeFilePreview", params)).toMatchObject({ text: "outside" });
+			const params = { workspaceId: info.id, path };
+			const preview = await client.request("workspace.previewFile", params);
+			expect(preview).toMatchObject({ text: "outside", resolvedPath: realpathSync(path) });
 			expect(
 				await client.request("workspace.readBytes", {
 					...params,
+					preview: true,
 					offset: 0,
 					length: 4,
 				}),
 			).toMatchObject({ data: Buffer.from("outs").toString("base64"), eof: false });
-			await expect(client.request("workspace.previewFile", { workspaceId: info.id, path })).rejects.toMatchObject({
-				code: "FORBIDDEN",
-			});
+			// A pre-1.91 client can still use the old method with a pinned target.
+			expect(
+				await client.request("workspace.authorizeFilePreview", { ...params, expectedRealPath: realpathSync(path) }),
+			).toMatchObject({ text: "outside" });
 			await expect(
 				client.request("workspace.authorizeFilePreview", { ...params, expectedRealPath: join(outside, "other.txt") }),
 			).rejects.toMatchObject({ code: "CONFLICT" });

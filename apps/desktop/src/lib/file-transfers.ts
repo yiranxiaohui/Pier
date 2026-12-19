@@ -177,6 +177,9 @@ export class CancelledError extends Error {
 
 export function transferErrorMessage(error: unknown): string {
 	if (error instanceof PierProtocolError) {
+		if ((error.data as { reason?: string } | undefined)?.reason === "PREVIEW_TARGET_CHANGED") {
+			return "文件指向的实际路径已改变，请重新打开文件";
+		}
 		if (error.code === "NOT_FOUND") return error.message.startsWith("Upload") ? "上传已失效，请重试" : "文件不存在";
 		if (error.code === "FORBIDDEN") return "没有权限，或路径位于工作区之外";
 	}

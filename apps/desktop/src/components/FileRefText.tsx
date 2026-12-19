@@ -4,7 +4,7 @@ import { useStore } from "../lib/store.tsx";
 import { IconFile, IconFolder } from "./Icons.tsx";
 import { useMarkdownFiles } from "./Markdown.tsx";
 
-/** Paths outside the workspace are previewed with the Markdown link rules (which can ask for access). */
+/** Paths outside the workspace use the same read-only preview as Markdown links. */
 const OUTSIDE = /^(?:\/|~\/|\.\.\/|[a-zA-Z]:[\\/])/;
 
 /** A file picked into a sent message, as the composer's chip showed it; a file opens in the preview. */

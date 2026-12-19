@@ -122,7 +122,6 @@ import { standaloneExecutable } from "./standalone/self.ts";
 import { HostTerminals } from "./terminals.ts";
 import { UsageStatsCollector } from "./usage-stats.ts";
 import {
-	authorizeWorkspaceFilePreview,
 	createWorkspaceDirectory,
 	createWorkspaceFile,
 	deleteWorkspacePath,
@@ -352,6 +351,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"workspace.add",
 	"workspace.remove",
 	"workspace.setPolicy",
+	"workspace.previewFile",
 	"workspace.authorizeFilePreview",
 	"workspace.writeFile",
 	"workspace.createFile",
@@ -533,6 +533,7 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 				path: params.path,
 				bytes: typeof params.text === "string" ? Buffer.byteLength(params.text) : 0,
 			};
+		case "workspace.previewFile":
 		case "workspace.createFile":
 		case "workspace.createDirectory":
 		case "workspace.deletePath":
@@ -1159,17 +1160,16 @@ export class PierHost implements RequestHandler {
 			if (!parsed.success) {
 				throw new PierProtocolError("BAD_REQUEST", `Invalid params for ${method}`, parsed.error.issues);
 			}
-			const authorizedDownload =
-				method === "workspace.readBytes" &&
-				(parsed.data as ParsedMethodParams<"workspace.readBytes">).expectedRealPath !== undefined &&
-				(parsed.data as ParsedMethodParams<"workspace.readBytes">).offset === 0;
+			const download =
+				method === "workspace.readBytes" ? (parsed.data as ParsedMethodParams<"workspace.readBytes">) : undefined;
+			const previewDownload = download?.offset === 0 && (download.preview || download.expectedRealPath !== undefined);
 			const hostDownload =
 				method === "host.readBytes" && (parsed.data as ParsedMethodParams<"host.readBytes">).offset === 0;
 			// The panel polls its browser's state every second: only what navigates or reads the page.
 			const browserControl =
 				method === "browser.remoteControl" &&
 				AUDITED_BROWSER_CONTROLS.has((parsed.data as ParsedMethodParams<"browser.remoteControl">).command.op);
-			if (connection.device && (AUDITED_METHODS.has(method) || authorizedDownload || hostDownload || browserControl)) {
+			if (connection.device && (AUDITED_METHODS.has(method) || previewDownload || hostDownload || browserControl)) {
 				const params = (parsed.data ?? {}) as Record<string, unknown>;
 				const detail = auditDetail(method, params);
 				this.remote.record({
@@ -1849,11 +1849,7 @@ export class PierHost implements RequestHandler {
 			"workspace.previewFile": (_ctx, params) =>
 				previewWorkspaceFile(this.requireWorkspace(params.workspaceId).path, params.path),
 			"workspace.authorizeFilePreview": (_ctx, params) =>
-				authorizeWorkspaceFilePreview(
-					this.requireWorkspace(params.workspaceId).path,
-					params.path,
-					params.expectedRealPath,
-				),
+				previewWorkspaceFile(this.requireWorkspace(params.workspaceId).path, params.path, params.expectedRealPath),
 			"workspace.writeFile": (_ctx, params) =>
 				writeWorkspaceFile(
 					this.requireWorkspace(params.workspaceId).path,

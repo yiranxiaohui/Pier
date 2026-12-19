@@ -255,6 +255,8 @@ export interface WorkspaceFilesResult {
 export interface WorkspaceFileContent {
 	/** Workspace-relative path, or the requested local path for `workspace.previewFile`. */
 	path: string;
+	/** Resolved target of a Markdown preview (1.91), for `workspace.readBytes`'s `expectedRealPath`. */
+	resolvedPath?: string;
 	/** Size in bytes of the file on disk. */
 	size: number;
 	modifiedAt: string;

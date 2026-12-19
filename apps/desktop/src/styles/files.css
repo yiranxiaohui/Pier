@@ -990,22 +990,6 @@ input.files-path-input.invalid {
 	overflow-wrap: anywhere;
 }
 
-.file-viewer-authorization {
-	max-width: 680px;
-}
-
-.file-viewer-authorization-path {
-	font-family: var(--mono);
-}
-
-.file-viewer-confirm-actions {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: flex-end;
-	gap: 8px;
-	margin-top: 14px;
-}
-
 .files-row.menu-open {
 	background: var(--bg-hover);
 	box-shadow: inset 0 0 0 1px var(--accent-ring);

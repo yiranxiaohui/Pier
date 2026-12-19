@@ -1,13 +1,14 @@
-import type { HostInfo } from "@pier/protocol";
-import { describe, expect, it } from "vitest";
+import type { PierClient } from "@pier/client";
+import { type HostInfo, PierProtocolError } from "@pier/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bridge } from "../src/lib/bridge.ts";
 import {
-	filePreviewAuthorizationPath,
 	filePreviewError,
 	markdownAttachmentFallback,
 	markdownFilePath,
 	markdownUrlTransform,
 } from "../src/lib/markdown-files.ts";
-import { hostAuthorizesFilePreviews } from "../src/lib/store.tsx";
+import { LOCAL_NODE, PierStore } from "../src/lib/store.tsx";
 
 describe("Markdown file references", () => {
 	it("resolves agent screenshots, encoded filenames and source line references", () => {
@@ -122,48 +123,93 @@ describe("Markdown file references", () => {
 	});
 });
 
-describe("file preview permission errors", () => {
-	const error = (code: string, message: string, data?: unknown) => Object.assign(new Error(message), { code, data });
+describe("opening Markdown files on the conversation's computer", () => {
+	const workspaceId = "w";
+	const path = "/mnt/data/billiards-touch-match.png";
+	const resolvedPath = "/srv/artifacts/billiards-touch-match.png";
+	const outside = new PierProtocolError("FORBIDDEN", "outside", { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath });
+	const image = { kind: "image", path, data: "cG5n" };
 
-	it("requires remote preview support on the target host while keeping older local previews available", () => {
-		const host = (protocolVersion: string) => ({ protocolVersion }) as HostInfo;
-		expect(hostAuthorizesFilePreviews(host("1.32"))).toBe(false);
-		for (const version of ["1.33", "1.34"]) {
-			expect(hostAuthorizesFilePreviews(host(version))).toBe(true);
-			expect(hostAuthorizesFilePreviews(host(version), true)).toBe(false);
-		}
-		expect(hostAuthorizesFilePreviews(host("1.35"), true)).toBe(true);
-		expect(hostAuthorizesFilePreviews(undefined, true)).toBe(false);
+	beforeEach(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} }));
+	afterEach(() => vi.unstubAllGlobals());
+
+	function setup(protocolVersion: string, node = "spark") {
+		const store = new PierStore({ kind: "browser" } as Bridge);
+		const request = vi.fn();
+		vi.spyOn(store, "nodeClient").mockImplementation((id) =>
+			id === node ? ({ request } as unknown as PierClient) : undefined,
+		);
+		const state = store.getState();
+		state.workspaceNodes[workspaceId] = node;
+		state.nodes[node] = {
+			connection: "open",
+			workspaces: [],
+			workspacesLoaded: true,
+			hostInfo: { protocolVersion } as HostInfo,
+		};
+		return { store, request };
+	}
+
+	it("previews outside images in one request to the owning host", async () => {
+		const { store, request } = setup("1.91");
+		request.mockResolvedValueOnce({ ...image, resolvedPath });
+		expect(await store.previewFile(workspaceId, path)).toEqual({ ...image, resolvedPath });
+		expect(request.mock.calls).toEqual([["workspace.previewFile", { workspaceId, path }]]);
 	});
 
-	it("offers authorization only for a resolved path refused by the host boundary", () => {
-		const outside = error("FORBIDDEN", "outside", {
-			reason: "OUTSIDE_ALLOWED_ROOTS",
-			resolvedPath: "/home/me/ui.html",
-		});
-		expect(filePreviewAuthorizationPath(outside)).toBe("/home/me/ui.html");
-		expect(filePreviewError(outside)).toContain("需要授权");
+	it.each([
+		["1.90", "spark"],
+		["1.35", "spark"],
+		["1.33", LOCAL_NODE],
+	])("uses the legacy resolved target automatically on %s (%s), including on refresh", async (version, node) => {
+		const { store, request } = setup(version, node);
+		for (const target of [resolvedPath, path]) {
+			request
+				.mockRejectedValueOnce(
+					new PierProtocolError("FORBIDDEN", "outside", {
+						reason: "OUTSIDE_ALLOWED_ROOTS",
+						resolvedPath: target,
+					}),
+				)
+				.mockResolvedValueOnce(image);
+			expect(await store.previewFile(workspaceId, path)).toEqual({ ...image, resolvedPath: target });
+			expect(request.mock.calls).toEqual([
+				["workspace.previewFile", { workspaceId, path }],
+				["workspace.authorizeFilePreview", { workspaceId, path, expectedRealPath: target }],
+			]);
+			request.mockClear();
+		}
+	});
+
+	it("leaves unsupported Hosts, system errors and malformed responses alone", async () => {
+		for (const [version, failure] of [
+			["1.34", outside],
+			["1.90", new PierProtocolError("FORBIDDEN", "denied", { reason: "FILESYSTEM_PERMISSION_DENIED" })],
+			["1.90", new PierProtocolError("FORBIDDEN", "unknown")],
+			["1.90", new PierProtocolError("FORBIDDEN", "outside", { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath: 123 })],
+			["1.90", new PierProtocolError("NOT_FOUND", "missing", outside.data)],
+		] as const) {
+			const { store, request } = setup(version);
+			request.mockRejectedValueOnce(failure);
+			await expect(store.previewFile(workspaceId, path)).rejects.toBe(failure);
+			expect(request).toHaveBeenCalledTimes(1);
+		}
+		expect(filePreviewError(outside)).toContain("请更新");
 		expect(
-			filePreviewError(error("FORBIDDEN", "Preview path is outside the workspace and temporary directories")),
+			filePreviewError(
+				new PierProtocolError("FORBIDDEN", "Preview path is outside the workspace and temporary directories"),
+			),
 		).toContain("请更新");
-		for (const denied of [
-			error("FORBIDDEN", "Permission denied: /home/me/ui.html", { reason: "FILESYSTEM_PERMISSION_DENIED" }),
-			error("FORBIDDEN", "unknown"),
-			error("FORBIDDEN", "outside", { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath: 123 }),
-			error("NOT_FOUND", "missing", { reason: "OUTSIDE_ALLOWED_ROOTS", resolvedPath: "/missing" }),
-			undefined,
-		]) {
-			expect(filePreviewAuthorizationPath(denied)).toBeUndefined();
-		}
 	});
 
-	it("explains system permissions and requests fresh confirmation for changed targets", () => {
+	it("explains system permissions and changed targets", () => {
+		const error = (code: string, message: string, data?: unknown) => Object.assign(new Error(message), { code, data });
 		const denied = error("FORBIDDEN", "Permission denied: /Desktop/ui.html", {
 			reason: "FILESYSTEM_PERMISSION_DENIED",
 		});
 		expect(filePreviewError(denied, "darwin")).toContain("文件与文件夹");
 		expect(filePreviewError(denied, "linux")).toContain("读取权限");
 		expect(filePreviewError(error("FORBIDDEN", "Permission denied: /Desktop/ui.html"), "darwin")).toContain("macOS");
-		expect(filePreviewError(error("CONFLICT", "changed", { reason: "PREVIEW_TARGET_CHANGED" }))).toContain("重新确认");
+		expect(filePreviewError(error("CONFLICT", "changed", { reason: "PREVIEW_TARGET_CHANGED" }))).toContain("重新打开");
 	});
 });

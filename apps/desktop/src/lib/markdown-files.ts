@@ -22,7 +22,7 @@ export function markdownFilePath(url: string | undefined, basePath = "", hostNam
 			return undefined;
 		}
 	} else if (agentImage) {
-		// Keep the original path for Host authorization. Three slashes mean an empty authority.
+		// Keep the original path for the conversation's Host. Three slashes mean an empty authority.
 		path = path.replace(AGENT_IMAGE, "").replace(/[?#].*$/, "");
 		if (path.startsWith("///")) path = path.slice(2);
 	} else if (SCHEME.test(path) && !DRIVE.test(path)) {
@@ -60,30 +60,20 @@ export function markdownUrlTransform(url: string, key: string, hostName?: string
 	return defaultUrlTransform(url);
 }
 
-/** Only the host's path-boundary error can offer authorization; OS permissions cannot. */
-export function filePreviewAuthorizationPath(error: unknown): string | undefined {
-	const { code, data } = (error ?? {}) as { code?: string; data?: { reason?: string; resolvedPath?: unknown } };
-	if (code !== "FORBIDDEN" || data?.reason !== "OUTSIDE_ALLOWED_ROOTS") return undefined;
-	return typeof data.resolvedPath === "string" && data.resolvedPath ? data.resolvedPath : undefined;
-}
-
 export function filePreviewError(error: unknown, platform?: string): string {
 	const code = (error as { code?: string })?.code;
 	const data = (error as { data?: { reason?: string } })?.data;
 	const message = error instanceof Error ? error.message : "";
 	if (code === "NOT_FOUND") return "文件不存在，可能已被移动或删除";
-	if (data?.reason === "PREVIEW_TARGET_CHANGED") return "文件指向的实际路径已改变，请重试并重新确认授权";
+	if (data?.reason === "PREVIEW_TARGET_CHANGED") return "文件指向的实际路径已改变，请重新打开文件";
 	if (code === "FORBIDDEN") {
-		if (filePreviewAuthorizationPath(error)) {
-			return "该文件位于工作区和临时目录之外，需要授权后才能预览";
-		}
-		if (/outside the workspace/.test(message)) {
-			return "该文件位于工作区和临时目录之外。请更新文件所在电脑的 Pier 后授权预览，或将文件放到当前工作区。";
-		}
 		if (data?.reason === "FILESYSTEM_PERMISSION_DENIED" || /^Permission denied:/.test(message)) {
 			return platform === "darwin"
 				? "macOS 拒绝读取。请在文件所在电脑的「系统设置 → 隐私与安全性 → 文件与文件夹」中允许 Pier 访问对应目录；若仍受限，可检查「完全磁盘访问权限」，然后重启 Pier 并重试。"
 				: "系统拒绝读取该文件，请检查文件和所在目录的读取权限后重试";
+		}
+		if (data?.reason === "OUTSIDE_ALLOWED_ROOTS" || /outside the workspace/.test(message)) {
+			return "文件所在电脑的 Pier 版本过旧，请更新后再预览工作区外的文件";
 		}
 		return "没有权限读取该文件";
 	}

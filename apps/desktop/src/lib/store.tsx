@@ -187,17 +187,12 @@ export function hostSupportsWorktrees(info: HostInfo | undefined): boolean {
 }
 
 /** Whether a host can download a file opened through Markdown preview (1.44). */
-export function hostSupportsPreviewDownloads(info: HostInfo | undefined, remote = false): boolean {
-	return hostSpeaks(info, 44) && hostAuthorizesFilePreviews(info, remote);
+export function hostSupportsPreviewDownloads(info: HostInfo | undefined): boolean {
+	return hostSpeaks(info, 44);
 }
 
 export function hostSupportsScheduledTasks(info: HostInfo | undefined): boolean {
 	return hostSpeaks(info, 36);
-}
-
-/** Whether a host supports one-time preview authorization locally (1.33) or remotely (1.35). */
-export function hostAuthorizesFilePreviews(info: HostInfo | undefined, remote = false): boolean {
-	return hostSpeaks(info, remote ? 35 : 33);
 }
 
 /** Whether a host runs agents other than pi (`runtime.list`, `session.create` with `runtime`, 1.22). */
@@ -2944,24 +2939,24 @@ export class PierStore {
 
 	/** Read a Markdown reference on the computer that owns the conversation. */
 	async previewFile(workspaceId: string, path: string): Promise<WorkspaceFileContent> {
-		const client = this.clientFor(workspaceId);
-		if (!client) throw new Error("尚未连接到 Pier Host");
-		return client.request("workspace.previewFile", { workspaceId, path });
-	}
-
-	/** Read just the file the user confirmed, on its owning computer, without saving an allowance. */
-	async authorizeFilePreview(
-		workspaceId: string,
-		path: string,
-		expectedRealPath: string,
-	): Promise<WorkspaceFileContent> {
 		const node = this.nodeOf(workspaceId);
-		if (!hostAuthorizesFilePreviews(this.state.nodes[node]?.hostInfo, node !== LOCAL_NODE)) {
-			throw new Error("文件所在电脑的 Pier 不支持本次预览授权，请更新它的 Pier");
-		}
-		const client = this.clientFor(workspaceId);
+		const client = this.nodeClient(node);
 		if (!client) throw new Error("尚未连接到 Pier Host");
-		return client.request("workspace.authorizeFilePreview", { workspaceId, path, expectedRealPath });
+		try {
+			return await client.request("workspace.previewFile", { workspaceId, path });
+		} catch (error) {
+			// Before 1.91 an outside reference needs a second request on the same Host.
+			// Only retry its explicit path-boundary response, never an OS permission failure.
+			if (!(error instanceof PierProtocolError) || error.code !== "FORBIDDEN") throw error;
+			const data = error.data as { reason?: string; resolvedPath?: unknown } | undefined;
+			if (data?.reason !== "OUTSIDE_ALLOWED_ROOTS" || typeof data.resolvedPath !== "string" || !data.resolvedPath) {
+				throw error;
+			}
+			if (!hostSpeaks(this.state.nodes[node]?.hostInfo, node === LOCAL_NODE ? 33 : 35)) throw error;
+			const expectedRealPath = data.resolvedPath;
+			const file = await client.request("workspace.authorizeFilePreview", { workspaceId, path, expectedRealPath });
+			return { ...file, resolvedPath: expectedRealPath };
+		}
 	}
 
 	/**

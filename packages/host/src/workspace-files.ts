@@ -1,6 +1,5 @@
 import type { Dirent } from "node:fs";
 import { lstat, mkdir, open, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
 	PierProtocolError,
@@ -400,7 +399,7 @@ export async function readWorkspaceBytes(
 	return readFileBytes(real, relPath, offset, length);
 }
 
-/** Download a Markdown file reference, checking allowed roots or its confirmed target per chunk. */
+/** Download a Markdown reference, checking the previewed target on each chunk when supplied. */
 export async function readPreviewBytes(
 	workspaceRoot: string,
 	path: string,
@@ -408,13 +407,7 @@ export async function readPreviewBytes(
 	length: number,
 	expectedRealPath?: string,
 ): Promise<WorkspaceFileBytes> {
-	const { root, real } = await resolvePreviewPath(workspaceRoot, path);
-	if (expectedRealPath !== undefined && real !== expectedRealPath) {
-		throw new PierProtocolError("CONFLICT", "Preview target changed; confirm the current path again", {
-			reason: "PREVIEW_TARGET_CHANGED",
-		});
-	}
-	if (expectedRealPath === undefined) await requirePreviewRoot(root, real, path);
+	const real = await resolvePreviewPath(workspaceRoot, path, expectedRealPath);
 	return readFileBytes(real, path, offset, length);
 }
 
@@ -433,46 +426,20 @@ export async function readWorkspaceFile(workspaceRoot: string, path: string): Pr
 }
 
 /**
- * Preview a file referenced in Markdown. Relative paths stay in the workspace; absolute
- * paths may also point into the host's temporary directories (where agents save screenshots).
- * This does not relax the workspace's write or directory-listing operations.
+ * Authenticated clients can preview any regular file readable by this Host. The workspace
+ * anchors relative references. Return the target so later range reads can detect a changed link.
  */
-export async function previewWorkspaceFile(workspaceRoot: string, path: string): Promise<WorkspaceFileContent> {
-	const { root, real } = await resolvePreviewPath(workspaceRoot, path);
-	await requirePreviewRoot(root, real, path);
-	return readPreviewFile(real, path);
-}
-
-async function requirePreviewRoot(root: string, real: string, path: string): Promise<void> {
-	if (!isInside(root, real)) {
-		const directories = process.platform === "win32" ? [tmpdir()] : [tmpdir(), "/tmp", "/var/tmp"];
-		const temporaryRoots = await Promise.all(directories.map((dir) => realPath(dir).catch(() => undefined)));
-		if (!isAbsolute(path) || !temporaryRoots.some((dir) => dir && isInside(dir, real))) {
-			throw new PierProtocolError("FORBIDDEN", "Preview path is outside the workspace and temporary directories", {
-				reason: "OUTSIDE_ALLOWED_ROOTS",
-				resolvedPath: real,
-			});
-		}
-	}
-}
-
-/** One bounded read of the exact target confirmed by the user; stores no permission. */
-export async function authorizeWorkspaceFilePreview(
+export async function previewWorkspaceFile(
 	workspaceRoot: string,
 	path: string,
-	expectedRealPath: string,
+	expectedRealPath?: string,
 ): Promise<WorkspaceFileContent> {
-	const { real } = await resolvePreviewPath(workspaceRoot, path);
-	if (real !== expectedRealPath) {
-		throw new PierProtocolError("CONFLICT", "Preview target changed; confirm the current path again", {
-			reason: "PREVIEW_TARGET_CHANGED",
-		});
-	}
-	return readPreviewFile(real, path);
+	const real = await resolvePreviewPath(workspaceRoot, path, expectedRealPath);
+	return { ...(await readPreviewFile(real, path)), resolvedPath: real };
 }
 
-async function resolvePreviewPath(workspaceRoot: string, path: string): Promise<{ root: string; real: string }> {
-	if (!path || path.includes("\0") || path.startsWith("//") || path.startsWith("\\\\")) {
+async function resolvePreviewPath(workspaceRoot: string, path: string, expectedRealPath?: string): Promise<string> {
+	if (!path || path.includes("\0") || /^[\\/]{2}/.test(path)) {
 		throw new PierProtocolError("BAD_REQUEST", "Invalid preview path");
 	}
 	if (!isAbsolute(path) && /^[a-zA-Z][\w+.-]*:/.test(path)) {
@@ -485,7 +452,12 @@ async function resolvePreviewPath(workspaceRoot: string, path: string): Promise<
 	} catch (error) {
 		fsError(error, path);
 	}
-	return { root, real };
+	if (expectedRealPath !== undefined && real !== expectedRealPath) {
+		throw new PierProtocolError("CONFLICT", "Preview target changed; reload the file", {
+			reason: "PREVIEW_TARGET_CHANGED",
+		});
+	}
+	return real;
 }
 
 async function readPreviewFile(real: string, relPath: string): Promise<WorkspaceFileContent> {

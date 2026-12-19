@@ -176,19 +176,21 @@ describe("downloadFile", () => {
 		expect(transfers.snapshot().at(-1)).toMatchObject({ state: "error", error: "文件在下载过程中被修改，请重新下载" });
 	});
 
-	it("forwards preview authorization while downloading an outside file", async () => {
+	it("pins the resolved preview target on every chunk and aborts if a link changes", async () => {
 		const sink = { writes: [] as string[], finished: false, aborted: false };
-		const { store, calls } = fakeStore(
-			() => ({ path: "/exports/report.xlsx", size: 2, modifiedAt: "t1", offset: 0, data: "aGk=", eof: true }),
-			sink,
-		);
-		await downloadFile(store, workspace, "/home/me/exports/report.xlsx", "/home/me/exports/report.xlsx", true);
-		expect(calls[0]?.params).toMatchObject({
-			path: "/home/me/exports/report.xlsx",
-			expectedRealPath: "/home/me/exports/report.xlsx",
-			preview: true,
-		});
-		expect(sink.finished).toBe(true);
+		const path = "../exports/report.xlsx";
+		const expectedRealPath = "/mnt/data/report.xlsx";
+		const { store, calls } = fakeStore(({ params }) => {
+			if (params.offset) throw new PierProtocolError("CONFLICT", "changed", { reason: "PREVIEW_TARGET_CHANGED" });
+			return { path, size: 4, modifiedAt: "t1", offset: 0, data: "aGk=", eof: false };
+		}, sink);
+		await downloadFile(store, workspace, path, expectedRealPath, true);
+		expect(calls).toHaveLength(2);
+		for (const call of calls) {
+			expect(call.params).toMatchObject({ path, expectedRealPath, preview: true });
+		}
+		expect(sink.aborted).toBe(true);
+		expect(transfers.snapshot().at(-1)?.error).toContain("重新打开");
 	});
 });
 
