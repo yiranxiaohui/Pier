@@ -4,7 +4,11 @@ Pier 的所有重要变更都记录在这里。版本号规则：日常发版只
 
 ## Unreleased
 
-- **桌面端能预览更多 Agent 回复中的图片。** 聊天和 Markdown 预览支持 `sandbox:/tmp/screen.png`、`attachment:screen.png` 和主机名与工作区所在电脑一致的 `file://主机名/路径`。仅带文件名的 `attachment:` 图片优先从工作区根目录或 Markdown 文档所在目录读取，找不到时再查 `.pier/attachments`。原有的文件授权规则和 8 MiB 上限不变。
+## v0.3.36 — 2026-12-19
+
+- **修复桌面端聊天和 Markdown 预览中部分图片显示“无法读取图片”的问题。** 现在支持 `sandbox:/tmp/screen.png`、`attachment:screen.png` 和主机名与工作区所在电脑一致的 `file://主机名/路径`。只需更新桌面端。
+
+- 对于只带文件名的 `attachment:` 图片，Pier 会先在工作区根目录或 Markdown 文档所在目录查找。找不到时再查 `.pier/attachments`。文件授权规则和 8 MiB 预览上限不变。
 
 ## v0.3.35 — 2026-12-17
 
