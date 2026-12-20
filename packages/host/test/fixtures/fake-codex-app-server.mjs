@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 
 const dir = process.env.FAKE_CODEX_DIR ?? process.cwd();
 const threads = new Map();
+const usageByTurn = new Map();
 const pendingServer = new Map();
 let nextServerId = 1;
 let seq = 0;
@@ -51,6 +52,23 @@ function replayTokenUsage(thread) {
 	afterResponse.push(() =>
 		notify("thread/tokenUsage/updated", { threadId: thread.id, turnId, tokenUsage: thread.tokenUsage }),
 	);
+}
+
+/** Codex reports both the last request and the running total, including tool calls. */
+function reportUsage(thread, turnId, inputTokens, cachedInputTokens, outputTokens, cacheWriteInputTokens = 0) {
+	const last = {
+		totalTokens: inputTokens + outputTokens,
+		inputTokens,
+		cachedInputTokens,
+		cacheWriteInputTokens,
+		outputTokens,
+		reasoningOutputTokens: 0,
+	};
+	const total = { ...last };
+	for (const key of Object.keys(total)) total[key] += thread.tokenUsage?.total[key] ?? 0;
+	thread.tokenUsage = { total, last, modelContextWindow: effectiveWindow(thread) };
+	usageByTurn.set(turnId, thread.tokenUsage);
+	notify("thread/tokenUsage/updated", { threadId: thread.id, turnId, tokenUsage: thread.tokenUsage });
 }
 
 function newThread(cwd, extra = {}) {
@@ -422,31 +440,19 @@ async function runTurn(thread, turn, text) {
 			exitCode: null,
 			durationMs: null,
 		};
+		const finish = (call) => complete({ ...call, status: "completed", exitCode: 0, aggregatedOutput: "a.txt\n" });
 		notify("item/started", { threadId, turnId, item, startedAtMs: Date.now() });
-		notify("thread/tokenUsage/updated", {
-			threadId,
-			turnId,
-			tokenUsage: {
-				total: {
-					totalTokens: 1234,
-					inputTokens: 1200,
-					cachedInputTokens: 1000,
-					outputTokens: 34,
-					reasoningOutputTokens: 0,
-				},
-				last: {
-					totalTokens: 1234,
-					inputTokens: 1200,
-					cachedInputTokens: 1000,
-					cacheWriteInputTokens: 150,
-					outputTokens: 34,
-					reasoningOutputTokens: 0,
-				},
-				modelContextWindow: effectiveWindow(thread),
-			},
-		});
+		reportUsage(thread, turnId, 1200, 1000, 34, 150);
 		await sleep(50);
-		complete({ ...item, status: "completed", exitCode: 0, aggregatedOutput: "a.txt\n" });
+		finish(item);
+		if (text.includes("repeat usage")) {
+			// Another identical request, this time reported after the tool result. Replay it too.
+			const second = { ...item, id: id("cmd") };
+			notify("item/started", { threadId, turnId, item: second, startedAtMs: Date.now() });
+			finish(second);
+			reportUsage(thread, turnId, 1200, 1000, 34, 150);
+			notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: thread.tokenUsage });
+		}
 	}
 	if (text.includes("progress")) {
 		const item = { type: "agentMessage", id: id("msg"), text: "", phase: "commentary" };
@@ -517,12 +523,7 @@ async function runTurn(thread, turn, text) {
 			notify("item/agentMessage/delta", { threadId, turnId, itemId: message.id, delta: chunk });
 		}
 		complete({ ...message, text: reply });
-		thread.tokenUsage = {
-			total: { totalTokens: 30, inputTokens: 20, cachedInputTokens: 5, outputTokens: 10, reasoningOutputTokens: 0 },
-			last: { totalTokens: 30, inputTokens: 20, cachedInputTokens: 5, outputTokens: 10, reasoningOutputTokens: 0 },
-			modelContextWindow: effectiveWindow(thread),
-		};
-		notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: thread.tokenUsage });
+		reportUsage(thread, turnId, 20, 5, 10);
 		turn.status = "completed";
 	}
 	active.delete(threadId);
@@ -652,7 +653,7 @@ const handlers = {
 			preview: source.preview,
 			serviceTier: source.serviceTier,
 			turns: structuredClone(source.turns.slice(0, end + 1)),
-			tokenUsage: source.tokenUsage,
+			tokenUsage: usageByTurn.get(params.lastTurnId),
 		});
 		load(thread, params.config);
 		replayTokenUsage(thread);
@@ -665,6 +666,8 @@ const handlers = {
 		const end = thread.turns.findIndex((t) => t.id === params.beforeTurnId);
 		if (end === -1) throw new Error(`unknown turn ${params.beforeTurnId}`);
 		thread.turns = thread.turns.slice(0, end);
+		thread.tokenUsage = usageByTurn.get(thread.turns.at(-1)?.id);
+		replayTokenUsage(thread);
 		afterResponse.push(() => notify("thread/reverted", { threadId: thread.id }));
 		return { thread: threadView(thread), turnsBackwardsCursor: null, itemsBackwardsCursor: null };
 	},

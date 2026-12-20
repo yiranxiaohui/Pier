@@ -325,10 +325,12 @@ export interface SessionUsage {
  * omitted ones the state does not hold (1.85, `omittedUsage`).
  */
 export function sessionUsage(state: ChatState): SessionUsage {
-	const { input, output, cacheRead, cacheWrite, cost, ...rest } = transcriptUsage(state.messages, state.omittedUsage);
-	let { lastContext } = rest;
+	const transcript = transcriptUsage(state.messages, state.omittedUsage);
+	// A Codex thread can have many requests per turn, but only the final reply carries usage.
+	const { input, output, cacheRead, cacheWrite } = state.contextInfo?.totalUsage ?? transcript;
+	const { cost } = transcript;
+	const lastContext = state.contextInfo?.contextTokens || transcript.lastContext;
 	const cacheHitRate = input > 0 ? cacheRead / input : undefined;
-	if (state.contextInfo?.contextTokens) lastContext = state.contextInfo.contextTokens;
 	return { input, output, cacheRead, cacheWrite, cacheHitRate, cost, lastContext };
 }
 

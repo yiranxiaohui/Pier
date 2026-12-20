@@ -43,3 +43,20 @@ export function lastOutputRate(chat: ChatState): { label: string; title: string 
 	const duration = ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(2)} 秒`;
 	return { label, title: `${scope}\n输出 ${output.toLocaleString()} tokens，用时 ${duration}` };
 }
+
+/** Between Codex requests there may be no draft, or only an empty reasoning block. */
+export function outputRateFallback(chat: ChatState): { label: string; title: string } | undefined {
+	const reply = chat.streaming ? undefined : lastOutputRate(chat);
+	if (reply || chat.session?.runtime !== "codex" || chat.errorMessage) return reply;
+	const sample = chat.contextInfo?.turnOutput;
+	if (sample && sample.durationMs >= 100) {
+		const speed = formatOutputRate(sample.tokens, sample.durationMs, true);
+		if (speed) {
+			return {
+				label: `本轮均速 ${speed}`,
+				title: `截至最近一次用量更新，含等待和工具执行时间\n本轮输出 ${sample.tokens.toLocaleString()} tokens，用时 ${(sample.durationMs / 1000).toFixed(2)} 秒`,
+			};
+		}
+	}
+	if (chat.runState === "streaming") return { label: "— token/s", title: "等待足够的输出数据来估算速度" };
+}

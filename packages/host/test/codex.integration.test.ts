@@ -557,7 +557,12 @@ describe("Codex runtime", () => {
 		await client.request("session.prompt", { sessionId: session.id, text: "hello" });
 		await rec.waitForType("agent_settled");
 		const snapshot = await client.request("session.snapshot", { sessionId: session.id });
-		expect(snapshot.contextInfo).toEqual({ autoCompaction: "runtime", contextWindow: 100_000, contextTokens: 30 });
+		expect(snapshot.contextInfo).toMatchObject({
+			autoCompaction: "runtime",
+			contextWindow: 100_000,
+			contextTokens: 30,
+			totalUsage: { input: 20, cacheRead: 5, cacheWrite: 0, output: 10 },
+		});
 	});
 
 	it("reports the context size of every model request while the turn runs", async () => {
@@ -572,11 +577,48 @@ describe("Codex runtime", () => {
 		);
 		expect(state().runState).toBe("streaming");
 		expect(state().messages.some((m) => (m as { usage?: { totalTokens?: number } }).usage?.totalTokens)).toBe(false);
-		expect(sessionUsage(state()).lastContext).toBe(1234);
+		expect(sessionUsage(state())).toMatchObject({
+			input: 1200,
+			output: 34,
+			cacheRead: 1000,
+			cacheWrite: 150,
+			cacheHitRate: 1000 / 1200,
+			lastContext: 1234,
+		});
 		await rec.waitForType("agent_settled");
-		expect(sessionUsage(state()).lastContext).toBe(30);
+		expect(sessionUsage(state())).toMatchObject({
+			input: 1220,
+			output: 44,
+			cacheRead: 1005,
+			cacheWrite: 150,
+			lastContext: 30,
+		});
+		expect(state().contextInfo?.turnOutput?.tokens).toBe(44);
 		const reply = state().messages.at(-1) as { usage?: Record<string, number> };
 		expect(reply.usage).toMatchObject({ input: 15, cacheRead: 5, cacheWrite: 0, output: 10, totalTokens: 30 });
+	});
+
+	it("counts two equal-sized tool requests once each across a replay, snapshot and interrupted turn", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		const sessionId = session.id;
+		await client.request("session.prompt", { sessionId, text: "first" });
+		await rec.waitForType("agent_settled");
+		const from = rec.mark();
+		await client.request("session.prompt", { sessionId, text: "repeat usage wait" });
+		const totals = { input: 2420, output: 78, cacheRead: 2005, cacheWrite: 300, lastContext: 1234 };
+		await expect.poll(() => sessionUsage(state())).toMatchObject(totals);
+		expect(state().streaming).toBeUndefined();
+		expect(isWaitingForModel(state(), buildTranscript(state()))).toBe(true);
+		expect(state().contextInfo?.turnOutput?.tokens).toBe(68);
+		expect(state().contextInfo?.turnOutput?.durationMs).toBeGreaterThan(0);
+		const snapshot = await client.request("session.snapshot", { sessionId });
+		expect(snapshot.contextInfo).toEqual(state().contextInfo);
+		expect(sessionUsage(applySnapshot(initialChatState(sessionId), snapshot))).toMatchObject(totals);
+		await client.request("session.abort", { sessionId });
+		await rec.waitForType("agent_settled", from);
+		expect(sessionUsage(state())).toMatchObject(totals);
+		expect(state().contextInfo?.turnOutput).toBeUndefined();
 	});
 
 	const loadedConfig = (threadId: string) =>
@@ -707,7 +749,13 @@ describe("Codex runtime", () => {
 		// The history Codex returns carries no usage; the size comes from the usage Codex replays.
 		expect(reopened.messages.some((m) => (m as { usage?: unknown }).usage)).toBe(false);
 		expect(reopened.contextInfo).toMatchObject({ contextWindow: 100_000, contextTokens: 30 });
-		expect(sessionUsage(applySnapshot(initialChatState(session.id, session), reopened)).lastContext).toBe(30);
+		expect(sessionUsage(applySnapshot(initialChatState(session.id, session), reopened))).toMatchObject({
+			input: 20,
+			output: 10,
+			cacheRead: 5,
+			lastContext: 30,
+		});
+		expect(reopened.contextInfo?.turnOutput).toBeUndefined();
 
 		const { points } = await client.request("session.forkPoints", { sessionId: session.id });
 		const forked = await client.request("session.fork", {
@@ -933,6 +981,7 @@ describe("Codex runtime", () => {
 		};
 		await send("one");
 		await send("two");
+		expect(sessionUsage(state()).output).toBe(20);
 		const { points } = await client.request("session.forkPoints", { sessionId: session.id });
 		expect(points.map((p) => p.text)).toEqual(["one", "two"]);
 
@@ -942,6 +991,8 @@ describe("Codex runtime", () => {
 		});
 		expect(rewound.session.id).toBe(session.id);
 		await expect.poll(users).toEqual(["one"]);
+		expect(sessionUsage(state()).output).toBe(10);
+		expect(state().contextInfo?.turnOutput).toBeUndefined();
 		const stored = await runtime().server().request<{ data: unknown[] }>("thread/turns/list", { threadId: session.id });
 		expect(stored.data).toHaveLength(1);
 		await send("two again");
@@ -952,7 +1003,9 @@ describe("Codex runtime", () => {
 
 		await client.request("session.rewind", { sessionId: session.id, entryId: after.points[0]?.entryId ?? "" });
 		await expect.poll(users).toEqual([]);
+		expect(sessionUsage(state())).toMatchObject({ input: 0, output: 0, lastContext: 0 });
 		await send("fresh");
+		expect(sessionUsage(state()).output).toBe(10);
 		expect(users()).toEqual(["fresh"]);
 		await expect(
 			client.request("session.rewind", { sessionId: session.id, entryId: "turn-missing" }),

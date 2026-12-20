@@ -678,6 +678,13 @@ export interface SessionContextInfo {
 	 * usage of the last reply.
 	 */
 	contextTokens?: number;
+	/**
+	 * Authoritative session counters (1.92), including requests omitted from the transcript.
+	 * Like TranscriptUsage, input includes cache reads and writes. Never add message usage to these.
+	 */
+	totalUsage?: Pick<TranscriptUsage, "input" | "output" | "cacheRead" | "cacheWrite">;
+	/** This turn's output and wall time through the latest usage report, including tools (1.92). */
+	turnOutput?: { tokens: number; durationMs: number };
 	/** Whether the automatic compaction policy is configured here or by the runtime. */
 	autoCompaction: "configured" | "disabled" | "runtime";
 	/** Context size at which the configured automatic compaction starts. */

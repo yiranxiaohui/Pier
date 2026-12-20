@@ -214,6 +214,17 @@ function contextTokensOf(breakdown: Json): number {
 	return codexUsage(breakdown).totalTokens || tokenCount(breakdown.totalTokens);
 }
 
+/** Thread totals already include cached input and reasoning output. */
+function threadUsage(total: Json | undefined): SessionContextInfo["totalUsage"] {
+	if (!total || !Number.isFinite(total.inputTokens) || !Number.isFinite(total.outputTokens)) return;
+	return {
+		input: tokenCount(total.inputTokens),
+		output: tokenCount(total.outputTokens),
+		cacheRead: tokenCount(total.cachedInputTokens),
+		cacheWrite: tokenCount(total.cacheWriteInputTokens),
+	};
+}
+
 /** A Codex thread driven through `codex app-server`. */
 export class CodexSession extends ManagedSession {
 	readonly runtimeId = "codex";
@@ -259,8 +270,9 @@ export class CodexSession extends ManagedSession {
 	/** Why the running compaction started, for its `compaction_end`. */
 	private compactionReason: "manual" | "threshold" = "manual";
 	private compactWaiters: Array<() => void> = [];
-	/** Usage of the latest model request of the running turn, for the reply that ends it. */
-	private lastUsage: Json | undefined;
+	private totalUsage: SessionContextInfo["totalUsage"];
+	private turnOutput: SessionContextInfo["turnOutput"];
+	private turnStartedAt = 0;
 	/** Reported by Codex after the first turn; model/list does not always include it. */
 	private contextWindow: number | undefined;
 	/** Tokens in the context after the latest model request, as Codex reported them. */
@@ -374,32 +386,61 @@ export class CodexSession extends ManagedSession {
 			autoCompaction: limit === undefined ? "runtime" : "configured",
 			...(contextWindow ? { contextWindow } : {}),
 			...(this.contextTokens ? { contextTokens: this.contextTokens } : {}),
+			...(this.totalUsage ? { totalUsage: this.totalUsage } : {}),
+			...(this.turnOutput ? { turnOutput: this.turnOutput } : {}),
 			...(limit !== undefined ? { compactionThreshold: contextWindow ? Math.min(limit, contextWindow) : limit } : {}),
 		});
 	}
 
 	/**
-	 * Record a `ThreadTokenUsage` report; returns whether the context window or size changed. Codex
+	 * Record a `ThreadTokenUsage` report; returns whether the context or counters changed. Codex
 	 * sends one after every model request (also in the middle of a turn, between tool calls) and
 	 * replays the latest one when a thread is resumed or forked, so the context size is known right
 	 * away instead of only with the reply that ends a turn.
 	 */
-	private recordTokenUsage(usage: Json): boolean {
-		const last = (usage.last ?? usage.total) as Json | undefined;
-		// A replay while idle belongs to an earlier turn, not to the reply of the next one.
-		if (this.running) this.lastUsage = last;
+	private recordTokenUsage(usage: Json, live = false): boolean {
+		const last = usage.last as Json | undefined;
+		const total = threadUsage(usage.total as Json | undefined);
+		const previous = this.totalUsage;
+		const totalsChanged =
+			total &&
+			(!previous ||
+				total.input !== previous.input ||
+				total.output !== previous.output ||
+				total.cacheRead !== previous.cacheRead ||
+				total.cacheWrite !== previous.cacheWrite);
+		if (total) this.totalUsage = total;
+		const previousSample = this.turnOutput;
+		if (!live && totalsChanged) this.turnOutput = undefined;
+		// Tool calls may have closed their assistant message before this notification. Keep the
+		// counters independent of those messages and never attach a tool's usage to a later reply.
+		if (live && last && (totalsChanged || !total)) {
+			if (this.transcript.streaming) this.transcript.setUsage(codexUsage(last));
+			// Sample at the report, not on a timer during a tool. Replayed totals add no output.
+			const added = total && previous ? total.output - previous.output : tokenCount(last.outputTokens);
+			if (added > 0) {
+				this.turnOutput = {
+					tokens: (this.turnOutput?.tokens ?? 0) + added,
+					durationMs: Math.round(performance.now() - this.turnStartedAt),
+				};
+			}
+		}
 		const reported = Number(usage.modelContextWindow);
 		const contextWindow = Number.isSafeInteger(reported) && reported > 0 ? reported : this.contextWindow;
 		const contextTokens = (last && contextTokensOf(last)) || this.contextTokens;
-		if (contextWindow === this.contextWindow && contextTokens === this.contextTokens) return false;
+		const changed =
+			totalsChanged ||
+			this.turnOutput !== previousSample ||
+			contextWindow !== this.contextWindow ||
+			contextTokens !== this.contextTokens;
 		this.contextWindow = contextWindow;
 		this.contextTokens = contextTokens;
-		return true;
+		return changed;
 	}
 
-	/** A token usage report from the app server: clients learn the new context size at once. */
-	private applyTokenUsage(usage: Json): void {
-		if (!this.recordTokenUsage(usage)) return;
+	private clearTurnOutput(): void {
+		if (!this.turnOutput) return;
+		this.turnOutput = undefined;
 		this.modelsChanged();
 	}
 
@@ -589,15 +630,18 @@ export class CodexSession extends ManagedSession {
 				const failure = turn.status === "failed" ? String(error ?? this.pendingError ?? "The turn failed") : undefined;
 				// Not after a compaction, nor when a queued prompt starts the next turn right away.
 				const followed = this.queued.length > 0 || this.compacting;
-				this.finishTurn(failure);
+				this.finishTurn(failure, turn.status === "completed");
 				if (turn.status === "completed" && !followed && !this.reloadForLimit) {
 					this.suggestNext((signal) => this.predictNextPrompt(signal));
 				}
 				return;
 			}
-			case "thread/tokenUsage/updated":
-				this.applyTokenUsage((params.tokenUsage ?? {}) as Json);
+			case "thread/tokenUsage/updated": {
+				if (this.turnId && params.turnId && params.turnId !== this.turnId) return;
+				const live = this.running && !!this.turnId;
+				if (this.recordTokenUsage((params.tokenUsage ?? {}) as Json, live)) this.modelsChanged();
 				return;
+			}
 			case "thread/name/updated": {
 				const name = typeof params.threadName === "string" ? params.threadName : undefined;
 				if (name && name !== this.name) {
@@ -783,7 +827,11 @@ export class CodexSession extends ManagedSession {
 			this.retrying = false;
 			this.emit({ type: "auto_retry_end", success: true });
 		}
-		if (!this.running) this.transcript.startRun();
+		if (!this.running) {
+			this.turnStartedAt = performance.now();
+			this.clearTurnOutput();
+			this.transcript.startRun();
+		}
 		if (!this.compacting) this.setRunState("streaming");
 	}
 
@@ -1216,13 +1264,11 @@ export class CodexSession extends ManagedSession {
 		this.finishTurn(this.pendingError);
 	}
 
-	private finishTurn(failure?: string): void {
+	private finishTurn(failure?: string, completed = false): void {
 		this.cancelIdleCheck();
 		this.rememberFinished(this.turnId);
 		const t = this.transcript;
-		const usage = this.lastUsage;
-		if (usage && t.streaming) t.setUsage(codexUsage(usage));
-		this.lastUsage = undefined;
+		if (!completed) this.clearTurnOutput();
 		this.pendingError = undefined;
 		if (this.retrying) {
 			this.retrying = false;
@@ -1313,8 +1359,7 @@ export class CodexSession extends ManagedSession {
 		const policy = codexPolicy(this.options.workspace().policy);
 		const clientId = randomUUID();
 		this.ownClientIds.add(clientId);
-		this.transcript.startRun();
-		this.setRunState("streaming");
+		this.ensureRunning();
 		const user = this.transcript.addUser(content);
 		this.starting++;
 		try {
@@ -1703,6 +1748,7 @@ export class CodexSession extends ManagedSession {
 		if (!this.turnIds().includes(entryId)) {
 			throw new PierProtocolError("BAD_REQUEST", "Invalid entry ID for rewinding");
 		}
+		const before = this.totalUsage;
 		try {
 			await this.host.server().request("thread/revert", { threadId: this.threadId, beforeTurnId: entryId });
 		} catch (error) {
@@ -1710,6 +1756,12 @@ export class CodexSession extends ManagedSession {
 		}
 		const turns = await this.host.turns(this.threadId);
 		this.transcript.load(convertTurns(turns));
+		// Keep a new usage report that arrived during revert, never the counters of removed turns.
+		if (this.totalUsage === before) {
+			this.totalUsage = undefined;
+			this.contextTokens = undefined;
+		}
+		this.turnOutput = undefined;
 		// Forget the sub-agents the dropped turns started.
 		const stored = storedSubagents(turns);
 		const kept = new Set(stored.map((subagent) => subagent.id));

@@ -1,6 +1,6 @@
 import { type AssistantMessage, initialChatState, sessionUsage } from "@pier/chat-state";
 import { describe, expect, it } from "vitest";
-import { estimatedOutput, formatOutputRate, lastOutputRate } from "../src/lib/output-rate.ts";
+import { estimatedOutput, formatOutputRate, lastOutputRate, outputRateFallback } from "../src/lib/output-rate.ts";
 
 const reply: AssistantMessage = {
 	role: "assistant",
@@ -11,6 +11,47 @@ const reply: AssistantMessage = {
 };
 
 describe("desktop output rate", () => {
+	it("shows the Codex turn average between tools and before the next stream produces a sample", () => {
+		const chat = initialChatState("s", {
+			id: "s",
+			workspaceId: "w",
+			cwd: "/repo",
+			createdAt: "",
+			modifiedAt: "",
+			messageCount: 0,
+			firstMessage: "",
+			active: true,
+			state: "streaming",
+			runtime: "codex",
+		});
+		chat.messages = [reply, { role: "user", content: "next", timestamp: 200 }];
+		expect(outputRateFallback(chat)?.label).toBe("— token/s");
+		chat.messages.push(
+			{ ...reply, timestamp: 201, stopReason: "toolUse", usage: undefined, durationMs: undefined },
+			{ role: "toolResult", timestamp: 202 },
+		);
+		chat.contextInfo = {
+			autoCompaction: "runtime",
+			contextTokens: 70654,
+			totalUsage: { input: 330470, output: 893, cacheRead: 322429, cacheWrite: 0 },
+			turnOutput: { tokens: 375, durationMs: 14432 },
+		};
+		expect(sessionUsage(chat)).toMatchObject({ input: 330470, output: 893, lastContext: 70654 });
+		expect(outputRateFallback(chat)).toMatchObject({
+			label: "本轮均速 ≈26.0 token/s",
+			title: expect.stringContaining("工具执行时间"),
+		});
+		chat.streaming = { role: "assistant", timestamp: 203, content: [{ type: "thinking", thinking: "" }] };
+		expect(outputRateFallback(chat)?.label).toBe("本轮均速 ≈26.0 token/s");
+		delete chat.streaming;
+		chat.runState = "idle";
+		chat.messages.push(reply);
+		expect(outputRateFallback(chat)?.label).toBe("25.0 token/s");
+		chat.messages.push({ ...reply, stopReason: "error" });
+		chat.errorMessage = "failed";
+		expect(outputRateFallback(chat)).toBeUndefined();
+	});
+
 	it("uses only the latest request, even with tool results and earlier usage in the transcript", () => {
 		const chat = initialChatState("s");
 		chat.messages = [{ ...reply, durationMs: 5000 }, reply, { role: "toolResult", timestamp: 99_999 }];

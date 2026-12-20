@@ -1,4 +1,4 @@
-# Pier 协议 v1.91
+# Pier 协议 v1.92
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -658,7 +658,7 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 | `session.snapshot` | `snapshot` | 仅在订阅 / 恢复时单独发给该连接，**不带 seq**，不写入日志 |
 | `session.preview`（1.88） | `messages` | 打开会话时可选的只读文字预览，仅发给请求预览的连接，不带 `seq`，不写入日志 |
 | `session.status` | `state: idle\|streaming\|compacting\|retrying` | 状态变化时发送 |
-| `session.model` | `model?, contextInfo?, thinkingLevel` | 切换模型、Codex 在后台取得模型信息、运行时报告新的上下文窗口或上下文大小时发送 |
+| `session.model` | `model?, contextInfo?, thinkingLevel` | 切换模型、Codex 在后台取得模型信息、运行时报告新的上下文窗口、上下文大小或用量时发送 |
 | `session.fast` | `enabled: boolean, speed?: CodexSpeed` | 1.77 起区分三个档位，Fast 与 Ultrafast 的 `enabled` 均为 true。Codex Fast 状态变化时发送（1.43），包括原生 `thread/settings/updated` 通知 |
 | `session.suggestion` | `text?: string` | 预测的下一条用户消息（1.76，`suggestions.set` 开启时）：一轮回复正常结束后发送，没有 `text` 表示清除（新一轮开始、会话回退或关闭了设置）。客户端在输入框为空时显示，由用户决定是否采用；Host 不会自动发送。Claude Code 由 CLI 自己预测（Agent SDK 的 `promptSuggestions`，第一轮、plan 模式和额度将满时不预测）；Codex 在当前线程的临时分叉上预测（`thread/fork` 的 `experimentalPredictionMode`，需要 Codex 0.165 或更新版本，只读沙箱、不审批，以便复用缓存）；pi 用会话的模型和完整上下文追加一条预测请求（不执行工具）；OpenCode 在工作区以外新建一个临时会话，用 `small_model`（未配置时用会话的模型）根据最近几轮对话预测，关闭全部工具，结束后删除；Hermes 不预测 |
 | `session.progress` | `progress: SessionProgressState, entry?: ProgressEntry` | 会话的进展有变化（1.78，`progress.set` 开启时）：开始写一条（`writing: true`）、写好了一条（带 `entry`，`count` 加一）或没写成（`error`）。`SessionProgressState = { count, writing?, error? }`，`count` 为已有的进展条数，`error` 为上一次没写成的原因，下一次开始写时清除；完整列表用 `progress.list` 读取。Agent 每次模型回复算一步（assistant 消息的 `message_end`），每走 `everySteps` 步写一条；一次运行结束（`agent_settled`）时，若距上一条已有至少 3 步（`everySteps` 更小时按它），也补写一条；没写成时再走 `everySteps` 步才重试。进展由 Host 在会话之外请求模型写成，不加入会话、不执行工具：请求只含 Pier 从会话记录中摘取的上一条进展之后的内容（用户消息、Agent 回复、工具调用及截短的结果，约 1.6 万字符内，保留最新的部分）、上一条进展和对话最初的请求。Claude Code 由一个单独的 `claude` 进程用 `haiku`（配置了 `ANTHROPIC_DEFAULT_HAIKU_MODEL` 时为它指定的模型）回答，不保存记录（`persistSession: false`）、不读取用户的设置文件（不加载 hooks、CLAUDE.md、插件与 MCP，只沿用 `~/.claude/settings.json` 的 `env` 与 `apiKeyHelper`）、不带工具；它失败而会话的模型能用时，这个会话之后改用会话的模型。Codex 在工作区以外开一个临时线程（`thread/start` 的 `ephemeral: true`，不保存、不出现在会话列表里），用会话的模型和较低的思考程度，只读、不审批，进展说明作为 `developerInstructions`，一遇到工具调用就停止，结束后取消订阅。pi 用会话的模型发一次请求（不带会话上下文与工具）。OpenCode 在工作区以外的临时会话里关闭全部工具，用 `small_model`（未配置时用会话的模型），结束后删除。Hermes 不写进展 |
@@ -771,7 +771,12 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 
 `ModelInfo = { provider, providerName?, id, name, description?, reasoning, input: string[], contextWindow?, thinkingLevels?, supportsUltrafast? }`。Codex 的模型目录列出 `ultrafast` 时返回 `supportsUltrafast: true`（1.77）。`providerName`（1.60）是服务商的显示名称，只在与 `provider` 不同时返回（例如 pi 自定义服务商 `yunlian-claude-11r9sb4` 的名称「云链API · claude企业级」），客户端分组和显示服务商时优先用它，旧版 Host 不返回时回退到 `provider`。`description`（1.71）是运行时自己对模型的说明，只有运行时提供时才返回：Claude Code 为它 `/model` 选择器中的说明（例如 `default` 的「Use the default model (currently Opus 5.5) · $4/$20 per Mtok」），Codex 为其模型目录中的说明（自定义服务商列出的模型没有）；客户端在模型列表中显示它，没有时显示 `id`。`thinkingLevels`（1.19）是模型支持的思考等级，从低到高（`off`、`minimal`、`low`、`medium`、`high`，模型支持时还有 `xhigh`、`max`、`ultra`），不支持推理的模型为 `["off"]`；`thinking.set` 会把不支持的等级钳制到其中之一。`ultra` 自协议 1.34 起支持，只在运行时明确报告模型支持它时显示，并作为原生等级传给运行时。
 
-`SessionContextInfo = { canSetModelWindow?, requestedContextWindow?, contextWindow?, contextTokens?, autoCompaction, compactionThreshold?, reserveTokens?, keepRecentTokens?, contextLimit? }`（1.45）。`contextLimit`（1.64）是会话的上下文上限（见 §3「上下文上限」），客户端用它与 `contextWindow` 中较小的一个计算上下文占比；没有上限时省略。`contextTokens`（1.58）是最近一次模型请求后的上下文 token 数，由不在每条回复上报告用量的运行时提供：Codex 在一轮中的每次请求（包括工具调用之间）之后更新，重新打开或分叉会话时也会从 Codex 回放的用量中恢复；客户端优先用它，没有时再用最近一次压缩（`compactionSummary`，按时间戳）之后最近一条带用量的回复：压缩前的回复量的是被替换掉的对话。`autoCompaction` 为 `configured` 时，`compactionThreshold` 是自动压缩触发的上下文 token 数，`reserveTokens` 是为回复预留的 token 数，`keepRecentTokens` 是压缩后原样保留的最近内容；`disabled` 表示自动压缩关闭；`runtime` 表示由 Claude Code / Codex 等运行时决定。字段是可选的，旧版 Host 不返回时客户端应隐藏或显示未知状态。
+`SessionContextInfo = { canSetModelWindow?, requestedContextWindow?, contextWindow?, contextTokens?, totalUsage?, turnOutput?, autoCompaction, compactionThreshold?, reserveTokens?, keepRecentTokens?, contextLimit? }`（1.45）。`contextLimit`（1.64）是会话的上下文上限（见 §3「上下文上限」），客户端用它与 `contextWindow` 中较小的一个计算上下文占比；没有上限时省略。`contextTokens`（1.58）是最近一次模型请求后的上下文 token 数，由不在每条回复上报告用量的运行时提供：Codex 在一轮中的每次请求（包括工具调用之间）之后更新，重新打开或分叉会话时也会从 Codex 回放的用量中恢复；客户端优先用它，没有时再用最近一次压缩（`compactionSummary`，按时间戳）之后最近一条带用量的回复：压缩前的回复量的是被替换掉的对话。`autoCompaction` 为 `configured` 时，`compactionThreshold` 是自动压缩触发的上下文 token 数，`reserveTokens` 是为回复预留的 token 数，`keepRecentTokens` 是压缩后原样保留的最近内容；`disabled` 表示自动压缩关闭；`runtime` 表示由 Claude Code / Codex 等运行时决定。字段是可选的，旧版 Host 不返回时客户端应隐藏或显示未知状态。
+
+协议 1.92 起，Codex 的快照和 `session.model` 事件通过 `contextInfo` 传递两个可选字段。
+
+- `totalUsage = { input, output, cacheRead, cacheWrite }` 是 Codex 报告的会话累计用量。`input` 已含缓存读取和写入，`output` 已含推理。客户端直接使用这些计数，缺失时按转录消息和 `omittedUsage` 汇总。上下文仍取 `contextTokens`。
+- `turnOutput = { tokens, durationMs }` 是从本轮开始到最近一次用量更新的输出 token 数和经过的毫秒数，包含期间的工具执行时间。新一轮开始、失败或中断时清除。恢复历史会话时不从累计用量推算速度。
 
 ## 6. UI 请求与审批
 

@@ -9,9 +9,9 @@ import {
 	userText,
 } from "@pier/chat-state";
 import { handoffDisplayText, type SessionContextInfo, type SessionSummary } from "@pier/protocol";
-import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { formatCost, formatPercent, formatTokens, RUN_STATE_LABEL, sessionTitle } from "../lib/format.ts";
-import { estimatedOutput, formatOutputRate, lastOutputRate } from "../lib/output-rate.ts";
+import { estimatedOutput, formatOutputRate, outputRateFallback } from "../lib/output-rate.ts";
 import { LOCAL_NODE, useAppState, useChatView, useStore } from "../lib/store.tsx";
 import { BrowserButton } from "./BrowserPanel.tsx";
 import { Composer } from "./Composer.tsx";
@@ -288,7 +288,7 @@ function ContextRing({ share }: { share: number | undefined }) {
 }
 
 /** Sample only new content while this reply is on screen, even when joining a remote session mid-stream. */
-function StreamingRate({ message }: { message: AssistantMessage }) {
+function StreamingRate({ message, fallback }: { message: AssistantMessage; fallback: ReactNode }) {
 	const sample = useEffectEvent(() => estimatedOutput(message));
 	const [label, setLabel] = useState<string>();
 	useEffect(() => {
@@ -299,27 +299,27 @@ function StreamingRate({ message }: { message: AssistantMessage }) {
 		}, 500);
 		return () => clearInterval(timer);
 	}, []);
-	return label ? (
+	if (!label) return fallback;
+	return (
 		<span title="根据当前收到的正文、思考和工具参数估算输出速度，回复结束后按实际用量计算">
 			<IconActivity size={11} />
 			{label}
 		</span>
-	) : null;
+	);
 }
 
 function OutputRate({ chat }: { chat: ChatState }) {
-	if (chat.streaming) {
-		return chat.runState === "streaming" ? (
-			<StreamingRate key={`${chat.sessionId}:${chat.streaming.timestamp}`} message={chat.streaming} />
-		) : null;
-	}
-	const rate = lastOutputRate(chat);
-	return rate ? (
+	const rate = outputRateFallback(chat);
+	const fallback = rate ? (
 		<span title={rate.title}>
 			<IconActivity size={11} />
 			{rate.label}
 		</span>
 	) : null;
+	if (!chat.streaming || chat.runState !== "streaming") return fallback;
+	return (
+		<StreamingRate key={`${chat.sessionId}:${chat.streaming.timestamp}`} message={chat.streaming} fallback={fallback} />
+	);
 }
 
 function StatusBar({ chat, controller }: { chat: ChatState; controller: ChatController }) {
