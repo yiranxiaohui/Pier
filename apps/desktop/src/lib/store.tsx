@@ -696,6 +696,8 @@ export interface FilePreviewTab {
 	composerKey?: string;
 	/** Opened from a link in Markdown: read with the Markdown preview rules, read-only. */
 	fromMarkdown?: boolean;
+	/** Alternative path for a bare `attachment:` name in the workspace's uploads folder. */
+	attachmentPath?: string;
 }
 export const FILE_PREVIEW_MIN_WIDTH = 360;
 export const FILE_PREVIEW_MAX_WIDTH = 2400;
@@ -2938,16 +2940,26 @@ export class PierStore {
 	}
 
 	/** Read a Markdown reference on the computer that owns the conversation. */
-	async previewFile(workspaceId: string, path: string): Promise<WorkspaceFileContent> {
+	async previewFile(workspaceId: string, path: string, attachmentPath?: string): Promise<WorkspaceFileContent> {
 		const node = this.nodeOf(workspaceId);
 		const client = this.nodeClient(node);
 		if (!client) throw new Error("尚未连接到 Pier Host");
 		try {
 			return await client.request("workspace.previewFile", { workspaceId, path });
 		} catch (error) {
+			if (!(error instanceof PierProtocolError)) throw error;
+			if (
+				error.code === "NOT_FOUND" &&
+				attachmentPath &&
+				attachmentPath !== path &&
+				this.nodeOf(workspaceId) === node
+			) {
+				// Use the same preview rules for a symlink in the uploads folder. Never retry twice.
+				return this.previewFile(workspaceId, attachmentPath);
+			}
 			// Before 1.91 an outside reference needs a second request on the same Host.
 			// Only retry its explicit path-boundary response, never an OS permission failure.
-			if (!(error instanceof PierProtocolError) || error.code !== "FORBIDDEN") throw error;
+			if (error.code !== "FORBIDDEN") throw error;
 			const data = error.data as { reason?: string; resolvedPath?: unknown } | undefined;
 			if (data?.reason !== "OUTSIDE_ALLOWED_ROOTS" || typeof data.resolvedPath !== "string" || !data.resolvedPath) {
 				throw error;
@@ -3034,12 +3046,13 @@ export class PierStore {
 	}
 
 	/** Show a file linked from Markdown (read with the Markdown preview rules) in the preview. */
-	openMarkdownFilePreview(workspaceId: string, path: string): void {
-		this.showFilePreview({ workspaceId, path, fromMarkdown: true });
+	openMarkdownFilePreview(workspaceId: string, path: string, attachmentPath?: string): void {
+		this.showFilePreview({ workspaceId, path, fromMarkdown: true, attachmentPath });
 	}
 
 	private showFilePreview(file: Omit<FilePreviewTab, "id">): void {
-		const id = `${file.fromMarkdown ? "markdown" : "file"}:${file.workspaceId}:${file.path}`;
+		const kind = file.attachmentPath ? "attachment" : file.fromMarkdown ? "markdown" : "file";
+		const id = `${kind}:${file.workspaceId}:${file.path}`;
 		const tabs = this.state.filePreviews;
 		const index = tabs.findIndex((tab) => tab.id === id);
 		if (index >= 0) {
@@ -4422,7 +4435,11 @@ export class PierStore {
 		const node = hostNode ?? (workspaceId ? this.nodeOf(workspaceId) : LOCAL_NODE);
 		const remoteUrl = remoteServiceUrl(url);
 		if (node === LOCAL_NODE || !remoteUrl) {
-			this.openExternal(url);
+			try {
+				await this.bridge.openExternal(url);
+			} catch {
+				this.toast("error", "无法打开网页，请检查链接和系统默认浏览器设置");
+			}
 			return;
 		}
 		const client = this.nodeClient(LOCAL_NODE);

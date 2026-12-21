@@ -15,6 +15,16 @@ function setup(node: string, version = "1.48") {
 	return { store, request, openExternal };
 }
 describe("workspace browser routing", () => {
+	it("reports when the system browser cannot open a web link without echoing its URL", async () => {
+		const { store, openExternal } = setup("peer");
+		const url = "https://example.com/download?ticket=example";
+		openExternal.mockRejectedValueOnce(new Error(`Unable to open ${url}`));
+		await store.openWorkspaceUrl(url, "workspace");
+		const toast = store.getState().toasts.at(-1);
+		expect(toast?.message).toContain("无法打开网页");
+		expect(toast?.message).not.toContain("ticket");
+	});
+
 	it("opens the system browser locally without launching a managed process", async () => {
 		const { store, request, openExternal } = setup(LOCAL_NODE);
 		await store.openBrowser("workspace", "http://localhost:3000/path?q=1#tab");

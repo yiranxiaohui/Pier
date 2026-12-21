@@ -82,7 +82,8 @@ function Breadcrumbs({ path }: { path: string }) {
  */
 export function FileViewer({
 	workspaceId,
-	path,
+	path: requestedPath,
+	attachmentPath,
 	onClose,
 	onInsert,
 	closeOnInsert = true,
@@ -92,6 +93,7 @@ export function FileViewer({
 }: {
 	workspaceId: string;
 	path: string;
+	attachmentPath?: string;
 	onClose: () => void;
 	onInsert?: (() => void) | undefined;
 	closeOnInsert?: boolean;
@@ -100,9 +102,11 @@ export function FileViewer({
 	closeRequest?: number;
 }) {
 	const store = useStore();
-	const [confirmed, setConfirmed] = useState(() => !isSensitiveFile(path));
+	const [confirmed, setConfirmed] = useState(() => !isSensitiveFile(requestedPath));
 	/** The file as last read or saved; edits in progress live in the editor. */
 	const [file, setFile] = useState<WorkspaceFileContent>();
+	// Downloads, links inside a document and the toolbar must all refer to the file we actually read.
+	const path = attachmentPath && file?.path === attachmentPath ? attachmentPath : requestedPath;
 	/** Bumped for every read, so the editor starts over with the file's new text. */
 	const [reads, setReads] = useState(0);
 	const [error, setError] = useState<unknown>();
@@ -128,7 +132,9 @@ export function FileViewer({
 		setConflict(false);
 		setClosePrompt(false);
 		try {
-			const result = await (fromMarkdown ? store.previewFile(workspaceId, path) : store.readFile(workspaceId, path));
+			const result = await (fromMarkdown
+				? store.previewFile(workspaceId, requestedPath, attachmentPath)
+				: store.readFile(workspaceId, requestedPath));
 			if (request.current === id) {
 				setFile(result);
 				setReads((n) => n + 1);
@@ -138,7 +144,7 @@ export function FileViewer({
 		} finally {
 			if (request.current === id) setLoading(false);
 		}
-	}, [store, workspaceId, path, fromMarkdown, resetDraft]);
+	}, [store, workspaceId, requestedPath, attachmentPath, fromMarkdown, resetDraft]);
 
 	useEffect(() => {
 		if (confirmed) void load();
@@ -166,6 +172,7 @@ export function FileViewer({
 
 	const name = path.split(/[\\/]/).pop() || path;
 	const media = file ? previewMediaType(path, file.kind) : undefined;
+	const showDownloadLabel = fromMarkdown && file?.kind === "binary" && !media;
 	const mediaVerb = media && isDocument(media) ? "打开" : "播放";
 	// A PDF may decode as text, but shows as a document, not in the editor.
 	const isText = file?.kind === "text" && !media;
@@ -398,7 +405,7 @@ export function FileViewer({
 					{file ? (
 						<button
 							type="button"
-							className="ghost icon"
+							className={showDownloadLabel ? "primary small" : "ghost icon"}
 							title={
 								canDownload
 									? "下载到本机"
@@ -410,6 +417,7 @@ export function FileViewer({
 							onClick={() => void download()}
 						>
 							{downloading ? <IconLoader size={14} className="spin" /> : <IconDownload size={14} />}
+							{showDownloadLabel ? (downloading ? "下载中…" : "下载到本机") : null}
 						</button>
 					) : null}
 					{onInsert ? (

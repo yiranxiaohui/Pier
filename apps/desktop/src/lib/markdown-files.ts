@@ -1,7 +1,7 @@
 import { ATTACHMENTS_DIR } from "@pier/chat-state";
 import { defaultUrlTransform } from "react-markdown";
 
-const AGENT_IMAGE = /^(?:sandbox|attachment):/i;
+const AGENT_FILE = /^(?:sandbox|attachment):/i;
 const SCHEME = /^[a-zA-Z][\w+.-]*:/;
 const DRIVE = /^[a-zA-Z]:[\\/]/;
 
@@ -11,7 +11,7 @@ export function markdownFilePath(url: string | undefined, basePath = "", hostNam
 	let path = url.trim();
 	if (!path || path.startsWith("#") || path.startsWith("//") || path.startsWith("\\\\")) return undefined;
 	const fileUrl = /^file:/i.test(path);
-	const agentImage = AGENT_IMAGE.test(path);
+	const agentFile = AGENT_FILE.test(path);
 	if (fileUrl) {
 		try {
 			const file = new URL(path);
@@ -21,9 +21,9 @@ export function markdownFilePath(url: string | undefined, basePath = "", hostNam
 		} catch {
 			return undefined;
 		}
-	} else if (agentImage) {
+	} else if (agentFile) {
 		// Keep the original path for the conversation's Host. Three slashes mean an empty authority.
-		path = path.replace(AGENT_IMAGE, "").replace(/[?#].*$/, "");
+		path = path.replace(AGENT_FILE, "").replace(/[?#].*$/, "");
 		if (path.startsWith("///")) path = path.slice(2);
 	} else if (SCHEME.test(path) && !DRIVE.test(path)) {
 		return undefined;
@@ -35,16 +35,16 @@ export function markdownFilePath(url: string | undefined, basePath = "", hostNam
 	} catch {
 		return undefined;
 	}
-	if (agentImage && SCHEME.test(path) && !DRIVE.test(path)) return undefined;
+	if (agentFile && SCHEME.test(path) && !DRIVE.test(path)) return undefined;
 	path = path.replace(/\\/g, "/").replace(/:\d+(?::\d+)?$/, "");
 	if (!path || path.includes("\0") || path.startsWith("//")) return undefined;
-	if ((fileUrl || agentImage) && /^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
+	if ((fileUrl || agentFile) && /^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
 	return path.startsWith("/") || DRIVE.test(path) || !basePath ? path : `${basePath}/${path}`;
 }
 
 /** Check Pier's uploads only for a bare attachment name missing beside the document. */
-export function markdownAttachmentFallback(url: string | undefined, error: unknown): string | undefined {
-	if ((error as { code?: string })?.code !== "NOT_FOUND" || !url || !/^attachment:/i.test(url)) return undefined;
+export function markdownAttachmentFallback(url: string | undefined): string | undefined {
+	if (!url || !/^attachment:/i.test(url)) return undefined;
 	const name = markdownFilePath(url);
 	if (!name || name.includes("/") || name === "." || name === "..") return undefined;
 	return `${ATTACHMENTS_DIR}/${name}`;
@@ -52,8 +52,7 @@ export function markdownAttachmentFallback(url: string | undefined, error: unkno
 
 /** Preserve local paths for our components while retaining react-markdown's scheme filtering. */
 export function markdownUrlTransform(url: string, key: string, hostName?: string): string {
-	if (key !== "src" && AGENT_IMAGE.test(url.trim())) return "";
-	if (markdownFilePath(url, "", key === "src" ? hostName : undefined) !== undefined) return url;
+	if ((key === "src" || key === "href") && markdownFilePath(url, "", hostName) !== undefined) return url;
 	if (key === "src" && /^data:image\/(png|jpe?g|gif|webp|bmp|ico|avif);base64,[a-zA-Z0-9+/=\s]+$/i.test(url)) {
 		return url;
 	}

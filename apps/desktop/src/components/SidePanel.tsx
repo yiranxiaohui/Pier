@@ -615,6 +615,7 @@ export function SidePanel({
 									workspaceId={tab.workspaceId}
 									path={tab.path}
 									fromMarkdown={tab.fromMarkdown}
+									attachmentPath={tab.attachmentPath}
 									onClose={() => store.closeFilePreview(tab.id)}
 									onInsert={target ? () => store.insertFileIntoComposer(target, tab.path) : undefined}
 									closeOnInsert={overlay}

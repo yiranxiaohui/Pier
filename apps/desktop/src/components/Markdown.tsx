@@ -115,32 +115,53 @@ function Pre(props: ComponentProps<"pre">) {
 	);
 }
 
+const InsideLink = createContext(false);
+
 function Link({ href, children }: ComponentProps<"a">) {
 	const store = useStore();
 	const files = useContext(FileContext);
-	const path = markdownFilePath(href, files?.basePath);
+	const label = <InsideLink.Provider value={true}>{children}</InsideLink.Provider>;
+	if (href?.startsWith("#")) return <a href={href}>{label}</a>;
+	if (href && /^https?:\/\//i.test(href)) {
+		return (
+			<a
+				href={href}
+				onClick={(event) => {
+					event.preventDefault();
+					void store.openWorkspaceUrl(href, files?.workspaceId);
+				}}
+			>
+				{label}
+			</a>
+		);
+	}
+	// File URLs belong to the conversation's Host. Never let the webview navigate to them.
+	const path = markdownFilePath(href, files?.basePath, files?.hostName);
+	const error = !path ? "链接地址为空或不受支持" : !files ? "缺少工作区，无法打开文件" : undefined;
 	return (
-		<a
-			href={href}
-			onClick={(event) => {
-				if (href?.startsWith("#")) return;
-				event.preventDefault();
-				if (files && path) store.openMarkdownFilePreview(files.workspaceId, path);
-				else if (href && /^https?:\/\//i.test(href)) void store.openWorkspaceUrl(href, files?.workspaceId);
+		<button
+			type="button"
+			className="markdown-link"
+			title={error ?? path}
+			onClick={() => {
+				if (files && path) store.openMarkdownFilePreview(files.workspaceId, path, markdownAttachmentFallback(href));
+				else if (error) store.toast("warning", error);
 			}}
 		>
-			{children}
-		</a>
+			{label}
+		</button>
 	);
 }
 
 function Image({ src, alt, title }: ComponentProps<"img">) {
 	const store = useStore();
 	const files = useContext(FileContext);
+	const insideLink = useContext(InsideLink);
 	const url = typeof src === "string" ? src : undefined;
 	const path = markdownFilePath(url, files?.basePath, files?.hostName);
+	const attachmentPath = markdownAttachmentFallback(url);
 	const workspaceId = files?.workspaceId;
-	const [image, setImage] = useState<{ path: string; src?: string; error?: string }>();
+	const [image, setImage] = useState<{ path?: string; src?: string; error?: string }>();
 	const [failed, setFailed] = useState(false);
 	const sensitive = !!path && isSensitiveFile(path);
 	useEffect(() => {
@@ -148,29 +169,23 @@ function Image({ src, alt, title }: ComponentProps<"img">) {
 		setImage(undefined);
 		setFailed(false);
 		if (workspaceId && path && !sensitive) {
-			let target = path;
-			void store
-				.previewFile(workspaceId, path)
-				.catch((error: unknown) => {
-					const fallback = markdownAttachmentFallback(url, error);
-					if (!active || !fallback || fallback === path) throw error;
-					target = fallback;
-					return store.previewFile(workspaceId, target);
-				})
-				.then(
-					(file) => {
-						if (!active) return;
-						if (file.kind !== "image") setImage({ path: target, error: "该文件不是可预览的图片" });
-						else if (file.tooLarge || !file.data) setImage({ path: target, error: "图片太大，无法预览（上限 8 MiB）" });
-						else setImage({ path: target, src: `data:${file.mimeType};base64,${file.data}` });
-					},
-					(error: unknown) => active && setImage({ path: target, error: filePreviewError(error) }),
-				);
+			void store.previewFile(workspaceId, path, attachmentPath).then(
+				(file) => {
+					if (!active) return;
+					if (file.kind !== "image") setImage({ error: "该文件不是可预览的图片" });
+					else if (file.tooLarge || !file.data) setImage({ error: "图片太大，无法预览（上限 8 MiB）" });
+					else {
+						const target = file.path === attachmentPath ? attachmentPath : path;
+						setImage({ path: target, src: `data:${file.mimeType};base64,${file.data}` });
+					}
+				},
+				(error: unknown) => active && setImage({ error: filePreviewError(error) }),
+			);
 		}
 		return () => {
 			active = false;
 		};
-	}, [store, workspaceId, path, url, sensitive]);
+	}, [store, workspaceId, path, attachmentPath, sensitive]);
 
 	const imageSrc = path ? image?.src : src;
 	const error = failed ? "图片无法显示" : !src ? "图片地址为空或不受支持" : image?.error;
@@ -186,12 +201,15 @@ function Image({ src, alt, title }: ComponentProps<"img">) {
 				</span>
 			</span>
 		);
-	return path && workspaceId ? (
+	return path && workspaceId && !insideLink ? (
 		<button
 			type="button"
 			className="markdown-image"
 			title={error ?? "查看图片"}
-			onClick={() => store.openMarkdownFilePreview(workspaceId, image?.path ?? path)}
+			onClick={() => {
+				if (image?.path) store.openMarkdownFilePreview(workspaceId, image.path);
+				else store.openMarkdownFilePreview(workspaceId, path, attachmentPath);
+			}}
 		>
 			{content}
 		</button>

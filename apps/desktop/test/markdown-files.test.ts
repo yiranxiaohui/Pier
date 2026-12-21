@@ -29,8 +29,10 @@ describe("Markdown file references", () => {
 		expect(markdownFilePath("/tmp/screen.png", "docs")).toBe("/tmp/screen.png");
 	});
 
-	it("resolves agent image URIs once, relative to the document when needed", () => {
+	it("resolves agent file and image URIs once, relative to the document when needed", () => {
 		for (const [url, path] of [
+			["sandbox:/mnt/data/BilliardsVision%20v2.1.apk", "/mnt/data/BilliardsVision v2.1.apk"],
+			["attachment:app-release.apk", "docs/app-release.apk"],
 			["sandbox:/tmp/screen.png", "/tmp/screen.png"],
 			["sandbox:///mnt/data/%E6%88%AA%E5%9B%BE%20a.png?raw=1#view", "/mnt/data/截图 a.png"],
 			["SANDBOX:/C:/Work/test.png", "C:/Work/test.png"],
@@ -39,28 +41,25 @@ describe("Markdown file references", () => {
 		]) {
 			expect(markdownUrlTransform(url, "src")).toBe(url);
 			expect(markdownFilePath(url, "docs")).toBe(path);
-			expect(markdownUrlTransform(url, "href")).toBe("");
+			expect(markdownUrlTransform(url, "href")).toBe(url);
 		}
 	});
 
-	it("only accepts a named file URL for images on the workspace's own host", () => {
+	it("only accepts a named file URL for links and images on the workspace's own host", () => {
 		const url = "file://spark-4d0f/tmp/screen%20one.png";
 		expect(markdownUrlTransform(url, "src", "SPARK-4D0F")).toBe(url);
 		expect(markdownFilePath(url, "docs", "SPARK-4D0F")).toBe("/tmp/screen one.png");
 		expect(markdownFilePath("file://spark-4d0f/C:/test.png", "", "spark-4d0f")).toBe("C:/test.png");
-		expect(markdownUrlTransform(url, "href", "spark-4d0f")).toBe("");
+		expect(markdownUrlTransform(url, "href", "SPARK-4D0F")).toBe(url);
 		for (const host of [undefined, "other", "spark-4d0f.example"]) {
 			expect(markdownFilePath(url, "", host)).toBeUndefined();
 			expect(markdownUrlTransform(url, "src", host)).toBe("");
+			expect(markdownUrlTransform(url, "href", host)).toBe("");
 		}
 	});
 
-	it("only looks up missing bare attachment names in Pier's upload folder", () => {
-		const missing = { code: "NOT_FOUND" };
-		expect(markdownAttachmentFallback("attachment:screen%20one.png", missing)).toBe(".pier/attachments/screen one.png");
-		for (const error of [{ code: "FORBIDDEN" }, { code: "BAD_REQUEST" }, new Error("offline")]) {
-			expect(markdownAttachmentFallback("attachment:screen.png", error)).toBeUndefined();
-		}
+	it("only offers Pier's upload folder for bare attachment names", () => {
+		expect(markdownAttachmentFallback("attachment:screen%20one.png")).toBe(".pier/attachments/screen one.png");
 		for (const url of [
 			"screen.png",
 			"sandbox:screen.png",
@@ -68,7 +67,7 @@ describe("Markdown file references", () => {
 			"attachment:..%2Fs.png",
 			"attachment:/tmp/s.png",
 		]) {
-			expect(markdownAttachmentFallback(url, missing)).toBeUndefined();
+			expect(markdownAttachmentFallback(url)).toBeUndefined();
 		}
 	});
 
@@ -91,6 +90,7 @@ describe("Markdown file references", () => {
 		]) {
 			expect(markdownFilePath(url, "", "host"), url).toBeUndefined();
 			expect(markdownUrlTransform(url, "src", "host"), url).toBe("");
+			expect(markdownUrlTransform(url, "href", "host"), url).toBe("");
 		}
 	});
 
@@ -155,6 +155,59 @@ describe("opening Markdown files on the conversation's computer", () => {
 		request.mockResolvedValueOnce({ ...image, resolvedPath });
 		expect(await store.previewFile(workspaceId, path)).toEqual({ ...image, resolvedPath });
 		expect(request.mock.calls).toEqual([["workspace.previewFile", { workspaceId, path }]]);
+	});
+
+	it("only retries a missing attachment on the same Host and keeps its download target", async () => {
+		const { store, request } = setup("1.91");
+		const path = "docs/app.apk";
+		const attachment = ".pier/attachments/app.apk";
+		const file = { path: attachment, kind: "binary", resolvedPath: "/work/.pier/attachments/app.apk" };
+		request.mockRejectedValueOnce(new PierProtocolError("NOT_FOUND", "missing")).mockResolvedValueOnce(file);
+		expect(await store.previewFile(workspaceId, path, attachment)).toEqual(file);
+		expect(request.mock.calls).toEqual([
+			["workspace.previewFile", { workspaceId, path }],
+			["workspace.previewFile", { workspaceId, path: attachment }],
+		]);
+		request.mockClear();
+		request.mockResolvedValueOnce({ ...file, path });
+		expect((await store.previewFile(workspaceId, path, attachment)).path).toBe(path);
+		expect(request).toHaveBeenCalledTimes(1);
+		for (const failure of [
+			new PierProtocolError("FORBIDDEN", "denied"),
+			new PierProtocolError("BAD_REQUEST", "invalid"),
+			new Error("offline"),
+		]) {
+			request.mockClear().mockRejectedValueOnce(failure);
+			await expect(store.previewFile(workspaceId, path, attachment)).rejects.toBe(failure);
+			expect(request).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it("keeps a plain file and a same-name attachment in separate preview tabs", () => {
+		const { store } = setup("1.91");
+		store.openMarkdownFilePreview(workspaceId, "app.apk");
+		store.openMarkdownFilePreview(workspaceId, "app.apk", ".pier/attachments/app.apk");
+		store.openMarkdownFilePreview(workspaceId, "app.apk", ".pier/attachments/app.apk");
+		const { filePreviews, activeFilePreview } = store.getState();
+		expect(filePreviews).toHaveLength(2);
+		expect(filePreviews[1]).toMatchObject({ attachmentPath: ".pier/attachments/app.apk", id: activeFilePreview });
+	});
+
+	it("keeps legacy Host compatibility when an uploaded attachment points outside the workspace", async () => {
+		const { store, request } = setup("1.90");
+		const attachment = ".pier/attachments/screen.png";
+		request
+			.mockRejectedValueOnce(new PierProtocolError("NOT_FOUND", "missing"))
+			.mockRejectedValueOnce(outside)
+			.mockResolvedValueOnce({ ...image, path: attachment });
+		expect(await store.previewFile(workspaceId, "screen.png", attachment)).toMatchObject({
+			path: attachment,
+			resolvedPath,
+		});
+		expect(request.mock.calls[2]).toEqual([
+			"workspace.authorizeFilePreview",
+			{ workspaceId, path: attachment, expectedRealPath: resolvedPath },
+		]);
 	});
 
 	it.each([

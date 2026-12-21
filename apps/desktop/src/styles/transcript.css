@@ -497,14 +497,30 @@ button.user-edit-cancel {
 	color: var(--text-faint);
 }
 
-.markdown a {
+.markdown button.markdown-link {
+	display: inline;
+	max-width: 100%;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: none;
+	font: inherit;
+	text-align: inherit;
+	white-space: inherit;
+	user-select: text;
+}
+
+.markdown a,
+.markdown button.markdown-link {
 	color: var(--accent-text);
 	text-decoration: none;
 	border-bottom: 1px solid var(--accent-ring);
 }
 
-.markdown a:hover {
+.markdown a:hover,
+.markdown button.markdown-link:hover {
 	border-bottom-color: var(--accent-text);
+	background: none;
 }
 
 .markdown-image {

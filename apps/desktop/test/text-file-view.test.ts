@@ -56,6 +56,26 @@ describe("text file preview", () => {
 		expect(render("readme.md", {}, "workspace")).toContain("file-viewer-markdown");
 	});
 
+	it("keeps APK links inside Pier and leaves web links and anchors navigable", () => {
+		const text = [
+			"[下载 APK](sandbox:/mnt/data/app%20v2.apk)",
+			"[附件](attachment:app.apk)",
+			"[主机上的文件](file://spark-4d0f/tmp/app.apk)",
+			"[其他电脑](file://desktop/tmp/app.apk)",
+			"[不支持](javascript:alert(1))",
+			"[网页](https://example.org/app.apk)",
+			"[章节](#install)",
+		].join("\n\n");
+		const html = render("docs/readme.md", { text }, "workspace");
+		expect(html).toContain('title="/mnt/data/app v2.apk"');
+		expect(html).toContain('title="docs/app.apk"');
+		expect(html).toContain('title="/tmp/app.apk"');
+		expect(html.match(/链接地址为空或不受支持/g)).toHaveLength(2);
+		expect(html).not.toMatch(/href="(?:sandbox:|attachment:|file:|javascript:|")/);
+		expect(html).toContain('href="https://example.org/app.apk"');
+		expect(html).toContain('href="#install"');
+	});
+
 	it("routes local image URIs to the document's computer without exposing them to the browser", () => {
 		const text = [
 			"![计分界面](sandbox:/tmp/score.png)",
