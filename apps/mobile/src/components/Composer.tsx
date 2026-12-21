@@ -21,7 +21,7 @@ import { useStore } from "../store.ts";
 import { PAGE, RADIUS, SHADOW, usePalette } from "../theme.ts";
 import { pickDocuments } from "../transfers.ts";
 import { useVoiceInput } from "../use-voice-input.ts";
-import { agentIcon } from "./AgentPicker.tsx";
+import { AgentIcon } from "./AgentIcon.tsx";
 import { type SlashEntry, SlashMenu, useSlashMenu } from "./SlashMenu.tsx";
 import { ActionSheet, Icon, IconButton } from "./ui.tsx";
 
@@ -350,7 +350,7 @@ export function Composer({
 								style={({ pressed }) => [styles.agentChip, pressed && styles.pressed]}
 							>
 								{compact ? (
-									<Icon name={agentIcon(agent)} size={16} color={p.muted} />
+									<AgentIcon runtime={agent} size={16} color={p.muted} />
 								) : (
 									<Text style={[styles.agentText, { color: !onHandoff || busy ? p.muted : p.text }]} numberOfLines={1}>
 										{agentRuntimeLabel(agent)}

@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	Alert,
@@ -321,7 +321,7 @@ export function Avatar({
 	name: string;
 	size?: number;
 	/** Show this icon instead of the name's first letter. */
-	icon?: IconName;
+	icon?: IconName | ReactElement;
 	tone?: "auto" | "accent" | "muted";
 	children?: ReactNode;
 }) {
@@ -344,10 +344,10 @@ export function Avatar({
 				backgroundColor: colors.bg,
 			}}
 		>
-			{icon ? (
+			{typeof icon === "string" ? (
 				<Icon name={icon} size={Math.round(size * 0.5)} color={colors.fg} />
 			) : (
-				<Text style={{ color: colors.fg, fontSize: size * 0.42, fontWeight: "700" }}>{letter}</Text>
+				(icon ?? <Text style={{ color: colors.fg, fontSize: size * 0.42, fontWeight: "700" }}>{letter}</Text>)
 			)}
 			{children}
 		</View>

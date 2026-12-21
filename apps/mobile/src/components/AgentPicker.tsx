@@ -2,23 +2,8 @@ import type { AgentRuntimeId, AgentRuntimeInfo } from "@pier/protocol";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { RADIUS, usePalette } from "../theme.ts";
-import { Avatar, Button, Icon, type IconName, Muted, Sheet } from "./ui.tsx";
-
-export function agentIcon(id: AgentRuntimeId): IconName {
-	switch (id) {
-		case "pi":
-			return "sparkles";
-		case "claude-code":
-			return "code-slash";
-		case "codex":
-		case "opencode":
-			return "terminal";
-		case "hermes":
-			return "planet-outline";
-		default:
-			return "hardware-chip-outline";
-	}
-}
+import { AgentIcon } from "./AgentIcon.tsx";
+import { Avatar, Button, Icon, Muted, Sheet } from "./ui.tsx";
 
 function agentDescription(id: AgentRuntimeId): string {
 	switch (id) {
@@ -97,7 +82,12 @@ export function AgentPicker({
 									}
 								}}
 							>
-								<Avatar name={r.name} size={44} icon={agentIcon(r.id)} />
+								<Avatar
+									name={r.name}
+									size={44}
+									tone="accent"
+									icon={<AgentIcon runtime={r.id} size={26} color={p.text} />}
+								/>
 								<View style={styles.flex}>
 									<View style={styles.nameRow}>
 										<Text style={[styles.name, { color: p.text }]} numberOfLines={1}>
