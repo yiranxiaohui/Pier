@@ -399,6 +399,17 @@ async function runTurn(thread, turn, text) {
 		background.push({ threadId, turnId, item });
 	}
 	if (text.includes("delegate")) await spawnChild(thread, turn, text, complete);
+	if (text.includes("verbose commands")) {
+		const item = { type: "commandExecution", id: id("cmd"), command: "build", status: "inProgress" };
+		notify("item/started", { threadId, turnId, item });
+		const delta = (delta) => notify("item/commandExecution/outputDelta", { threadId, turnId, itemId: item.id, delta });
+		delta("first\n");
+		for (let i = 0; i < 64; i++) delta("x".repeat(40_000));
+		delta("\nlast");
+		while (!cancelled() && !active.get(threadId)?.release) await sleep(10);
+		// Exercise the fallback to the streamed output when Codex omits its aggregate.
+		complete({ ...item, status: "completed", exitCode: 0, aggregatedOutput: null });
+	}
 	if (text.includes("run")) {
 		const item = {
 			type: "commandExecution",

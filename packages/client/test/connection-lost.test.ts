@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ConnectionLostError, isConnectionLost, PierClient, type WebSocketLike } from "../src/client.ts";
 
-/** A socket the test drives by hand: it answers `host.hello` and records every other request. */
+/** A socket the test drives by hand: it answers hello and subscribe and records requests. */
 class FakeSocket implements WebSocketLike {
 	readyState = 0;
 	onopen: ((event: unknown) => void) | null = null;
@@ -26,6 +26,14 @@ class FakeSocket implements WebSocketLike {
 			return;
 		}
 		this.requests.push(frame);
+		if (frame.method === "session.subscribe") {
+			queueMicrotask(() => {
+				const result = { mode: "snapshot", currentSeq: 42, epoch: "e" };
+				this.onmessage?.({ data: JSON.stringify({ type: "res", id: frame.id, ok: true, result }) });
+				const event = { type: "session.snapshot", snapshot: { seq: 42, epoch: "e" } };
+				this.onmessage?.({ data: JSON.stringify({ type: "evt", sessionId: "s", event }) });
+			});
+		}
 	}
 
 	close(code = 1000, reason = ""): void {
@@ -61,6 +69,38 @@ function connectedClient(): { client: PierClient; sockets: FakeSocket[]; ready: 
 }
 
 describe("ConnectionLostError", () => {
+	it("skips replay after backpressure, keeps the transcript window and resumes normally after the snapshot", async () => {
+		const { client, sockets, ready } = connectedClient();
+		await ready;
+		const known = { count: 5, fingerprint: "0123456789abcdef" };
+		const sub = await client.subscribe("s", () => {}, { known: () => known, tail: 120 });
+		const reconnect = async (code: number) => {
+			const received = new Promise<void>((resolve) => {
+				const off = client.onEvent(() => {
+					off();
+					resolve();
+				});
+			});
+			sockets.at(-1)?.drop(code);
+			client.reconnectNow();
+			await received;
+			return sockets.at(-1)?.requests[0];
+		};
+		try {
+			const params = { sessionId: "s", known, tail: 120 };
+			expect(await reconnect(1013)).toEqual({
+				type: "req",
+				id: expect.any(String),
+				method: "session.subscribe",
+				params,
+			});
+			expect(sub.lastSeq).toBe(42);
+			expect(await reconnect(1006)).toMatchObject({ params: { ...params, sinceSeq: 42, epoch: "e" } });
+		} finally {
+			client.close();
+		}
+	});
+
 	it("rejects pending requests when the connection drops, keeping the close reason", async () => {
 		const { client, sockets, ready } = connectedClient();
 		await ready;

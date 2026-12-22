@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { EventFrame } from "@pier/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Connection, MAX_BUFFERED_BYTES, type RequestHandler } from "../src/connection.ts";
 import { describeEnd, LOCAL_MAX_BUFFERED_BYTES } from "../src/gateway/local-gateway.ts";
 import { type GatewayScenarioResults, runGatewayScenarios } from "./fixtures/local-gateway-scenarios.ts";
@@ -79,8 +79,60 @@ describe("local gateway", () => {
 describe("Connection backpressure limit", () => {
 	const handler: RequestHandler = { handle: () => Promise.reject(new Error("unused")), disconnected: () => {} };
 	const frame: EventFrame = { type: "evt", event: { type: "host.notice", level: "info", message: "x" } };
+	afterEach(() => vi.useRealTimers());
 
-	it("closes past the default limit unless the transport sets its own", () => {
+	it("pauses on a large remote burst and drains responses and events in order", async () => {
+		vi.useFakeTimers();
+		const sent: Array<string | number> = [];
+		const transport = {
+			bufferedAmount: 0,
+			send(data: string) {
+				const message = JSON.parse(data);
+				sent.push(message.seq ?? message.id);
+				this.bufferedAmount += 2_500_000;
+			},
+			close: vi.fn(),
+		};
+		const remote = new Connection("remote", transport, {
+			...handler,
+			handle: async () => ({ response: { type: "res", ok: true, id: "response", result: {} }, after: [] }),
+		});
+		for (let seq = 1; seq <= 7; seq++) remote.send({ ...frame, seq });
+		await remote.receive("request");
+		remote.send({ ...frame, seq: 8 });
+		expect(sent).toEqual([1, 2]);
+		expect(remote.bufferedAmount).toBeGreaterThan(transport.bufferedAmount);
+		vi.advanceTimersByTime(100);
+		expect(sent).toEqual([1, 2]);
+		for (let i = 0; i < 4; i++) {
+			transport.bufferedAmount = 0;
+			vi.advanceTimersByTime(100);
+		}
+		expect(sent).toEqual([1, 2, 3, 4, 5, 6, 7, "response", 8]);
+		expect(transport.close).not.toHaveBeenCalled();
+		expect(remote.bufferedAmount).toBe(transport.bufferedAmount);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("bounds deferred sends and releases them on disconnect", () => {
+		vi.useFakeTimers();
+		const transport = { bufferedAmount: 5 * MiB, maxBufferedBytes: 100, send: vi.fn(), close: vi.fn() };
+		const remote = new Connection("remote", transport, handler);
+		remote.send(frame);
+		expect(remote.isClosed).toBe(false);
+		remote.send(frame);
+		expect(transport.close).toHaveBeenCalledWith(1013, "Client is not keeping up; reconnect and resume");
+		const next = new Connection("remote", transport, handler);
+		next.send(frame);
+		next.onTransportClosed();
+		transport.bufferedAmount = 0;
+		expect(vi.getTimerCount()).toBe(0);
+		expect(next.bufferedAmount).toBe(0);
+		expect(transport.send).not.toHaveBeenCalled();
+	});
+
+	it("closes a stalled remote connection and respects the larger local limit", () => {
+		vi.useFakeTimers();
 		const closes: Array<[number | undefined, string | undefined]> = [];
 		const remote = new Connection(
 			"remote",
@@ -92,6 +144,8 @@ describe("Connection backpressure limit", () => {
 			handler,
 		);
 		remote.send(frame);
+		expect(closes).toEqual([]);
+		vi.advanceTimersByTime(30_000);
 		expect(closes).toEqual([[1013, "Client is not keeping up; reconnect and resume"]]);
 
 		const sent: string[] = [];

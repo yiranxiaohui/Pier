@@ -40,6 +40,7 @@ import type { ProgressRequest } from "../runtimes/progress.ts";
 import { SUGGESTION_INSTRUCTION } from "../runtimes/prompt-suggestion.ts";
 import { clip, type SubagentPatch, type SubagentRuntimeHooks } from "../runtimes/subagents.ts";
 import type { CodexAppServer } from "./app-server.ts";
+import { CommandOutput } from "./command-output.ts";
 import {
 	agentName,
 	CODEX_PROVIDER,
@@ -259,7 +260,7 @@ export class CodexSession extends ManagedSession {
 	private turnEndWaiters: Array<() => void> = [];
 	/** Content index of streamed text and reasoning items. */
 	private readonly itemIndex = new Map<string, number>();
-	private readonly commandOutput = new Map<string, string>();
+	private readonly commandOutput = new CommandOutput((id, text) => this.transcript.toolUpdate(id, text));
 	/** Latest item of each tool call, for approvals that only carry the item id. */
 	private readonly toolItems = new Map<string, Json>();
 	private queued: QueuedPrompt[] = [];
@@ -604,10 +605,7 @@ export class CodexSession extends ManagedSession {
 				return;
 			}
 			case "item/commandExecution/outputDelta": {
-				const itemId = String(params.itemId ?? "");
-				const output = (this.commandOutput.get(itemId) ?? "") + String(params.delta ?? "");
-				this.commandOutput.set(itemId, output);
-				t.toolUpdate(itemId, output);
+				this.commandOutput.append(String(params.itemId ?? ""), String(params.delta ?? ""));
 				return;
 			}
 			case "item/completed": {
@@ -928,8 +926,7 @@ export class CodexSession extends ManagedSession {
 					t.endAssistant();
 				}
 				this.toolItems.delete(id);
-				const output = this.commandOutput.get(id);
-				this.commandOutput.delete(id);
+				const output = this.commandOutput.finish(id, item.aggregatedOutput);
 				t.toolResult(id, toolResultFor(item, output), call.name);
 			}
 		}
@@ -1775,6 +1772,7 @@ export class CodexSession extends ManagedSession {
 
 	protected async disposeRuntime(): Promise<void> {
 		this.cancelIdleCheck();
+		this.commandOutput.clear();
 		this.releaseTurnEndWaiters();
 		this.offNotifications?.();
 		this.offExit?.();

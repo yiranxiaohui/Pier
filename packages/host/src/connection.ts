@@ -34,11 +34,12 @@ export interface RequestHandler {
 	disconnected(connection: Connection): void;
 }
 
-/**
- * Close the connection when this many bytes are queued, unless its transport sets its own
- * limit; the client resumes with `sinceSeq`.
- */
+/** Maximum deferred JSON on a remote connection, or the transport limit on a local one. */
 export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+const PAUSE_REMOTE_BYTES = 4 * 1024 * 1024;
+const RESUME_REMOTE_BYTES = 2 * 1024 * 1024;
+const MAX_PENDING_FRAMES = 8192;
+const DRAIN_TIMEOUT_MS = 30_000;
 
 export class Connection implements SessionSubscriber {
 	readonly connectionId = randomUUID();
@@ -49,6 +50,9 @@ export class Connection implements SessionSubscriber {
 	readonly subscriptions = new Set<ManagedSession>();
 	private coalescer: DeltaCoalescer | undefined;
 	private closed = false;
+	private readonly pending: string[] = [];
+	private pendingBytes = 0;
+	private drainTimer: ReturnType<typeof setInterval> | undefined;
 	/** Frames are handled one at a time until `host.hello` succeeds, so clients may pipeline after hello. */
 	private preAuthChain: Promise<void> = Promise.resolve();
 
@@ -64,9 +68,9 @@ export class Connection implements SessionSubscriber {
 		return this.closed;
 	}
 
-	/** Bytes queued on the transport but not yet sent (0 when it cannot tell). */
+	/** Include deferred sends so producers like terminals also pause while the link catches up. */
 	get bufferedAmount(): number {
-		return this.transport.bufferedAmount ?? 0;
+		return this.pendingBytes + (this.transport.bufferedAmount ?? 0);
 	}
 
 	setCoalesceWindow(ms: number): void {
@@ -83,15 +87,65 @@ export class Connection implements SessionSubscriber {
 
 	private write(frame: HostFrame): void {
 		if (this.closed) return;
-		if ((this.transport.bufferedAmount ?? 0) > (this.transport.maxBufferedBytes ?? MAX_BUFFERED_BYTES)) {
-			this.close(1013, "Client is not keeping up; reconnect and resume");
-			return;
-		}
 		try {
-			this.transport.send(JSON.stringify(frame));
+			const buffered = this.transport.bufferedAmount ?? 0;
+			const limit = this.transport.maxBufferedBytes ?? MAX_BUFFERED_BYTES;
+			if (this.kind === "remote" && (this.drainTimer || buffered >= PAUSE_REMOTE_BYTES)) {
+				// Enqueue responses as well as events, in order. Freeze the contents now: a live
+				// message can change before the next drain, and paths can switch to P2P.
+				const data = JSON.stringify(frame);
+				this.pendingBytes += Buffer.byteLength(data);
+				if (this.pendingBytes > limit || this.pending.length >= MAX_PENDING_FRAMES) {
+					this.overloaded();
+					return;
+				}
+				this.pending.push(data);
+				this.waitForDrain(buffered);
+				return;
+			}
+			if (buffered > limit) this.overloaded();
+			else this.transport.send(JSON.stringify(frame));
 		} catch {
 			this.close(1011, "Send failed");
 		}
+	}
+
+	/** The encrypted WebSocket and P2P paths share bufferedAmount, but no drain event. */
+	private waitForDrain(previous: number): void {
+		if (this.drainTimer) return;
+		let lastProgress = Date.now();
+		this.drainTimer = setInterval(() => {
+			const buffered = this.transport.bufferedAmount ?? 0;
+			if (buffered < previous) lastProgress = Date.now();
+			previous = buffered;
+			if (Date.now() - lastProgress >= DRAIN_TIMEOUT_MS) return this.overloaded();
+			if (buffered > RESUME_REMOTE_BYTES) return;
+			try {
+				while (this.pending.length && (this.transport.bufferedAmount ?? 0) < PAUSE_REMOTE_BYTES) {
+					const data = this.pending.shift();
+					if (data === undefined) break;
+					this.pendingBytes -= Buffer.byteLength(data);
+					this.transport.send(data);
+				}
+			} catch {
+				this.close(1011, "Send failed");
+				return;
+			}
+			if (!this.pending.length) this.clearPending();
+			else lastProgress = Date.now();
+		}, 25);
+		this.drainTimer.unref?.();
+	}
+
+	private overloaded(): void {
+		this.close(1013, "Client is not keeping up; reconnect and resume");
+	}
+
+	private clearPending(): void {
+		clearInterval(this.drainTimer);
+		this.drainTimer = undefined;
+		this.pending.length = 0;
+		this.pendingBytes = 0;
 	}
 
 	async receive(raw: string): Promise<void> {
@@ -117,6 +171,7 @@ export class Connection implements SessionSubscriber {
 		if (this.closed) return;
 		this.closed = true;
 		this.coalescer?.dispose();
+		this.clearPending();
 		try {
 			this.transport.close(code, reason);
 		} catch {
@@ -130,6 +185,7 @@ export class Connection implements SessionSubscriber {
 		if (this.closed) return;
 		this.closed = true;
 		this.coalescer?.dispose();
+		this.clearPending();
 		this.handler.disconnected(this);
 	}
 }

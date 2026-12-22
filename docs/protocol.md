@@ -731,7 +731,7 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 - 每个活跃会话有一个 EventLog：单调递增的 `seq`（从 1 开始）与环形缓冲（默认 5000 条），以及随机的 `epoch`。Host 重启、会话被重新加载或被替换都会产生新的 epoch。
 - `session.subscribe` 的语义：
   - 订阅带有 `workspaceId`、`preview: true` 且没有 `known` 和 `epoch` 时（1.88），Host 打开已保存的 Codex 会话期间可以在订阅响应**之前**发送一次 `session.preview`。其中的 `messages` 采用快照的消息格式，只含最近至多 3 轮的提问与回复文字，可能截短。客户端只在尚无快照时显示，不据此启用发送或编辑，也不把它计入 `known`、分页、缓存或断线恢复。收到快照或订阅失败时丢弃预览。旧 Host 忽略该参数，预览缺失不影响订阅。
-  - 带 `sinceSeq` 且 `epoch` 与当前一致、缺口仍在缓冲内 → `mode: "replay"`，随后按序补发 `seq > sinceSeq` 的事件；
+  - 带 `sinceSeq` 且 `epoch` 与当前一致、缺口仍在缓冲内时，通常返回 `mode: "replay"`，随后按序补发 `seq > sinceSeq` 的事件。同一工具调用的 `tool_execution_update` 只补发最后一次，已有 `tool_execution_end` 时省略中间更新。保留事件原有的 `seq`。远程连接需补发的事件帧在替换图片引用后、压缩前合计超过 4 MiB 时改用快照。
   - 否则 → `mode: "snapshot"`，随后发送一个 `session.snapshot`，再接实时事件。
   - **已有的转录前缀**（1.27）：客户端可在 `known` 中说明它已有转录的前 `count` 条消息，以及最后一条的指纹 `fingerprint`（`@pier/protocol` 的 `messageFingerprint`：消息按键排序的规范 JSON 的 64 位哈希，16 位十六进制）。需要发快照且 Host 转录的第 `count` 条消息指纹一致时，快照的 `messages` 只含其后的消息，并带 `messagesFrom: count`；客户端保留自己的前 `count` 条再接上。不一致（压缩、换分支或缓存过旧）时照常发完整快照。旧版 Host 忽略 `known`。手机端把看过的会话缓存在本地，下次打开时用 `sinceSeq/epoch` 只补发错过的事件；会话已被 Host 重新加载（新的 epoch）时，用 `known` 只下载新增的消息。
 - **长转录**（1.85）：订阅（或 `session.snapshot`）带 `tail` 且转录比 `tail` 长出四分之一以上时，快照只带最近约 `tail` 条消息，并带 `omittedMessages`（省略的条数，`messages` 从这一下标开始）和 `omittedUsage`（被省略消息的用量）；起点同样向前移到不会把工具结果和它的调用分开的位置。客户端不持有被省略的消息，往上翻看时用 `session.messages` 按页读取，并用 `omittedUsage` 显示整个会话的用量。`known` 照常按整段转录计数：持有第 `s` 条起的消息的客户端，`count` 为 `s` 加上它持有的条数。`known` 匹配时，若之后的消息不比 `tail` 多出太多，Host 照常只发新增的消息（`messagesFrom`），客户端保留自己持有的那一段；否则发上面这样的末尾快照，客户端丢弃缓存。旧版 Host 忽略 `tail`。桌面端用 `tail: 120`，手机端目前不带 `tail`。
@@ -739,7 +739,9 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 - **顺序保证**：订阅响应先于补发事件或快照到达；补发 / 快照之后才是订阅期间产生的实时事件。快照的 `seq` 表示它已包含到该 seq 为止的全部事件，之后的事件从 `seq + 1` 开始。
 - 客户端应记录每个会话最后应用的 `seq` 与 `epoch`，并**丢弃 `seq <= lastSeq` 的事件**。`@pier/client` 自动完成这些：断线后指数退避重连，重新 `host.hello`，再用 `sinceSeq/epoch` 重新订阅；若会话已不在活跃池中，1.63 起的 Host 在订阅时直接重新打开（订阅带 `workspaceId`），旧版 Host 返回 `NOT_FOUND` 时客户端先 `session.open` 再从快照开始。
 - **增量合并**：`host.hello` 指定 `coalesceMs > 0` 时，同一会话、同一内容块、相同类型（`text_delta` / `thinking_delta` / `toolcall_delta`）的连续增量在窗口内合并为一帧，合并帧携带最后一条的 `seq`。其他任何帧到来前都会先刷出待合并的帧，顺序不变。建议手机端使用约 50ms。
-- **背压**：远程连接发送缓冲超过 16 MiB、本机网关（`127.0.0.1`，同一台电脑上的桌面端只在窗口忙时暂时落后）超过 256 MiB 时，Host 以关闭码 1013 断开：先把已排队的帧发完（最多等 30 秒），再发带原因的关闭帧。客户端重连后通过 `sinceSeq` 恢复。
+- **Codex 命令**第一次产生输出时立即发送预览，后续更新以 100 ms 为窗口合并。`tool_execution_update.partialResult` 保留最近 8192 个 UTF-16 码元，截去开头时显示省略号。命令结束后优先使用 Codex 的 `aggregatedOutput`，缺失时拼接全部输出片段。
+- **远程连接**的传输层积压达到 4 MiB 后，Host 将后续响应和事件按顺序暂存，积压降到 2 MiB 及以下时恢复发送。暂存队列最多容纳 16 MiB 的 JSON 和 8192 帧。超出任一限制或等待 30 秒没有进展时，Host 以关闭码 `1013` 断开。收到该关闭码后，客户端重新订阅时保留 `known` 和 `tail`，省略 `sinceSeq` 和 `epoch` 以获取当前快照。之后的普通断线继续按序号恢复。
+- **本机网关**（`127.0.0.1`）发送缓冲超过 256 MiB 时，Host 以关闭码 `1013` 断开。Bun 最多等待 30 秒发完已排队的帧，再发带原因的关闭帧。
 
 ### SessionSnapshot
 

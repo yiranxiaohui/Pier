@@ -308,6 +308,11 @@ export class PierClient {
 				if (this.socket !== socket) return;
 				this.socket = undefined;
 				this.stopHeartbeat();
+				// After backpressure, replaying the same burst can immediately close the new socket
+				// (especially with older hosts). Request a snapshot, keeping known messages and tail.
+				if (event.code === 1013) {
+					for (const sub of this.subscriptions.values()) sub.epoch = undefined;
+				}
 				this.failPending(new ConnectionLostError(`Connection closed${event.reason ? `: ${event.reason}` : ""}`));
 				const terminal =
 					event.code !== undefined && (this.options.terminalCloseCodes ?? [CLOSE_DEVICE_REVOKED]).includes(event.code);

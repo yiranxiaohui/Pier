@@ -907,6 +907,54 @@ describe("Codex runtime", () => {
 		expect(after.sessions.some((s) => s.id === session.id)).toBe(false);
 	});
 
+	it("keeps a noisy command's previews small and catches up with one complete result", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec } = await open(session);
+		const managed = t.host.pool.require(session.id);
+		const since = managed.currentSeq;
+		await client.request("session.prompt", { sessionId: session.id, text: "verbose commands" });
+		const latest = await rec.waitFor((frame) => {
+			if (frame.event.type !== "tool_execution_update") return false;
+			const result = frame.event.partialResult as { content: { text: string }[] };
+			return result.content[0]?.text.endsWith("\nlast") === true;
+		});
+		const previews = rec.frames.filter((f) => f.event.type === "tool_execution_update");
+		expect(previews.length).toBeGreaterThan(1);
+		expect(previews.length).toBeLessThan(66);
+		for (const frame of previews) expect(JSON.stringify(frame).length).toBeLessThan(9000);
+		const catchUp = () => {
+			const resumed = new Recorder();
+			const pending = managed.subscribe(
+				{ connectionId: "slow", kind: "remote", send: resumed.handler },
+				since,
+				managed.epoch,
+			);
+			pending.start();
+			managed.unsubscribe("slow");
+			return { mode: pending.result.mode, resumed };
+		};
+		const running = catchUp();
+		expect(running.mode).toBe("replay");
+		expect(running.resumed.frames.filter((f) => f.event.type === "tool_execution_update")).toEqual([latest]);
+		expect(running.resumed.frames.at(-1)?.seq).toBe(managed.currentSeq);
+
+		await client.request("session.steer", { sessionId: session.id, text: "continue" });
+		await rec.waitForType("agent_settled");
+		const text = `first\n${"x".repeat(64 * 40_000)}\nlast`;
+		expect((await rec.waitForType("tool_execution_end")).event.result).toMatchObject({ content: [{ text }] });
+
+		// The complete result alone fits, but the end event and two message events exceed the replay budget.
+		const { mode, resumed } = catchUp();
+		expect(mode).toBe("snapshot");
+		expect(resumed.types()).toEqual(["session.snapshot"]);
+		expect(resumed.frames[0]?.event.snapshot).toMatchObject({
+			seq: managed.currentSeq,
+			messages: expect.arrayContaining([
+				expect.objectContaining({ role: "toolResult", content: [{ type: "text", text }] }),
+			]),
+		});
+	});
+
 	it("declines commands the user denies and follows the workspace policy", async () => {
 		await client.request("workspace.setPolicy", { workspaceId: workspace.id, policy: "ask" });
 		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });

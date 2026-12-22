@@ -36,6 +36,7 @@ import {
 } from "@pier/protocol";
 import { evaluateToolCall } from "./approval/policy.ts";
 import { clientEvent, clientMessage, clientMessages } from "./client-messages.ts";
+import type { ConnectionKind } from "./connection.ts";
 import { DEFAULT_EVENT_LOG_CAPACITY, EventLog } from "./event-log.ts";
 import { truncateInput } from "./pi/approval-extension.ts";
 import type { ProgressStore } from "./progress-store.ts";
@@ -48,10 +49,15 @@ import { UiBridge } from "./ui-bridge.ts";
 
 export interface SessionSubscriber {
 	readonly connectionId: string;
+	readonly kind?: ConnectionKind;
 	/** Whether it takes larger transcript images as references (`host.hello` `imageRefs`, 1.85). */
 	readonly imageRefs?: boolean;
 	send(frame: EventFrame): void;
 }
+
+/** Limit a remote catch-up burst before compression. A snapshot sends finished tools only
+ * once and can reuse the client's known transcript prefix and requested window. */
+const MAX_REPLAY_BYTES = 4 * 1024 * 1024;
 
 /** How a client gets a session's transcript (1.85). */
 export interface TranscriptView {
@@ -497,6 +503,36 @@ export abstract class ManagedSession {
 		entry.subscriber.send(event === frame.event ? frame : { ...frame, event });
 	}
 
+	/** A tool update replaces the previous partialResult, unlike a text delta. Work backwards
+	 * so an interleaved command keeps its own latest preview, and a completed one needs none. */
+	private replaySince(subscriber: SessionSubscriber, sinceSeq: number): EventFrame[] | undefined {
+		const missed = this.log.since(sinceSeq);
+		if (!missed) return;
+		const covered = new Set<string>();
+		const frames: EventFrame[] = [];
+		let remaining = MAX_REPLAY_BYTES;
+		for (const { seq, event } of missed.reverse()) {
+			const id = event.toolCallId;
+			if (typeof id === "string" && id) {
+				if (event.type === "tool_execution_start") covered.delete(id);
+				if (event.type === "tool_execution_update" && covered.has(id)) continue;
+				if (event.type === "tool_execution_update" || event.type === "tool_execution_end") covered.add(id);
+			}
+			const frame: EventFrame = {
+				type: "evt",
+				sessionId: this.id,
+				seq,
+				event: subscriber.imageRefs ? this.images.event(event) : event,
+			};
+			if (subscriber.kind === "remote") {
+				remaining -= Buffer.byteLength(JSON.stringify(frame));
+				if (remaining < 0) return;
+			}
+			frames.push(frame);
+		}
+		return frames.reverse();
+	}
+
 	/**
 	 * Subscribe a connection: replay what it missed when `sinceSeq` / `epoch` allow it, otherwise
 	 * send a snapshot (without the transcript prefix it already has, when `known` matches; with only
@@ -512,7 +548,8 @@ export abstract class ManagedSession {
 		this.lastActivity = Date.now();
 		const entry: SubscriberEntry = { subscriber, ready: false, buffer: [], ...(tail ? { tail } : {}) };
 		this.subscribers.set(subscriber.connectionId, entry);
-		const replay = sinceSeq !== undefined && epoch === this.log.epoch ? this.log.since(sinceSeq) : undefined;
+		const replay =
+			sinceSeq !== undefined && epoch === this.log.epoch ? this.replaySince(subscriber, sinceSeq) : undefined;
 		const replayEpoch = this.log.epoch;
 		const result: SubscribeResult = {
 			mode: replay ? "replay" : "snapshot",
@@ -523,9 +560,7 @@ export abstract class ManagedSession {
 			if (this.subscribers.get(subscriber.connectionId) !== entry || entry.ready) return;
 			let buffered = entry.buffer;
 			if (replay && replayEpoch === this.log.epoch) {
-				for (const logged of replay) {
-					this.send(entry, { type: "evt", sessionId: this.id, seq: logged.seq, event: logged.event });
-				}
+				for (const frame of replay) subscriber.send(frame);
 			} else {
 				// The snapshot already reflects every logged event up to its seq.
 				const snapshot = this.snapshot(known, this.viewOf(entry));
