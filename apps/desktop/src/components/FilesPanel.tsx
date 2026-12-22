@@ -109,7 +109,9 @@ import {
 	IconMore,
 	IconPanelRight,
 	IconPaste,
+	IconPause,
 	IconPencil,
+	IconPlay,
 	IconRefresh,
 	IconTerminal,
 	IconTrash,
@@ -563,6 +565,10 @@ function transferStatus(t: Transfer): string {
 			return "等待中";
 		case "running":
 			return t.total !== undefined ? `${formatBytes(t.done)} / ${formatBytes(t.total)}` : "准备中…";
+		case "paused":
+			return `已暂停 · ${formatBytes(t.done)}`;
+		case "reconnecting":
+			return `等待重连 · ${formatBytes(t.done)}`;
 		case "done":
 			return t.kind === "upload"
 				? "已上传"
@@ -590,6 +596,8 @@ export function TransferList({ workspaceId }: { workspaceId: string }) {
 			{items.map((t) => {
 				const percent = t.total ? Math.min(100, (t.done / t.total) * 100) : t.state === "done" ? 100 : 0;
 				const done = transferFinished(t);
+				const paused = t.state === "paused";
+				const status = transferStatus(t);
 				return (
 					<div
 						key={t.id}
@@ -610,18 +618,32 @@ export function TransferList({ workspaceId }: { workspaceId: string }) {
 						<div className="files-transfer-main">
 							<div className="files-transfer-line">
 								<span className="files-transfer-name">{t.name}</span>
-								<span className="files-transfer-status">{transferStatus(t)}</span>
+								<span className="files-transfer-status" title={status}>
+									{status}
+								</span>
 							</div>
-							{t.state === "running" || t.state === "queued" ? (
+							{!done ? (
 								<div className="files-transfer-bar">
 									<span className="files-transfer-fill" style={{ width: `${percent}%` }} />
 								</div>
 							) : null}
 						</div>
+						{(paused || t.state === "running") && t.cancellable !== false ? (
+							<button
+								type="button"
+								className="ghost icon"
+								title={paused ? "继续传输" : "暂停传输（最多 5 分钟）"}
+								aria-label={`${paused ? "继续传输" : "暂停传输"} ${t.name}`}
+								onClick={() => (paused ? transfers.resume(t.id) : transfers.pause(t.id))}
+							>
+								{paused ? <IconPlay size={12} /> : <IconPause size={12} />}
+							</button>
+						) : null}
 						<button
 							type="button"
 							className="ghost icon"
 							title={done ? "移除" : "取消"}
+							aria-label={`${done ? "移除" : "取消传输"} ${t.name}`}
 							disabled={!done && t.cancellable === false}
 							onClick={() => (done ? transfers.dismiss(t.id) : transfers.cancel(t.id))}
 						>

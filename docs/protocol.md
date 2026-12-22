@@ -1,4 +1,4 @@
-# Pier 协议 v1.92
+# Pier 协议 v1.93
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -84,7 +84,7 @@
 |---|---|---|
 | `host.files` | `{ directory? }` | 省略目录时从主目录开始。返回 `WorkspaceFilesResult` 及绝对目录 `directory`、可选上级 `parent` 和平台分隔符 `separator`。 |
 | `host.readBytes` | `{ directory, path, offset, length }` | 读取绝对目录下指定相对路径的一块，返回 `WorkspaceFileBytes`。 |
-| `host.uploadStart` | `{ directory, path, size, overwrite? }` | 返回 `WorkspaceUploadStart`。同一连接通过 `workspace.uploadChunk`、`workspace.uploadFinish` 或 `workspace.uploadCancel` 继续操作。 |
+| `host.uploadStart` | `{ directory, path, size, overwrite?, resume? }` | 返回 `WorkspaceUploadStart`。续传规则同 `workspace.uploadStart`（1.93）。当前连接通过 `workspace.uploadChunk`、`workspace.uploadFinish` 或 `workspace.uploadCancel` 继续操作。 |
 | `host.readFile` | `{ directory, path }` | `WorkspaceFileContent`（1.58），类型与大小限制同 `workspace.readFile`。 |
 | `host.writeFile` | `{ directory, path, text, expectedModifiedAt? }` | `{ path, size, modifiedAt }`（1.58），用 UTF-8 文本覆盖已有文件，规则同 `workspace.writeFile`。 |
 | `host.createFile` | `{ directory, path }` | `{ path, size, modifiedAt }`（1.58），规则同 `workspace.createFile`，缺少的上级目录自动创建，不覆盖已有条目。 |
@@ -157,10 +157,16 @@ sidecar 的 stdio 协议：桌面端用 `--shell-terminals` 启动 Host，声明
 | `workspace.deletePath` | `{ workspaceId, path, expectedModifiedAt?, expectedSize? }` | `{ path, kind: "file"\|"directory"\|"other" }`；永久删除工作区中的一个文件、目录（连同其中所有内容）或符号链接，不进入废纸篓 / 回收站。`path` 的规则同 `workspace.files`，省略或指向工作区根目录（`""`、`.`）时 `BAD_REQUEST`；所在目录（跟随符号链接后）位于工作区之外时 `FORBIDDEN`，不存在时 `NOT_FOUND`，无权限或只读文件系统时 `FORBIDDEN`。条目本身不跟随符号链接：删除符号链接只删除链接，不影响它指向的内容，`kind` 为 `other`。远程调用写入审计日志（1.11）。1.41 新增可选的 `expectedModifiedAt` / `expectedSize`：提供任一项时只删除匹配版本的普通文件，目录、符号链接或已变更文件返回 `CONFLICT`，保留源项目 |
 | `workspace.transferPath` | `{ workspaceId, path, destinationWorkspaceId, destinationPath, mode: "copy"\|"move", overwrite? }` | `{ sourcePath, path, kind }`；在同一 Host 的两个已登记工作区（也可同工作区）之间复制或移动完整项目（1.41）。两条路径均相对各自工作区，根目录、相同实际路径、目录放入自身或子目录时 `BAD_REQUEST`；父目录须已存在且实际位于对应工作区内。项目本身的符号链接保留链接，不读取其目标；目录含隐藏内容与空目录。目标已存在时返回 `CONFLICT`（`data.kind` 为 `file` / `directory` / `other`），仅普通文件到普通文件可用 `overwrite: true` 替换，目录和链接不替换。复制先暂存后提交，同文件系统移动直接重命名；跨文件系统移动先完整复制并检查源目录树未改变，再移除源项目。失败保留源项目；目标已提交后源清理失败会返回错误，两边可能都保留。远程调用写入审计日志 |
 | `workspace.readBytes` | `{ workspaceId, path, offset, length, preview?, expectedRealPath? }` | `WorkspaceFileBytes = { path, size, modifiedAt, offset, data, eof }`（1.21）。从 `offset` 开始读取最多 `length`（1 B–4 MiB）个字节，`data` 为 Base64。默认路径规则同 `workspace.readFile`。设置 `preview: true` 或传入 `expectedRealPath`（1.44）时按 `workspace.previewFile` 解析路径，远程请求的首块写入审计日志。若提供 `expectedRealPath`，Host 每块都核对实际路径，变化时返回 `CONFLICT`（`PREVIEW_TARGET_CHANGED`）。`size` / `modifiedAt` 是读取时文件的当前状态，客户端可据此发现文件在两块之间被修改。`eof` 表示已到文件末尾，`offset` 超出文件大小时 `data` 为空、`eof: true`。 |
-| `workspace.uploadStart` | `{ workspaceId, path, size, overwrite? }` | `WorkspaceUploadStart = { uploadId, path, chunkBytes }`；开始把一个 `size` 字节的文件上传到工作区中的 `path`（1.21）。`path` 的规则同 `workspace.files`；缺少的上级目录会被创建，已有的上级目录（跟随符号链接后）位于工作区之外时 `FORBIDDEN`，是文件时 `BAD_REQUEST`。目标已是目录时 `CONFLICT`（`data.kind: "directory"`）；目标已是文件（或符号链接）且未给 `overwrite: true` 时 `CONFLICT`（`data.kind: "file"`）。数据先写入目标目录中的隐藏临时文件 `.<名称>.<id>.pier-upload`，完成后才替换为真实名称。`chunkBytes` 是一次 `uploadChunk` 最多接受的字节数（4 MiB），文件最大 16 GiB。每个连接最多同时 8 个上传；上传属于发起它的连接，该连接断开或 5 分钟未收到数据时自动取消并删除临时文件。远程调用写入审计日志 |
+| `workspace.uploadStart` | `{ workspaceId, path, size, overwrite?, resume? }` | `WorkspaceUploadStart = { uploadId, path, chunkBytes, received?, finished? }`。开始把一个 `size` 字节的文件上传到工作区中的 `path`（1.21）。`path` 的规则同 `workspace.files`；缺少的上级目录会被创建，已有的上级目录（跟随符号链接后）位于工作区之外时 `FORBIDDEN`，是文件时 `BAD_REQUEST`。目标已是目录时 `CONFLICT`（`data.kind: "directory"`）；目标已是文件（或符号链接）且未给 `overwrite: true` 时 `CONFLICT`（`data.kind: "file"`）。数据先写入目标目录中的隐藏临时文件 `.<名称>.<id>.pier-upload`，完成后才替换为真实名称。`chunkBytes` 是一次 `uploadChunk` 最多接受的字节数（4 MiB），文件最大 16 GiB。每个连接最多同时 8 个上传。空闲 5 分钟后清理临时文件。未传入 `resume` 时，断开连接也会立即清理。远程调用写入审计日志 |
 | `workspace.uploadChunk` | `{ uploadId, offset, data }` | `{ received }`；向上传追加 Base64 数据（1.21）。`offset` 必须等于已收到的字节数，否则 `CONFLICT`（`data.received` 为已收到的字节数，可据此续传）；超过 `chunkBytes` 或累计超过 `size` 时 `BAD_REQUEST`；上传不存在、已过期或属于其他连接时 `NOT_FOUND`；同一上传同时只处理一个请求 |
 | `workspace.uploadFinish` | `{ uploadId }` | `{ path, size, modifiedAt }`；把收齐的上传移动到目标路径（1.21）。未收齐时 `BAD_REQUEST`（`data.received`），上传保留可继续；目标在上传期间变成目录，或未给 `overwrite` 而目标已出现时 `CONFLICT`，上传被丢弃。远程调用写入审计日志 |
 | `workspace.uploadCancel` | `{ uploadId }` | `{ cancelled }`；取消上传并删除已收到的数据（1.21）。上传不存在或属于其他连接时 `cancelled: false` |
+
+**断点续传（1.93）**。客户端为每次上传生成独立的随机 `key`（16 字节，用无填充 Base64URL 编码），初次请求在 `workspace.uploadStart` 或 `host.uploadStart` 中传入 `resume: { key }`。Host 返回 `received: 0`。若首次响应丢失，使用相同的参数重试即可取回同一个上传。同一台配对设备的可续传上传合计最多 8 个，本机连接共享单独的 8 个名额。审计日志不记录 `key`。
+
+- 收到 `uploadId` 后，断线或请求超时可用原方法、原目标、大小和覆盖选项，带上 `resume: { key, uploadId }` 重新请求。Host 校验已认证的设备身份、随机值和目标。成功后仅新连接可继续写入、完成或取消。上一请求仍在处理时返回 `CONFLICT` 和 `data.reason: "UPLOAD_BUSY"`，稍后可重试。
+- 从 Host 返回的 `received` 位置继续发送。若已收到上次发送的整块数据，跳过该块。若 `uploadFinish` 的响应丢失，Host 可返回 `finished`（原完成结果），无需再次写入。Host 在内存中最多保留最近 1024 条完成记录，每条有效期 5 分钟，目标大小或修改时间不符时拒绝确认。
+- 无效、已取消或已过期的 `uploadId` 返回 `NOT_FOUND`，不会新建上传。Host 重启后这些记录失效。下载沿用 `readBytes`，以客户端成功写入的字节数为下一次的 `offset`，继续时核对文件大小、修改时间和返回的偏移量。
 
 `workspace.previewFile`（1.31）接收 `{ workspaceId, path }`，返回 `WorkspaceFileContent`，用于聊天和 Markdown 中的图片、文件链接。协议 1.91 起，已认证的本机和配对客户端可以直接预览 Host 可读取的普通文件。相对路径以工作区根目录为基准，允许 `.`、`..` 和指向工作区外的符号链接。绝对路径可位于工作区和临时目录之外。`path` 保留请求路径，新增的 `resolvedPath` 是实际路径，可在分块下载时作为 `expectedRealPath` 传回。`file://`、URL 编码和行号后缀由客户端转成文件路径。目录、特殊文件、网络共享路径及 URL 返回 `BAD_REQUEST`，系统拒绝读取时返回 `FORBIDDEN`，不存在返回 `NOT_FOUND`。图片、文本大小限制与 `workspace.readFile` 相同。远程请求记录工作区和路径。
 

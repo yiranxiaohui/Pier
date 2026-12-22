@@ -1,3 +1,4 @@
+import { ConnectionLostError } from "@pier/client";
 import { PierProtocolError, type WorkspaceInfo } from "@pier/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -30,6 +31,9 @@ interface Call {
 function fakeStore(handle: (call: Call) => unknown, sink?: { writes: string[]; finished: boolean; aborted: boolean }) {
 	const calls: Call[] = [];
 	const client = {
+		state: "open",
+		host: { hostId: "test", protocolVersion: "1.93" },
+		connectionId: "first",
 		request: async (method: string, params: Record<string, unknown>) => {
 			const call = { method, params };
 			calls.push(call);
@@ -38,6 +42,7 @@ function fakeStore(handle: (call: Call) => unknown, sink?: { writes: string[]; f
 	};
 	const store = {
 		fileTransferClient: () => client,
+		nodeClient: () => client,
 		nodeOf: () => "local",
 		requireNativeFileTransfers: vi.fn(),
 		closeMovedFilePreview: vi.fn(),
@@ -60,7 +65,13 @@ function fakeStore(handle: (call: Call) => unknown, sink?: { writes: string[]; f
 					}
 				: null,
 	} as unknown as PierStore;
-	return { store, calls };
+	return { store, calls, client };
+}
+
+function firstTransferId(): number {
+	const [transfer] = transfers.snapshot();
+	if (!transfer) throw new Error("No transfer in progress");
+	return transfer.id;
 }
 
 beforeEach(() => {
@@ -88,6 +99,163 @@ describe("uploadItemsFromInput", () => {
 });
 
 describe("uploadFiles", () => {
+	it.each([true, false])(
+		"reattaches to a replacement client after Addresses changed (chunk written: %s)",
+		async (written) => {
+			let switched = false;
+			let committed = "";
+			const { store, calls, client } = fakeStore(({ method, params }) => {
+				if (method === "workspace.uploadStart") {
+					return { uploadId: "u", chunkBytes: 2, received: committed.length };
+				}
+				if (method === "workspace.uploadChunk") {
+					const drop = !switched && params.offset === 2;
+					if (!drop || written) committed += Buffer.from(params.data as string, "base64").toString();
+					if (drop) {
+						switched = true;
+						client.state = "closed";
+						throw new ConnectionLostError("Connection closed: Addresses changed");
+					}
+					return { received: committed.length };
+				}
+				return {};
+			});
+			const replacement = { ...client, connectionId: "next" };
+			store.nodeClient = vi.fn(() => (switched ? replacement : client)) as unknown as PierStore["nodeClient"];
+			const ask = vi.fn();
+			const job = uploadFiles(store, workspace, [{ file: new File(["abcdef"], "a"), path: "a" }], ask);
+			await vi.waitFor(() => expect(transfers.snapshot()[0]).toMatchObject({ state: "reconnecting", done: 2 }));
+			await job;
+			expect(ask).not.toHaveBeenCalled();
+			const starts = calls.filter((c) => c.method === "workspace.uploadStart");
+			expect(starts).toHaveLength(2);
+			expect(starts[0]?.params.resume).toMatchObject({ key: expect.any(String) });
+			expect(starts[1]?.params.resume).toEqual({ ...(starts[0]?.params.resume as object), uploadId: "u" });
+			expect(calls.filter((c) => c.method === "workspace.uploadChunk").map((c) => c.params.offset)).toEqual(
+				written ? [0, 2, 4] : [0, 2, 2, 4],
+			);
+			expect(committed).toBe("abcdef");
+			expect(calls.at(-1)?.method).toBe("workspace.uploadFinish");
+			expect(transfers.snapshot()[0]).toMatchObject({ state: "done", done: 6 });
+		},
+	);
+
+	it("confirms a lost finish response without re-uploading or asking to overwrite", async () => {
+		const { store, calls } = fakeStore(({ method, params }) => {
+			if (method === "workspace.uploadStart") {
+				const finished = (params.resume as { uploadId?: string }).uploadId;
+				return {
+					uploadId: "u",
+					chunkBytes: 2,
+					received: finished ? 2 : 0,
+					...(finished ? { finished: { path: "a", size: 2, modifiedAt: "t" } } : {}),
+				};
+			}
+			if (method === "workspace.uploadChunk") return { received: 2 };
+			throw new PierProtocolError("TIMEOUT", "finish timed out");
+		});
+		const ask = vi.fn();
+		await uploadFiles(store, workspace, [{ file: new File(["ab"], "a"), path: "a" }], ask);
+		expect(ask).not.toHaveBeenCalled();
+		expect(calls.map((c) => c.method)).toEqual([
+			"workspace.uploadStart",
+			"workspace.uploadChunk",
+			"workspace.uploadFinish",
+			"workspace.uploadStart",
+		]);
+		expect(transfers.snapshot()[0]?.state).toBe("done");
+	});
+
+	it("retries a lost start response with one key and retains the confirmed overwrite choice", async () => {
+		let attempts = 0;
+		const { store, calls } = fakeStore(({ method, params }) => {
+			if (method === "workspace.uploadStart") {
+				if (!params.overwrite) throw new PierProtocolError("CONFLICT", "exists", { kind: "file" });
+				if (!attempts++) throw new ConnectionLostError("Connection closed: Addresses changed");
+				return { uploadId: "u", chunkBytes: 2, received: 0 };
+			}
+			if (method === "workspace.uploadChunk") return { received: 2 };
+			return {};
+		});
+		const ask = vi.fn(async () => ({ choice: "overwrite" as const }));
+		await uploadFiles(store, workspace, [{ file: new File(["ab"], "a"), path: "a" }], ask);
+		expect(ask).toHaveBeenCalledTimes(1);
+		expect(calls[1]?.params).toMatchObject({ overwrite: true, resume: { key: expect.any(String) } });
+		expect(calls[2]).toEqual(calls[1]);
+		expect(transfers.snapshot()[0]?.state).toBe("done");
+	});
+
+	it("stops if the resumed offset is neither the start nor end of the pending chunk", async () => {
+		const { store, calls } = fakeStore(({ method, params }) => {
+			if (method === "workspace.uploadStart") {
+				const resumed = (params.resume as { uploadId?: string }).uploadId;
+				return { uploadId: "u", chunkBytes: 2, received: resumed ? 1 : 0 };
+			}
+			if (method === "workspace.uploadChunk") throw new ConnectionLostError("Connection closed");
+			return {};
+		});
+		await uploadFiles(store, workspace, [{ file: new File(["abcd"], "a"), path: "a" }], vi.fn());
+		expect(transfers.snapshot()[0]).toMatchObject({ state: "error", error: expect.stringContaining("续传位置") });
+		expect(calls.at(-1)?.method).toBe("workspace.uploadCancel");
+		expect(calls.some((c) => c.method === "workspace.uploadFinish")).toBe(false);
+	});
+
+	it("keeps a manually paused upload and its queue, and resumes at the next chunk", async () => {
+		const { store, calls } = fakeStore(({ method, params }) => {
+			if (method === "workspace.uploadStart") return { uploadId: params.path, chunkBytes: 1, received: 0 };
+			if (method === "workspace.uploadChunk") {
+				if (params.uploadId === "a" && !params.offset) transfers.pause(firstTransferId());
+				return { received: Number(params.offset) + 1 };
+			}
+			return {};
+		});
+		const job = uploadFiles(
+			store,
+			workspace,
+			["a", "b"].map((path) => ({ file: new File(["ab"], path), path })),
+			vi.fn(),
+		);
+		await vi.waitFor(() =>
+			expect(transfers.snapshot()).toMatchObject([{ state: "paused", done: 1 }, { state: "queued" }]),
+		);
+		expect(calls).toHaveLength(2);
+		transfers.resume(firstTransferId());
+		await job;
+		expect(transfers.snapshot().map((t) => t.state)).toEqual(["done", "done"]);
+		expect(calls.filter((c) => c.method === "workspace.uploadChunk").map((c) => c.params.offset)).toEqual([0, 1, 0, 1]);
+	});
+
+	it("can cancel while waiting to reconnect without committing or retrying", async () => {
+		const { store, calls } = fakeStore(({ method }) => {
+			if (method === "workspace.uploadStart") return { uploadId: "u", chunkBytes: 2, received: 0 };
+			if (method === "workspace.uploadChunk") throw new ConnectionLostError("Connection closed");
+			return {};
+		});
+		const job = uploadFiles(store, workspace, [{ file: new File(["ab"], "a"), path: "a" }], vi.fn());
+		await vi.waitFor(() => expect(transfers.snapshot()[0]?.state).toBe("reconnecting"));
+		transfers.cancel(firstTransferId());
+		await job;
+		expect(transfers.snapshot()[0]?.state).toBe("cancelled");
+		expect(calls.map((c) => c.method)).toEqual([
+			"workspace.uploadStart",
+			"workspace.uploadChunk",
+			"workspace.uploadCancel",
+		]);
+	});
+
+	it("uses the legacy start on old hosts and never replays a lost upload from zero", async () => {
+		const { store, calls, client } = fakeStore(({ method }) => {
+			if (method === "workspace.uploadStart") return { uploadId: "u", chunkBytes: 2 };
+			if (method === "workspace.uploadChunk") throw new ConnectionLostError("Connection closed");
+			return {};
+		});
+		client.host.protocolVersion = "1.92";
+		await uploadFiles(store, workspace, [{ file: new File(["ab"], "a"), path: "a" }], vi.fn());
+		expect(calls[0]?.params).toEqual({ workspaceId: "w1", path: "a", size: 2 });
+		expect(calls.filter((c) => c.method === "workspace.uploadStart")).toHaveLength(1);
+		expect(transfers.snapshot()[0]).toMatchObject({ state: "error", error: expect.stringContaining("版本过旧") });
+	});
+
 	it("uploads in chunks and asks before replacing a file", async () => {
 		const big = new Uint8Array(TRANSFER_CHUNK_BYTES + 10).fill(7);
 		let conflicts = 0;
@@ -149,6 +317,49 @@ describe("uploadFiles", () => {
 });
 
 describe("downloadFile", () => {
+	it("aborts a paused download on cancel without appending or fetching additional bytes", async () => {
+		const sink = { writes: [] as string[], finished: false, aborted: false };
+		const { store, calls } = fakeStore(() => {
+			transfers.pause(firstTransferId());
+			return { offset: 0, data: "YWI=", size: 4, modifiedAt: "t1", eof: false };
+		}, sink);
+		const job = downloadFile(store, workspace, "a");
+		await vi.waitFor(() => expect(transfers.snapshot()[0]?.state).toBe("paused"));
+		transfers.cancel(firstTransferId());
+		await job;
+		expect(sink).toEqual({ writes: [], finished: false, aborted: true });
+		expect(calls).toHaveLength(1);
+		expect(transfers.snapshot()[0]?.state).toBe("cancelled");
+	});
+
+	it.each([false, true])(
+		"retries only the missing preview range and keeps the file version (changed: %s)",
+		async (changed) => {
+			const sink = { writes: [] as string[], finished: false, aborted: false };
+			let interrupted = false;
+			const { store, calls } = fakeStore(({ params }) => {
+				if (params.offset && !interrupted) {
+					interrupted = true;
+					throw new ConnectionLostError("Connection closed: Addresses changed");
+				}
+				return {
+					path: "a",
+					offset: params.offset,
+					size: 4,
+					modifiedAt: changed && interrupted ? "new" : "old",
+					data: params.offset ? "Y2Q=" : "YWI=",
+					eof: !!params.offset,
+				};
+			}, sink);
+			await downloadFile(store, workspace, "a", "/tmp/a", true);
+			expect(calls.map((c) => c.params.offset)).toEqual([0, 2, 2]);
+			expect(calls.every((c) => c.params.expectedRealPath === "/tmp/a" && c.params.preview)).toBe(true);
+			expect(sink.writes).toEqual(changed ? ["YWI="] : ["YWI=", "Y2Q="]);
+			expect(sink.aborted).toBe(changed);
+			expect(sink.finished).toBe(!changed);
+		},
+	);
+
 	it("copies a file in chunks and notices changes", async () => {
 		const sink = { writes: [] as string[], finished: false, aborted: false };
 		const { store } = fakeStore(({ params }) => {
@@ -311,7 +522,8 @@ describe("pasteWorkspaceEntries", () => {
 
 	it("renames a cross-Host move before uploading and deletes only the original source", async () => {
 		const { store, calls } = fakeStore(({ method, params }) => {
-			if (method === "workspace.readBytes") return { size: 3, modifiedAt: "t1", data: "YWJj", eof: true };
+			if (method === "workspace.readBytes")
+				return { offset: params.offset, size: 3, modifiedAt: "t1", data: "YWJj", eof: true };
 			if (method === "workspace.uploadStart") {
 				if (params.path === "target/a.bin") throw new PierProtocolError("CONFLICT", "exists", { kind: "file" });
 				return { uploadId: "u", chunkBytes: TRANSFER_CHUNK_BYTES };
@@ -455,7 +667,13 @@ describe("pasteWorkspaceEntries", () => {
 	it("streams a cross-Host file and deletes its guarded source only after the destination is committed", async () => {
 		const { store, calls } = fakeStore(({ method, params }) => {
 			if (method === "workspace.readBytes")
-				return { size: 5, modifiedAt: "t1", data: params.offset ? "AP8=" : "YWJj", eof: Boolean(params.offset) };
+				return {
+					offset: params.offset,
+					size: 5,
+					modifiedAt: "t1",
+					data: params.offset ? "AP8=" : "YWJj",
+					eof: Boolean(params.offset),
+				};
 			if (method === "workspace.uploadStart") return { uploadId: "u", chunkBytes: 4 * 1024 * 1024 };
 			if (method === "workspace.uploadChunk")
 				return { received: (params.offset as number) + Buffer.from(params.data as string, "base64").length };
@@ -479,7 +697,13 @@ describe("pasteWorkspaceEntries", () => {
 	it("cancels an unfinished destination and retains a source changed while transferring", async () => {
 		const { store, calls } = fakeStore(({ method, params }) => {
 			if (method === "workspace.readBytes")
-				return { size: 5, modifiedAt: params.offset ? "t2" : "t1", data: "YWJj", eof: Boolean(params.offset) };
+				return {
+					offset: params.offset,
+					size: 5,
+					modifiedAt: params.offset ? "t2" : "t1",
+					data: "YWJj",
+					eof: Boolean(params.offset),
+				};
 			if (method === "workspace.uploadStart") return { uploadId: "u", chunkBytes: 4 * 1024 * 1024 };
 			if (method === "workspace.uploadChunk") return { received: 3 };
 			return {};

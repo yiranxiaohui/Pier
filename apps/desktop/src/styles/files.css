@@ -1156,6 +1156,14 @@ input.files-path-input.invalid {
 	color: var(--danger);
 }
 
+.files-transfer.reconnecting .files-transfer-status {
+	color: var(--accent-text);
+}
+
+.files-transfer.paused .files-transfer-fill {
+	background: var(--text-faint);
+}
+
 .files-transfer.cancelled .files-transfer-icon,
 .files-transfer.skipped .files-transfer-icon {
 	color: var(--text-faint);

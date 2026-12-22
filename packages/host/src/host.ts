@@ -678,6 +678,12 @@ interface HandlerContext {
 	after(fn: () => void): void;
 }
 
+function uploadResume(connection: Connection, resume: ParsedMethodParams<"workspace.uploadStart">["resume"]) {
+	if (!resume) return undefined;
+	const peer = connection.kind === "local" ? "local" : `device:${connection.device?.id}`;
+	return { ...resume, peer };
+}
+
 type Handlers = {
 	[M in MethodName]: (ctx: HandlerContext, params: ParsedMethodParams<M>) => Promise<MethodResult<M>> | MethodResult<M>;
 };
@@ -1731,6 +1737,7 @@ export class PierHost implements RequestHandler {
 					params.path,
 					params.size,
 					params.overwrite,
+					uploadResume(ctx.connection, params.resume),
 				),
 			"host.readFile": async (_ctx, params) => {
 				const target = hostFileTarget(params.directory, params.path);
@@ -1890,6 +1897,7 @@ export class PierHost implements RequestHandler {
 					params.path,
 					params.size,
 					params.overwrite ?? false,
+					uploadResume(ctx.connection, params.resume),
 				),
 			"workspace.uploadChunk": (ctx, params) =>
 				this.uploads.chunk(ctx.connection.connectionId, params.uploadId, params.offset, params.data),

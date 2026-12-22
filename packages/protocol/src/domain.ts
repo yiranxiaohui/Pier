@@ -322,6 +322,10 @@ export interface WorkspaceUploadStart {
 	path: string;
 	/** Largest `data` (decoded bytes) accepted by one `workspace.uploadChunk`. */
 	chunkBytes: number;
+	/** Confirmed offset for a resumable upload, including a chunk whose reply was lost (1.93). */
+	received?: number;
+	/** The original result when the upload finished but its reply was lost (1.93). */
+	finished?: WorkspaceFileWriteResult;
 }
 
 /**

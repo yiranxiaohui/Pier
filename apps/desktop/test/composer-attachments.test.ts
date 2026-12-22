@@ -33,6 +33,7 @@ function fakeHost(options: { protocol?: string; hook?: (call: Call) => Promise<v
 		for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
 	};
 	const client = {
+		state: "open",
 		request: async (method: string, params: Record<string, unknown>) => {
 			const call = { method, params };
 			calls.push(call);
@@ -91,6 +92,7 @@ function fakeHost(options: { protocol?: string; hook?: (call: Call) => Promise<v
 	const inserted: Array<{ draft: string; path: string; directory: boolean }> = [];
 	const store = {
 		fileTransferClient: () => client,
+		nodeClient: () => client,
 		getState: () => ({ nodes: { local: { hostInfo: { protocolVersion: options.protocol ?? "1.83" } } } }),
 		nodeOf: () => "local",
 		insertFileIntoComposer: (draft: string, path: string, directory = false) => {

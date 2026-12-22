@@ -11,6 +11,9 @@ import {
 	pairWithHost,
 	readDirectoryPage,
 	resourceRequestTimeoutMs,
+	type TransferConnection,
+	transferReader,
+	uploadChunks,
 } from "@pier/client";
 import { ChannelError, fromBase64Url, type KeyPair, PairingUriError, parsePairingUri, toBase64Url } from "@pier/crypto";
 import {
@@ -1150,6 +1153,19 @@ export class MobileStore {
 		}
 	}
 
+	/** Keep using this computer when the active view or its connection changes. */
+	private fileConnection(): TransferConnection {
+		const hostId = this.activeHostId;
+		if (!hostId || this.requireClient().host?.hostId !== hostId) throw new Error("尚未连接到电脑");
+		return {
+			current: () => {
+				const connection = this.connections.get(hostId);
+				if (!connection) throw new Error("已断开与电脑的连接");
+				return connection.client;
+			},
+		};
+	}
+
 	/**
 	 * Upload a local file into a workspace in pieces. `onProgress` gets the bytes sent so far.
 	 * A failed upload is cancelled so no partial file is left behind.
@@ -1160,28 +1176,14 @@ export class MobileStore {
 		source: UploadSource,
 		options: { overwrite?: boolean; onProgress?: (sent: number) => void } = {},
 	): Promise<WorkspaceFileWriteResult> {
-		const client = this.requireClient();
-		const start = await client.request("workspace.uploadStart", {
-			workspaceId,
+		return uploadChunks(this.fileConnection(), {
+			location: { workspaceId },
 			path,
 			size: source.size,
-			...(options.overwrite ? { overwrite: true } : {}),
+			chunkBytes: TRANSFER_CHUNK,
+			...options,
+			read: (_offset, length) => bytesToBase64(source.read(length)),
 		});
-		const chunk = Math.max(1, Math.min(TRANSFER_CHUNK, start.chunkBytes));
-		try {
-			let offset = 0;
-			while (offset < source.size) {
-				const bytes = source.read(Math.min(chunk, source.size - offset));
-				if (!bytes.length) throw new Error("文件在上传时变短了");
-				await client.request("workspace.uploadChunk", { uploadId: start.uploadId, offset, data: bytesToBase64(bytes) });
-				offset += bytes.length;
-				options.onProgress?.(offset);
-			}
-			return await client.request("workspace.uploadFinish", { uploadId: start.uploadId });
-		} catch (error) {
-			void client.request("workspace.uploadCancel", { uploadId: start.uploadId }).catch(() => undefined);
-			throw error;
-		}
 	}
 
 	/** Create an empty file directly on the connected computer. */
@@ -1201,10 +1203,10 @@ export class MobileStore {
 		sink: DownloadSink,
 		onProgress?: (received: number, size: number) => void,
 	): Promise<number> {
-		const client = this.requireClient();
+		const read = transferReader(this.fileConnection(), { workspaceId }, path);
 		let offset = 0;
 		for (;;) {
-			const part = await client.request("workspace.readBytes", { workspaceId, path, offset, length: TRANSFER_CHUNK });
+			const part = await read(offset, TRANSFER_CHUNK);
 			const bytes = base64ToBytes(part.data);
 			if (bytes.length) sink.write(bytes);
 			offset += bytes.length;

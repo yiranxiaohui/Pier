@@ -14,9 +14,15 @@ import {
 	prepareAttachments,
 	uploadAttachment,
 } from "@pier/chat-state";
-import type { PierClient } from "@pier/client";
+import type { PierClient, TransferConnection } from "@pier/client";
 import { useMemo, useSyncExternalStore } from "react";
-import { CancelledError, entryUploadItems, transferErrorMessage, uploadBlob } from "./file-transfers.ts";
+import {
+	CancelledError,
+	entryUploadItems,
+	fileConnection,
+	transferErrorMessage,
+	uploadBlob,
+} from "./file-transfers.ts";
 import { hostSpeaksMinor } from "./settings-target.ts";
 import type { PierStore } from "./store.tsx";
 
@@ -210,6 +216,7 @@ export function uploadComposerAttachments(
 		store.toast("error", transferErrorMessage(error));
 		return Promise.resolve();
 	}
+	const current = fileConnection(store, store.nodeOf(workspaceId), client);
 	const items = attachments.map((attachment) => ({
 		attachment,
 		upload: composerUploads.add({
@@ -230,15 +237,24 @@ export function uploadComposerAttachments(
 				continue;
 			}
 			composerUploads.update(upload.id, { state: "uploading" });
+			const connection: TransferConnection = {
+				current,
+				checkpoint: () => {
+					if (composerUploads.isCancelled(upload.id)) throw new CancelledError();
+				},
+			};
 			try {
 				names ??= await prepareAttachments({
-					list: async (path) =>
-						(await client.request("workspace.files", { workspaceId, path })).entries.map((e) => e.name),
+					list: async (path) => {
+						const active = current();
+						if (!active) throw new Error("主机未连接");
+						return (await active.request("workspace.files", { workspaceId, path })).entries.map((e) => e.name);
+					},
 					create: async (path, text) => {
-						await uploadBlob(client, workspaceId, path, new Blob([text]));
+						await uploadBlob(connection, { workspaceId }, path, new Blob([text]));
 					},
 				});
-				const path = await uploadOne(client, workspaceId, names, attachment, upload.id, createsFolders);
+				const path = await uploadOne(connection, workspaceId, names, attachment, upload.id, createsFolders);
 				composerUploads.remove(upload.id);
 				landed.set(landedKey(draft, path), workspaceId);
 				store.insertFileIntoComposer(draft, path, attachment.directory);
@@ -264,7 +280,7 @@ export function uploadComposerAttachments(
 
 /** Upload one file or folder under a free name; resolves to its workspace path. */
 async function uploadOne(
-	client: PierClient,
+	connection: TransferConnection,
 	workspaceId: string,
 	names: AttachmentNames,
 	attachment: LocalAttachment,
@@ -276,6 +292,8 @@ async function uploadOne(
 	try {
 		return await uploadAttachment(names, attachment.name, attachment.directory, async (path) => {
 			if (attachment.directory && createsFolders) {
+				const client = connection.current();
+				if (!client) throw new Error("主机未连接");
 				await client.request("workspace.createDirectory", { workspaceId, path });
 				partial = path;
 			}
@@ -283,9 +301,8 @@ async function uploadOne(
 			for (const [index, { file, path: inner }] of attachment.files.entries()) {
 				const target = attachment.directory ? `${path}/${inner}` : path;
 				try {
-					await uploadBlob(client, workspaceId, target, file, {
+					await uploadBlob(connection, { workspaceId }, target, file, {
 						onProgress: (sent) => composerUploads.update(id, { done: done + sent }),
-						cancelled: () => composerUploads.isCancelled(id),
 					});
 				} catch (error) {
 					// Only the first file of a folder that was not created first can find the name
@@ -302,7 +319,10 @@ async function uploadOne(
 	} catch (error) {
 		if (partial) {
 			const folder = partial;
-			void client.request("workspace.deletePath", { workspaceId, path: folder }).catch(() => {});
+			void connection
+				.current()
+				?.request("workspace.deletePath", { workspaceId, path: folder })
+				.catch(() => {});
 		}
 		throw error;
 	}

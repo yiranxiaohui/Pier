@@ -5,13 +5,19 @@
  * paired ones. Transfers are listed (with progress and a cancel button) at the bottom of the
  * file panel; uploads run one file at a time, in the order they were added.
  */
-import type { PierClient } from "@pier/client";
+import {
+	base64Bytes,
+	type PierClient,
+	TRANSFER_IDLE_MS,
+	type TransferConnection,
+	transferReader,
+	uploadChunks,
+} from "@pier/client";
 import {
 	PierProtocolError,
 	type WorkspaceFileBytes,
 	type WorkspaceFileWriteResult,
 	type WorkspaceInfo,
-	type WorkspaceUploadStart,
 } from "@pier/protocol";
 import { useSyncExternalStore } from "react";
 import { workspaceNameError } from "./file-names.ts";
@@ -27,7 +33,15 @@ import {
 /** Bytes per request; small enough for smooth progress and cancelling over slow links. */
 export const TRANSFER_CHUNK_BYTES = 1024 * 1024;
 
-export type TransferState = "queued" | "running" | "done" | "error" | "cancelled" | "skipped";
+export type TransferState =
+	| "queued"
+	| "running"
+	| "paused"
+	| "reconnecting"
+	| "done"
+	| "error"
+	| "cancelled"
+	| "skipped";
 
 export interface Transfer {
 	id: number;
@@ -132,16 +146,57 @@ class TransferList {
 		this.emit();
 	}
 
+	/** Pausing stops at a chunk boundary, leaving the current local/remote temp file open. */
+	pause(id: number): void {
+		const item = this.items.find((t) => t.id === id);
+		if (item?.state === "running" && item.cancellable !== false) this.update(id, { state: "paused" });
+	}
+
+	resume(id: number): void {
+		if (this.items.some((t) => t.id === id && t.state === "paused")) this.update(id, { state: "running" });
+	}
+
 	/** Ask a running or queued transfer to stop. */
 	cancel(id: number): void {
 		const item = this.items.find((t) => t.id === id);
-		if (!item || FINISHED.has(item.state)) return;
+		if (!item || FINISHED.has(item.state) || item.cancellable === false) return;
 		this.cancelled.add(id);
 		if (item.state === "queued") this.update(id, { state: "cancelled" });
+		else this.emit();
 	}
 
 	isCancelled(id: number): boolean {
-		return this.cancelled.has(id) || this.items.find((t) => t.id === id)?.state === "cancelled";
+		const item = this.items.find((t) => t.id === id);
+		return !item || this.cancelled.has(id) || item.state === "cancelled";
+	}
+
+	async checkpoint(id: number): Promise<void> {
+		if (this.isCancelled(id)) throw new CancelledError();
+		if (!this.items.some((t) => t.id === id && t.state === "paused")) return;
+		await new Promise<void>((resolve, reject) => {
+			const off = this.subscribe(() => {
+				if (!this.isCancelled(id) && this.items.some((t) => t.id === id && t.state === "paused")) return;
+				off();
+				clearTimeout(timer);
+				resolve();
+			});
+			const timer = setTimeout(() => {
+				off();
+				reject(new Error("暂停超过 5 分钟，请重新传输"));
+			}, TRANSFER_IDLE_MS);
+		});
+		if (this.isCancelled(id)) throw new CancelledError();
+	}
+
+	controls(id: number, current: TransferConnection["current"]): TransferConnection {
+		return {
+			current,
+			checkpoint: () => this.checkpoint(id),
+			onWaiting: (waiting) => {
+				if (this.items.some((t) => t.id === id && t.state === "paused")) return;
+				this.update(id, { state: waiting ? "reconnecting" : "running" });
+			},
+		};
 	}
 
 	dismiss(id: number): void {
@@ -177,6 +232,9 @@ export class CancelledError extends Error {
 
 export function transferErrorMessage(error: unknown): string {
 	if (error instanceof PierProtocolError) {
+		if (error.code === "CONFLICT" && error.message.startsWith("Upload ") && error.message.endsWith(" changed")) {
+			return "上传目标发生变化，请检查文件后重试";
+		}
 		if ((error.data as { reason?: string } | undefined)?.reason === "PREVIEW_TARGET_CHANGED") {
 			return "文件指向的实际路径已改变，请重新打开文件";
 		}
@@ -197,62 +255,39 @@ function transferKindLabel(kind: Transfer["kind"]): string {
 	return kind === "move" ? "移动" : kind === "copy" ? "复制" : kind === "upload" ? "上传" : "下载";
 }
 
-/** Bytes encoded by a base64 string. */
-function base64Bytes(data: string): number {
-	const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-	return (data.length / 4) * 3 - padding;
+/** Pin the original node even if the user selects a different workspace while offline. */
+export function fileConnection(store: PierStore, node: string, initial: PierClient): TransferConnection["current"] {
+	const hostId = initial.host?.hostId;
+	return () => {
+		const client = store.nodeClient(node);
+		if (!client && !store.getState().nodes[node]) throw new Error("主机已移除，无法继续传输");
+		if (hostId && client?.state === "open" && client.host?.hostId !== hostId) {
+			throw new Error("连接的主机已改变，请重新传输");
+		}
+		return client;
+	};
 }
 
-/**
- * Send the bytes of a started upload in chunks, reporting the bytes the host has; throws
- * `CancelledError` once `cancelled()` returns true.
- */
-async function sendUploadChunks(
-	client: PierClient,
-	started: WorkspaceUploadStart,
-	blob: Blob,
-	onProgress: (done: number) => void,
-	cancelled: () => boolean,
-): Promise<void> {
-	const size = Math.min(TRANSFER_CHUNK_BYTES, started.chunkBytes);
-	let offset = 0;
-	while (offset < blob.size) {
-		if (cancelled()) throw new CancelledError();
-		const bytes = new Uint8Array(await blob.slice(offset, offset + size).arrayBuffer());
-		if (!bytes.length) throw new Error("读取本地文件失败，文件可能已被修改或删除");
-		const { received } = await client.request("workspace.uploadChunk", {
-			uploadId: started.uploadId,
-			offset,
-			data: bytesToBase64(bytes),
-		});
-		offset = received;
-		onProgress(offset);
-	}
-}
-
-/**
- * Upload `blob` to a new file at a workspace path, never replacing anything: rejects with the
- * host's `CONFLICT` when the path is taken, and with `CancelledError` once `cancelled()` returns
- * true (the host then drops what it received).
- */
-export async function uploadBlob(
-	client: PierClient,
-	workspaceId: string,
+/** Upload a File/Blob without reading it all into memory. */
+export function uploadBlob(
+	connection: TransferConnection,
+	location: { workspaceId: string } | { directory: string },
 	path: string,
 	blob: Blob,
-	options: { onProgress?: (done: number) => void; cancelled?: () => boolean } = {},
+	options: { overwrite?: boolean; onProgress?: (done: number) => void; onCommitting?: () => void } = {},
 ): Promise<WorkspaceFileWriteResult> {
-	const cancelled = options.cancelled ?? (() => false);
-	if (cancelled()) throw new CancelledError();
-	const started = await client.request("workspace.uploadStart", { workspaceId, path, size: blob.size });
-	try {
-		await sendUploadChunks(client, started, blob, options.onProgress ?? (() => {}), cancelled);
-		if (cancelled()) throw new CancelledError();
-		return await client.request("workspace.uploadFinish", { uploadId: started.uploadId });
-	} catch (error) {
-		void client.request("workspace.uploadCancel", { uploadId: started.uploadId }).catch(() => {});
-		throw error;
-	}
+	return uploadChunks(connection, {
+		location,
+		path,
+		size: blob.size,
+		chunkBytes: TRANSFER_CHUNK_BYTES,
+		...options,
+		read: async (offset, length) => {
+			const bytes = new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
+			if (bytes.length !== length) throw new Error("读取本地文件失败，文件可能已被修改或删除");
+			return bytesToBase64(bytes);
+		},
+	});
 }
 
 /** The bytes of a base64 string. */
@@ -290,6 +325,17 @@ function transferClient(store: PierStore, location: TransferLocation): PierClien
 	if (!client || host?.connection !== "open") throw new Error("主机未连接");
 	if (!hostSpeaksMinor(host.hostInfo, 57)) throw new Error("请更新此主机的 Pier 以传输工作区以外的文件");
 	return client;
+}
+
+function locationClient(store: PierStore, location: TransferLocation): TransferConnection["current"] {
+	const node = "node" in location ? location.node : store.nodeOf(location.id);
+	return fileConnection(store, node, transferClient(store, location));
+}
+
+function fileLocation(location: TransferLocation, expectedRealPath?: string, preview = false) {
+	return "node" in location
+		? { directory: location.directory }
+		: { workspaceId: location.id, ...(expectedRealPath ? { expectedRealPath } : {}), ...(preview ? { preview } : {}) };
 }
 
 /** Reads `length` bytes of one file from `offset`. */
@@ -331,9 +377,9 @@ export async function downloadFile(
 	expectedRealPath?: string,
 	preview = false,
 ): Promise<void> {
-	let read: ReadBytes;
+	let current: TransferConnection["current"];
 	try {
-		read = fileBytesReader(store, location, path, expectedRealPath, preview);
+		current = locationClient(store, location);
 	} catch (error) {
 		store.toast("error", transferErrorMessage(error));
 		return;
@@ -349,21 +395,20 @@ export async function downloadFile(
 	if (!sink) return;
 	const key = "node" in location ? hostTransferKey(location.node) : location.id;
 	const item = transfers.add({ kind: "download", workspaceId: key, path, name, state: "running" });
+	const connection = transfers.controls(item.id, current);
+	const read = transferReader(connection, fileLocation(location, expectedRealPath, preview), path);
 	let offset = 0;
-	let version: string | undefined;
 	try {
 		for (;;) {
-			if (transfers.isCancelled(item.id)) throw new CancelledError();
 			const chunk = await read(offset, TRANSFER_CHUNK_BYTES);
-			const stamp = `${chunk.size}@${chunk.modifiedAt}`;
-			if (version !== undefined && stamp !== version) throw new Error("文件在下载过程中被修改，请重新下载");
-			version = stamp;
+			await transfers.checkpoint(item.id);
 			if (chunk.data) await sink.write(chunk.data);
 			offset += base64Bytes(chunk.data);
 			transfers.update(item.id, { total: chunk.size, done: offset });
 			if (chunk.eof) break;
 		}
-		if (transfers.isCancelled(item.id)) throw new CancelledError();
+		await transfers.checkpoint(item.id);
+		transfers.update(item.id, { cancellable: false });
 		const savedTo = (await sink.finish()) ?? sink.path;
 		transfers.update(item.id, { state: "done", ...(savedTo ? { savedTo } : {}) });
 		store.toast("info", savedTo ? `已下载「${name}」到 ${savedTo}` : `已下载「${name}」`);
@@ -385,9 +430,9 @@ export async function uploadFiles(
 	ask: (question: OverwriteQuestion) => Promise<OverwriteAnswer>,
 ): Promise<void> {
 	if (!items.length) return;
-	let client: PierClient;
+	let current: TransferConnection["current"];
 	try {
-		client = transferClient(store, location);
+		current = locationClient(store, location);
 	} catch (error) {
 		store.toast("error", transferErrorMessage(error));
 		return;
@@ -411,20 +456,28 @@ export async function uploadFiles(
 			continue;
 		}
 		transfers.update(transfer.id, { state: "running" });
-		let uploadId: string | undefined;
+		const connection = transfers.controls(transfer.id, current);
+		let committing = false;
+		const upload = (overwrite: boolean) =>
+			uploadBlob(connection, fileLocation(location), item.path, item.file, {
+				overwrite,
+				onProgress: (done) => transfers.update(transfer.id, { done }),
+				onCommitting: () => {
+					committing = true;
+					transfers.update(transfer.id, { cancellable: false });
+				},
+			});
 		try {
-			const start = (overwrite: boolean) => {
-				const params = { path: item.path, size: item.file.size, ...(overwrite ? { overwrite: true } : {}) };
-				return "node" in location
-					? client.request("host.uploadStart", { directory: location.directory, ...params })
-					: client.request("workspace.uploadStart", { workspaceId: location.id, ...params });
-			};
-			let started: Awaited<ReturnType<typeof start>>;
 			try {
-				started = await start(always === "overwrite");
+				await upload(always === "overwrite");
 			} catch (error) {
-				const kind = (error as PierProtocolError).data as { kind?: string } | undefined;
-				if (!(error instanceof PierProtocolError) || error.code !== "CONFLICT" || kind?.kind !== "file") throw error;
+				if (
+					committing ||
+					!(error instanceof PierProtocolError) ||
+					error.code !== "CONFLICT" ||
+					(error.data as { kind?: string } | undefined)?.kind !== "file"
+				)
+					throw error;
 				let choice = always;
 				if (!choice) {
 					const answer = await ask({ path: item.path, more: index < queued.length - 1 });
@@ -440,22 +493,10 @@ export async function uploadFiles(
 					continue;
 				}
 				if (transfers.isCancelled(transfer.id)) throw new CancelledError();
-				started = await start(true);
+				await upload(true);
 			}
-			uploadId = started.uploadId;
-			await sendUploadChunks(
-				client,
-				started,
-				item.file,
-				(done) => transfers.update(transfer.id, { done }),
-				() => transfers.isCancelled(transfer.id),
-			);
-			if (transfers.isCancelled(transfer.id)) throw new CancelledError();
-			await client.request("workspace.uploadFinish", { uploadId });
-			uploadId = undefined;
 			transfers.update(transfer.id, { state: "done", done: item.file.size });
 		} catch (error) {
-			if (uploadId) void client.request("workspace.uploadCancel", { uploadId }).catch(() => {});
 			if (error instanceof CancelledError) transfers.update(transfer.id, { state: "cancelled" });
 			else if (error instanceof PierProtocolError && error.code === "CONFLICT") {
 				const kind = (error.data as { kind?: string } | undefined)?.kind;
@@ -515,6 +556,8 @@ async function runWorkspacePaste(
 		store.toast("error", transferErrorMessage(error));
 		return;
 	}
+	const from = fileConnection(store, store.nodeOf(sourceWorkspaceId), source);
+	const to = fileConnection(store, store.nodeOf(destinationWorkspace.id), destination);
 	const queued = clipboard.entries.map((entry) => {
 		const path = childPath(destinationDir, entry.name);
 		return {
@@ -552,8 +595,8 @@ async function runWorkspacePaste(
 					);
 				} else {
 					await copyBetweenHosts(
-						source,
-						destination,
+						transfers.controls(item.transfer.id, from),
+						transfers.controls(item.transfer.id, to),
 						sourceWorkspaceId,
 						destinationWorkspace.id,
 						item.entry.path,
@@ -641,8 +684,8 @@ async function runWorkspacePaste(
 
 /** Stream one regular file; only delete a moved source if its last-read version still exists. */
 async function copyBetweenHosts(
-	source: PierClient,
-	destination: PierClient,
+	source: TransferConnection,
+	destination: TransferConnection,
 	sourceWorkspaceId: string,
 	destinationWorkspaceId: string,
 	sourcePath: string,
@@ -651,62 +694,37 @@ async function copyBetweenHosts(
 	transferId: number,
 	move: boolean,
 ): Promise<void> {
-	let uploadId: string | undefined;
-	try {
-		let chunk = await source.request("workspace.readBytes", {
-			workspaceId: sourceWorkspaceId,
-			path: sourcePath,
-			offset: 0,
-			length: TRANSFER_CHUNK_BYTES,
-		});
-		const version = `${chunk.size}@${chunk.modifiedAt}`;
-		const expectedModifiedAt = chunk.modifiedAt;
-		const expectedSize = chunk.size;
-		const started = await destination.request("workspace.uploadStart", {
-			workspaceId: destinationWorkspaceId,
-			path: destinationPath,
-			size: chunk.size,
-			overwrite,
-		});
-		uploadId = started.uploadId;
-		let offset = 0;
-		for (;;) {
-			if (transfers.isCancelled(transferId)) throw new CancelledError();
-			if (`${chunk.size}@${chunk.modifiedAt}` !== version) throw new Error("源文件在传输过程中被修改，请重试");
-			if (chunk.data) {
-				const result = await destination.request("workspace.uploadChunk", { uploadId, offset, data: chunk.data });
-				const next = offset + base64Bytes(chunk.data);
-				if (result.received !== next) throw new Error("目标电脑收到的字节数不一致，请重试");
-				offset = next;
-			}
-			transfers.update(transferId, { total: chunk.size, done: offset });
-			if (chunk.eof) break;
-			if (!chunk.data) throw new Error("读取源文件失败，请重试");
-			chunk = await source.request("workspace.readBytes", {
+	const read = transferReader(source, { workspaceId: sourceWorkspaceId }, sourcePath);
+	const first = await read(0, TRANSFER_CHUNK_BYTES);
+	const { size, modifiedAt } = first;
+	transfers.update(transferId, { total: size });
+	await uploadChunks(destination, {
+		location: { workspaceId: destinationWorkspaceId },
+		path: destinationPath,
+		size,
+		overwrite,
+		chunkBytes: TRANSFER_CHUNK_BYTES,
+		read: async (offset, length) => {
+			if (!offset && base64Bytes(first.data) <= length) return first.data;
+			return (await read(offset, length)).data;
+		},
+		onProgress: (done) => transfers.update(transferId, { done }),
+		onCommitting: () => transfers.update(transferId, { cancellable: false }),
+	});
+	if (move) {
+		try {
+			// Never replay a deletion whose response may have been lost.
+			const client = source.current();
+			if (!client) throw new Error("主机未连接");
+			await client.request("workspace.deletePath", {
 				workspaceId: sourceWorkspaceId,
 				path: sourcePath,
-				offset,
-				length: Math.min(TRANSFER_CHUNK_BYTES, started.chunkBytes),
+				expectedModifiedAt: modifiedAt,
+				expectedSize: size,
 			});
+		} catch (error) {
+			throw new Error(`文件已复制，但删除源文件失败：${transferErrorMessage(error)}`);
 		}
-		if (transfers.isCancelled(transferId)) throw new CancelledError();
-		transfers.update(transferId, { cancellable: false });
-		await destination.request("workspace.uploadFinish", { uploadId });
-		uploadId = undefined;
-		if (move) {
-			try {
-				await source.request("workspace.deletePath", {
-					workspaceId: sourceWorkspaceId,
-					path: sourcePath,
-					expectedModifiedAt,
-					expectedSize,
-				});
-			} catch (error) {
-				throw new Error(`文件已复制，但删除源文件失败：${transferErrorMessage(error)}`);
-			}
-		}
-	} finally {
-		if (uploadId) await destination.request("workspace.uploadCancel", { uploadId }).catch(() => {});
 	}
 }
 

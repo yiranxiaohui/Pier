@@ -14,7 +14,7 @@ import type { PierClient } from "@pier/client";
 import { PierProtocolError, type WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MAX_READ_BYTES, readWorkspaceBytes } from "../src/workspace-files.ts";
-import { MAX_UPLOAD_CHUNK_BYTES, WorkspaceUploads } from "../src/workspace-uploads.ts";
+import { MAX_UPLOAD_CHUNK_BYTES, MAX_UPLOADS_PER_CONNECTION, WorkspaceUploads } from "../src/workspace-uploads.ts";
 import { startTestHost, type TestHost } from "./helpers.ts";
 
 async function expectCode(promise: Promise<unknown>, code: string): Promise<PierProtocolError> {
@@ -160,6 +160,80 @@ describe("WorkspaceUploads", () => {
 		expect(readdirSync(root).sort()).toEqual(["exists.txt", "out"]);
 	});
 
+	it("requires the same paired device, key and destination to take over a partial upload", async () => {
+		const resume = { peer: "device:a", key: "a".repeat(22) };
+		const first = await uploads.start("c1", root, "exists.txt", 5, true, resume);
+		const { uploadId } = first;
+		// No reply to the start request. Retrying it must reuse the original temp file.
+		expect(await uploads.start("c2", root, "exists.txt", 5, true, resume)).toEqual(first);
+		await uploads.chunk("c2", uploadId, 0, b64("ab"));
+		uploads.connectionClosed("c2");
+		expect(uploads.count).toBe(1);
+		await expectCode(uploads.chunk("c2", uploadId, 2, b64("c")), "NOT_FOUND");
+		expect(readFileSync(join(root, "exists.txt"), "utf8")).toBe("old");
+		const next = { ...resume, uploadId };
+		for (const wrong of [{ peer: "local" }, { peer: "device:b" }, { key: "b".repeat(22) }]) {
+			await expectCode(uploads.start("c3", root, "exists.txt", 5, true, { ...next, ...wrong }), "NOT_FOUND");
+		}
+		await expectCode(uploads.start("c3", root, "different", 5, true, next), "CONFLICT");
+		await expectCode(uploads.start("c3", outside, "exists.txt", 5, true, next), "CONFLICT");
+		await expectCode(uploads.start("c3", root, "exists.txt", 6, true, next), "CONFLICT");
+		await expectCode(uploads.start("c3", root, "exists.txt", 5, false, next), "CONFLICT");
+		await expectCode(uploads.chunk("c3", uploadId, 2, b64("c")), "NOT_FOUND");
+		expect(await uploads.start("c3", root, "exists.txt", 5, true, next)).toMatchObject({ uploadId, received: 2 });
+		await expectCode(uploads.chunk("c2", uploadId, 2, b64("c")), "NOT_FOUND");
+		expect(await uploads.cancel("c2", uploadId)).toEqual({ cancelled: false });
+		await uploads.chunk("c3", uploadId, 2, b64("cde"));
+		const finished = await uploads.finish("c3", uploadId);
+		expect(readFileSync(join(root, "exists.txt"), "utf8")).toBe("abcde");
+		// A reconnected client must be able to confirm the commit without replacing a newer file.
+		expect(await uploads.start("c4", root, "exists.txt", 5, true, next)).toMatchObject({ finished, received: 5 });
+		writeFileSync(join(root, "exists.txt"), "changed");
+		await expectCode(uploads.start("c4", root, "exists.txt", 5, true, next), "CONFLICT");
+		expect(readFileSync(join(root, "exists.txt"), "utf8")).toBe("changed");
+		expect(uploads.count).toBe(0);
+		expect(readdirSync(root).sort()).toEqual(["exists.txt", "out"]);
+	});
+
+	it("expires disconnected uploads and never silently starts over with an expired ID", async () => {
+		const idle = new WorkspaceUploads({ idleMs: 30 });
+		const resume = { peer: "local", key: "a".repeat(22) };
+		const { uploadId } = await idle.start("c1", root, "partial", 4, false, resume);
+		await idle.chunk("c1", uploadId, 0, b64("ab"));
+		idle.connectionClosed("c1");
+		expect(idle.count).toBe(1);
+		await new Promise((resolve) => setTimeout(resolve, 90));
+		await expectCode(idle.start("c2", root, "partial", 4, false, { ...resume, uploadId }), "NOT_FOUND");
+		expect(readdirSync(root).sort()).toEqual(["exists.txt", "out"]);
+		await idle.shutdown();
+	});
+
+	it("keeps pending and disconnected uploads within the device limit, allowing resume when full", async () => {
+		const start = (n: number) =>
+			uploads.start(`c${n}`, root, `file-${n}`, 1, false, { peer: "device:a", key: String(n).padStart(22, "0") });
+		const pending = Array.from({ length: MAX_UPLOADS_PER_CONNECTION }, (_, n) => start(n));
+		await expectCode(start(9), "CONFLICT");
+		const opened = await Promise.all(pending);
+		for (const n of opened.keys()) uploads.connectionClosed(`c${n}`);
+		await expectCode(start(9), "CONFLICT");
+		expect(await start(0)).toEqual(opened[0]);
+		expect(uploads.count).toBe(MAX_UPLOADS_PER_CONNECTION);
+	});
+
+	it("does not let a reconnect race a chunk write or an in-flight finish", async () => {
+		const resume = { peer: "device:a", key: "a".repeat(22) };
+		const { uploadId } = await uploads.start("c1", root, "busy", 1, false, resume);
+		const reconnect = () => uploads.start("c2", root, "busy", 1, false, { ...resume, uploadId });
+		const writing = uploads.chunk("c1", uploadId, 0, b64("x"));
+		expect((await expectCode(reconnect(), "CONFLICT")).data).toEqual({ reason: "UPLOAD_BUSY" });
+		await writing;
+		const finishing = uploads.finish("c1", uploadId);
+		expect((await expectCode(reconnect(), "CONFLICT")).data).toEqual({ reason: "UPLOAD_BUSY" });
+		expect(await uploads.cancel("c1", uploadId)).toEqual({ cancelled: false });
+		const finished = await finishing;
+		expect(await reconnect()).toMatchObject({ finished });
+	});
+
 	it("expires idle uploads", async () => {
 		const idle = new WorkspaceUploads({ idleMs: 20 });
 		await idle.start("c1", root, "idle.txt", 5);
@@ -222,6 +296,22 @@ describe("workspace transfers over the protocol", () => {
 		for (let i = 0; i < 50 && readdirSync(t.workspaceDir).length; i++) {
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		}
+		expect(readdirSync(t.workspaceDir)).toEqual([]);
+	});
+
+	it("reattaches a workspace upload on a replacement connection and cleans up on explicit cancel", async () => {
+		const params = { workspaceId: workspace.id, path: "resume.txt", size: 4, resume: { key: "x".repeat(22) } };
+		const { uploadId } = await client.request("workspace.uploadStart", params);
+		await client.request("workspace.uploadChunk", { uploadId, offset: 0, data: b64("pi") });
+		client.close();
+		const next = await t.connect();
+		expect(
+			await next.request("workspace.uploadStart", { ...params, resume: { ...params.resume, uploadId } }),
+		).toMatchObject({
+			uploadId,
+			received: 2,
+		});
+		expect(await next.request("workspace.uploadCancel", { uploadId })).toEqual({ cancelled: true });
 		expect(readdirSync(t.workspaceDir)).toEqual([]);
 	});
 });

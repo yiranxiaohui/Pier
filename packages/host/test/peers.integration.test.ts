@@ -10,7 +10,14 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CLOSE_DEVICE_REVOKED, PierClient, pairWithHost, type WebSocketLike } from "@pier/client";
+import {
+	CLOSE_DEVICE_REVOKED,
+	PierClient,
+	pairWithHost,
+	transferReader,
+	uploadChunks,
+	type WebSocketLike,
+} from "@pier/client";
 import { formatPairingUri, generateKeyPair, keyFingerprint, parsePairingUri } from "@pier/crypto";
 import {
 	type EventFrame,
@@ -20,7 +27,7 @@ import {
 	type SessionSnapshot,
 	type WorkspaceInfo,
 } from "@pier/protocol";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { CLOSE_PEER_UNKNOWN, CLOSE_PEER_UNREACHABLE } from "../src/peers/peers.ts";
 import { fauxAssistantMessage, noisePng, Recorder, startTestHost, type TestHost, TOKEN } from "./helpers.ts";
@@ -137,6 +144,57 @@ describe("computer-to-computer (peers)", () => {
 			"BAD_REQUEST",
 		);
 		expect((await client.request("workspace.list")).workspaces).toEqual([bWorkspace]);
+	});
+
+	it("resumes both directions when an address edit closes the peer proxy", async () => {
+		const peer = await pair();
+		const remote = viaA(peer.id);
+		await remote.connect();
+		const sent = vi.spyOn(remote, "request");
+		const connection = { current: () => remote };
+		const location = { directory: b.workspaceDir };
+		const path = "resumed.bin";
+		const bytes = Buffer.from([0, 255, 128, 17, 42, 0, 37]);
+		const changeAddresses = async (addresses: string[]) => {
+			const dropped = new Promise<void>((resolve) => {
+				const off = remote.onState((state) => {
+					if (state !== "reconnecting") return;
+					off();
+					resolve();
+				});
+			});
+			await aDesktop.request("peer.update", { peerId: peer.id, addresses });
+			await dropped;
+		};
+		const original = remote.connectionId;
+		await uploadChunks(connection, {
+			location,
+			path,
+			size: bytes.length,
+			chunkBytes: 3,
+			read: async (offset, length) => {
+				if (offset === 3) {
+					expect(existsSync(join(b.workspaceDir, path))).toBe(false);
+					await changeAddresses([...peer.addresses, "127.0.0.1:1"]);
+				}
+				return bytes.subarray(offset, offset + length).toString("base64");
+			},
+		});
+		expect(remote.connectionId).not.toBe(original);
+		expect(readFileSync(join(b.workspaceDir, path))).toEqual(bytes);
+		const read = transferReader(connection, location, path);
+		const first = await read(0, 3);
+		const before = remote.connectionId;
+		await changeAddresses(peer.addresses);
+		const rest = await read(3, 4);
+		expect(remote.connectionId).not.toBe(before);
+		expect(Buffer.concat([Buffer.from(first.data, "base64"), Buffer.from(rest.data, "base64")])).toEqual(bytes);
+		const offsets = (method: string) =>
+			sent.mock.calls.flatMap(([name, params]) =>
+				name === method && params && "offset" in params ? [params.offset] : [],
+			);
+		expect(offsets("workspace.uploadChunk")).toEqual([0, 3, 6]);
+		expect(offsets("host.readBytes")).toEqual([0, 3]);
 	});
 
 	it("manages files in unregistered directories of the paired host", async () => {

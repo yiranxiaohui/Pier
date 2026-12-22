@@ -123,6 +123,8 @@ import { SshAddParamsSchema, type SshAddResult } from "./ssh.ts";
 import type { UsageStats } from "./usage.ts";
 
 const Id = z.string().min(1).max(256);
+/** One random key per logical upload. After the first reply, require that exact upload (1.93). */
+const UploadResume = z.object({ key: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/), uploadId: Id.optional() });
 /** Repository-relative paths for `git.*` (1.28). */
 const GitPaths = z.array(z.string().min(1).max(4096)).min(1).max(20_000);
 /** A branch name for `git.*`; Git checks the rest of its rules. */
@@ -281,12 +283,13 @@ export const MethodParamsSchemas = {
 			.min(1)
 			.max(4 * 1024 * 1024),
 	}),
-	/** Continue this connection-owned upload with workspace.uploadChunk / Finish / Cancel. */
+	/** Continue using workspace.uploadChunk / Finish / Cancel. Repeat with resume to reattach (1.93). */
 	"host.uploadStart": z.object({
 		directory: z.string().min(1).max(4096),
 		path: z.string().min(1).max(4096),
 		size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 		overwrite: z.boolean().optional(),
+		resume: UploadResume.optional(),
 	}),
 	/**
 	 * Manage files in host directories outside registered workspaces (1.58), with the same rules as
@@ -429,6 +432,7 @@ export const MethodParamsSchemas = {
 		path: z.string().min(1).max(4096),
 		size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 		overwrite: z.boolean().optional(),
+		resume: UploadResume.optional(),
 	}),
 	/** Append base64 `data` at `offset` (the bytes received so far) to an upload (1.21). */
 	"workspace.uploadChunk": z.object({
