@@ -172,7 +172,7 @@ Pier/
 - **设备身份**：每台手机生成 Ed25519 / X25519 密钥对，私钥存 `expo-secure-store`；Host 同样持有长期密钥，保存在 `~/.pier/`（权限 0600），后续可迁移到系统钥匙串。
 - **配对流程**：
   1. 桌面 UI 调用 `pairing.start`，Host 生成一次性配对码（有效期 5 分钟、仅可使用一次）。
-  2. 桌面显示二维码：`pier://pair?v=1&host=<hostId>&pk=<hostPubKey>&addr=<ip:port,...>&relay=<url?>&code=<pairingCode>`。
+  2. 桌面显示二维码：`pier://pair?v=2&d=<加密内容>`，内含 hostId、主机名、Host 公钥、候选地址、中继地址和配对码（见 `docs/security.md` §4.1）。
   3. 手机扫码 → Noise XX 握手，校验 Host 公钥与二维码一致 → 提交配对码与设备公钥、设备名。
   4. 桌面弹窗确认"允许 <设备名> 连接" → Host 登记设备。
 - **后续连接**：Noise IK（手机已知 Host 公钥），双向认证 + 前向保密；未登记设备一律拒绝。

@@ -11,6 +11,7 @@
 	},
 	"references": [
 		{ "path": "../../packages/protocol" },
+		{ "path": "../../packages/crypto" },
 		{ "path": "../../packages/client" },
 		{ "path": "../../packages/chat-state" }
 	],

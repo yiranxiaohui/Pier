@@ -8,6 +8,7 @@ import {
 	chachaNonce,
 	formatPairingUri,
 	fromBase64,
+	fromBase64Url,
 	fromHex,
 	generateKeyPair,
 	Handshake,
@@ -20,6 +21,7 @@ import {
 	runChannelBenchmark,
 	type SecureTransport,
 	toBase64,
+	toBase64Url,
 	toHex,
 	utf8Decode,
 	utf8DecodeJs,
@@ -281,7 +283,7 @@ describe("pairing URI", () => {
 
 	it("round-trips", () => {
 		const uri = formatPairingUri(info);
-		expect(uri.startsWith("pier://pair?v=1&")).toBe(true);
+		expect(uri).toMatch(/^pier:\/\/pair\?v=2&d=[\w-]+$/);
 		const parsed = parsePairingUri(uri);
 		expect(parsed.hostName).toBe(info.hostName);
 		expect(parsed.addresses).toEqual(info.addresses);
@@ -292,8 +294,54 @@ describe("pairing URI", () => {
 	it("rejects invalid codes with readable errors", () => {
 		expect(() => parsePairingUri("https://example.com")).toThrow(PairingUriError);
 		expect(() => parsePairingUri(formatPairingUri({ ...info, addresses: [] }))).toThrow(/address/);
-		expect(() => parsePairingUri(formatPairingUri(info).replace("v=1", "v=9"))).toThrow(/version/);
-		expect(() => parsePairingUri(formatPairingUri({ ...info, hostPublicKey: new Uint8Array(5) }))).toThrow(/key/);
+		expect(() => parsePairingUri(formatPairingUri(info).replace("v=2", "v=9"))).toThrow(/version/);
+		expect(() => formatPairingUri({ ...info, hostPublicKey: new Uint8Array(5) })).toThrow(/key/);
+	});
+
+	it("shows none of its contents and encrypts every link afresh", () => {
+		const uri = formatPairingUri({ ...info, hostName: "workstation", relays: ["wss://relay.example.com"] });
+		const data = fromBase64Url(uri.slice(uri.indexOf("&d=") + 3));
+		for (const visible of [uri, decodeURIComponent(uri), Buffer.from(data).toString("latin1")]) {
+			for (const secret of [info.hostId, "workstation", "192.168.1.20", "relay.example.com", info.code]) {
+				expect(visible).not.toContain(secret);
+			}
+		}
+		expect(Buffer.from(data).includes(Buffer.from(info.hostPublicKey))).toBe(false);
+		expect(formatPairingUri(info)).not.toBe(formatPairingUri(info));
+	});
+
+	it("keeps every kind of host id, name, address and relay unchanged", () => {
+		const odd = {
+			...info,
+			hostId: "0B7F0E8E-1111-2222-3333-444455556666",
+			hostName: "名".repeat(100),
+			addresses: ["10.0.0.1:65535", "010.0.0.1:7433", "1.2.3.4.5:80", "300.1.1.1:80", "mac.local:7433", "[::1]:1"],
+			relays: [`wss://relay.example.com/${"p".repeat(300)}`, "ws://10.0.0.5:7480"],
+		};
+		expect(parsePairingUri(formatPairingUri(odd))).toEqual(odd);
+		expect(parsePairingUri(formatPairingUri({ ...info, hostId: "h1" })).hostId).toBe("h1");
+	});
+
+	it("rejects damaged or truncated links", () => {
+		const uri = formatPairingUri(info);
+		const start = uri.indexOf("&d=") + 3;
+		for (const at of [start, start + 40, uri.length - 10]) {
+			const damaged = `${uri.slice(0, at)}${uri[at] === "A" ? "B" : "A"}${uri.slice(at + 1)}`;
+			expect(() => parsePairingUri(damaged)).toThrow(/damaged/);
+		}
+		for (const bad of [uri.slice(0, -8), uri.slice(0, start), uri.slice(0, start - 3), `${uri}&d=%%`]) {
+			expect(() => parsePairingUri(bad)).toThrow(PairingUriError);
+		}
+	});
+
+	it("still reads the plain links of older hosts", () => {
+		const pk = toBase64Url(info.hostPublicKey);
+		const query = `name=${encodeURIComponent(info.hostName)}&addr=${encodeURIComponent(info.addresses.join(","))}`;
+		const relay = encodeURIComponent("wss://relay.example.com");
+		const uri = `pier://pair?v=1&host=${info.hostId}&pk=${pk}&${query}&relay=${relay}&code=${info.code}`;
+		expect(parsePairingUri(uri)).toEqual({ ...info, relays: ["wss://relay.example.com"] });
+		expect(() => parsePairingUri(uri.replace(pk, "AAAA"))).toThrow(/key/);
+		expect(() => parsePairingUri(uri.replace(`&code=${info.code}`, ""))).toThrow(/incomplete/);
 	});
 });
 

@@ -9,7 +9,7 @@ beforeEach(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem: (
 afterEach(() => vi.unstubAllGlobals());
 
 const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
-const code = { uri: "pier://pair?v=1&host=peer", expiresAt, addresses: ["10.0.0.2:7433"], relays: [] };
+const code = { uri: "pier://pair?v=2&d=peer", expiresAt, addresses: ["10.0.0.2:7433"], relays: [] };
 
 const status = (patch: Partial<RemoteAccessStatus>): RemoteAccessStatus => ({
 	enabled: true,

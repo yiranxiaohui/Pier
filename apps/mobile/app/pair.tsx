@@ -1,4 +1,5 @@
 import type { PairingPhase } from "@pier/client";
+import { parsePairingUri } from "@pier/crypto";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -28,7 +29,8 @@ type Phase =
 
 /** Rebuild the pairing link when the app was opened through a `pier://pair?...` deep link. */
 function uriFromParams(params: Record<string, string | string[] | undefined>): string | undefined {
-	if (!params.code || !params.pk) return undefined;
+	// `d`: encrypted link; `code` and `pk`: links from older computers.
+	if (!params.d && !(params.code && params.pk)) return undefined;
 	const query = Object.entries(params)
 		.filter(([k, v]) => typeof v === "string" && k !== "from")
 		.map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`)
@@ -52,9 +54,8 @@ export default function Pair() {
 		async (uri: string) => {
 			if (busy.current) return;
 			busy.current = true;
-			const hostName = /[?&]name=([^&]*)/.exec(uri)?.[1];
-			setPhase({ kind: "busy", phase: "connecting", ...(hostName ? { hostName: decodeURIComponent(hostName) } : {}) });
 			try {
+				setPhase({ kind: "busy", phase: "connecting", hostName: parsePairingUri(uri).hostName });
 				const hostId = await store.pair(uri, (next) =>
 					setPhase((current) => (current.kind === "busy" ? { ...current, phase: next } : current)),
 				);

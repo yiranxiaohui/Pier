@@ -1,3 +1,4 @@
+import { parsePairingUri } from "@pier/crypto";
 import {
 	addressPort,
 	type ConnectionRouteKind,
@@ -483,15 +484,15 @@ function PairingLinkForm({ onClose, onBusyChange }: { onClose: () => void; onBus
 	const [error, setError] = useState<string | undefined>();
 	useEffect(() => onBusyChange(busy), [busy, onBusyChange]);
 	const trimmed = link.trim();
-	const target = (() => {
-		const query = /^pier:\/\/pair\/?\?(.*)$/i.exec(trimmed)?.[1];
-		if (!query) return undefined;
+	const target = useMemo(() => {
+		if (!/^pier:\/\/pair\/?\?/i.test(trimmed)) return undefined;
 		try {
-			return new URLSearchParams(query).get("name") || "那台电脑";
+			return parsePairingUri(trimmed).hostName;
 		} catch {
-			return undefined;
+			// Still submittable: the host answers with what is wrong with the link.
+			return "那台电脑";
 		}
-	})();
+	}, [trimmed]);
 	const submit = async () => {
 		if (!trimmed || busy) return;
 		setBusy(true);
@@ -519,7 +520,7 @@ function PairingLinkForm({ onClose, onBusyChange }: { onClose: () => void; onBus
 				<textarea
 					className="add-peer-link mono"
 					rows={3}
-					placeholder="pier://pair?v=1&host=…"
+					placeholder="pier://pair?v=2&d=…"
 					value={link}
 					disabled={busy}
 					onChange={(e) => {

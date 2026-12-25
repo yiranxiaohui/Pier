@@ -141,7 +141,7 @@ describe("selected host settings UI", () => {
 
 		state.peerPairings = {
 			peer: {
-				uri: "pier://pair?v=1&host=remote-marker",
+				uri: "pier://pair?v=2&d=remote-marker",
 				expiresAt: remote.pairingExpiresAt,
 				addresses: ["10.0.0.42:7444"],
 				relays: ["wss://relay.test"],

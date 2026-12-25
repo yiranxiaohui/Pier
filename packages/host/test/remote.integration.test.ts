@@ -13,6 +13,7 @@ import {
 	ChannelError,
 	ConnectInitiator,
 	type FrameCompression,
+	formatPairingUri,
 	generateKeyPair,
 	type KeyPair,
 	keyFingerprint,
@@ -433,7 +434,7 @@ describe("remote access", () => {
 
 	it("rejects wrong, reused and declined pairing codes", async () => {
 		const { uri } = await desktop.request("pairing.start");
-		const wrong = uri.replace(/code=[^&]+/, "code=wrong-code");
+		const wrong = formatPairingUri({ ...parsePairingUri(uri), code: "wrong-code" });
 		await expect(pair(generateKeyPair(), () => undefined, wrong)).rejects.toMatchObject({ code: "PAIRING_INVALID" });
 
 		// The real code still works once, then it is used up.
@@ -454,7 +455,7 @@ describe("remote access", () => {
 
 	it("invalidates the pairing code after repeated wrong guesses", async () => {
 		const { uri } = await desktop.request("pairing.start");
-		const wrong = uri.replace(/code=[^&]+/, "code=guess");
+		const wrong = formatPairingUri({ ...parsePairingUri(uri), code: "guess" });
 		for (let i = 0; i < 5; i++) {
 			await expect(pair(generateKeyPair(), () => undefined, wrong)).rejects.toMatchObject({
 				code: "PAIRING_INVALID",

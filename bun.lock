@@ -20,6 +20,7 @@
         "@fontsource-variable/noto-sans-sc": "^5.3.1",
         "@pier/chat-state": "workspace:*",
         "@pier/client": "workspace:*",
+        "@pier/crypto": "workspace:*",
         "@pier/protocol": "workspace:*",
         "@tauri-apps/api": "^2.12.0",
         "@tauri-apps/plugin-clipboard-manager": "^2.5.0",

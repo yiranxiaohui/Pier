@@ -1,3 +1,4 @@
+import { formatPairingUri } from "@pier/crypto";
 import { encode } from "uqr";
 import { afterEach, describe, expect, it } from "vitest";
 import { pairingRows } from "../src/cli-pairing.ts";
@@ -6,7 +7,14 @@ import { displayWidth, setColorLevel, stripAnsi } from "../src/cli-style.ts";
 
 // Synthetic, non-secret link with several addresses, a relay and a Unicode host name.
 const pairing = {
-	uri: `pier://pair?v=1&host=00000000-0000-4000-8000-000000000000&name=${encodeURIComponent("测试电脑")}&pk=${"A".repeat(43)}&addr=172.20.0.1%3A7433%2C10.88.0.203%3A7433%2C172.18.0.1%3A7433&relay=wss%3A%2F%2Frelay.example.com&code=${"B".repeat(22)}`,
+	uri: formatPairingUri({
+		hostId: "00000000-0000-4000-8000-000000000000",
+		hostName: "测试电脑",
+		hostPublicKey: new Uint8Array(32),
+		addresses: ["172.20.0.1:7433", "10.88.0.203:7433", "172.18.0.1:7433", "192.168.1.20:7433"],
+		relays: ["wss://relay.example.com"],
+		code: "B".repeat(22),
+	}),
 	expiresAt: "2026-11-07T12:05:00.000Z",
 };
 
@@ -52,6 +60,10 @@ describe("CLI pairing output", () => {
 		const rows = pairingRows(pairing, 100, true);
 		expect(qrLines(rows).length).toBeGreaterThan(0);
 		expect(rows.join("\n")).not.toContain("\x1b");
+	});
+
+	it("shows the QR code of a link with four addresses and a relay in an 80-column terminal", () => {
+		expect(qrLines(pairingRows(pairing, 79, true)).length).toBeGreaterThan(0);
 	});
 
 	it("fits exactly, but falls back to an intact link instead of wrapping a QR code", () => {
