@@ -1,7 +1,7 @@
 {
 	"version": 1,
-	"updatedAt": "2026-12-22T09:14:56.035Z",
-	"source": "@earendil-works/pi-ai 1.11.0",
+	"updatedAt": "2026-12-26T08:50:23.202Z",
+	"source": "@earendil-works/pi-ai 1.12.0",
 	"models": [
 		{"provider":"anthropic","id":"claude-fable-5","cost":{"input":10,"output":50,"cacheRead":1,"cacheWrite":12.5}},
 		{"provider":"anthropic","id":"claude-fable-5-1","cost":{"input":10,"output":50,"cacheRead":0.25,"cacheWrite":12.5}},
@@ -89,7 +89,7 @@
 		{"provider":"google","id":"gemini-3.1-flash-lite-preview","cost":{"input":0.25,"output":1.5,"cacheRead":0.025,"cacheWrite":0}},
 		{"provider":"google","id":"gemini-3.1-pro-preview","cost":{"input":2,"output":12,"cacheRead":0.2,"cacheWrite":0,"tiers":[{"input":4,"output":18,"cacheRead":0.4,"cacheWrite":0,"inputTokensAbove":200000}]}},
 		{"provider":"google","id":"gemini-3.1-pro-preview-customtools","cost":{"input":2,"output":12,"cacheRead":0.2,"cacheWrite":0,"tiers":[{"input":4,"output":18,"cacheRead":0.4,"cacheWrite":0,"inputTokensAbove":200000}]}},
-		{"provider":"google","id":"gemini-3.5-flash","cost":{"input":1.5,"output":9,"cacheRead":0.15,"cacheWrite":0}},
+		{"provider":"google","id":"gemini-3.5-flash","cost":{"input":1.5,"output":7.5,"cacheRead":0.15,"cacheWrite":0}},
 		{"provider":"google","id":"gemini-3.5-flash-lite","cost":{"input":0.3,"output":2.5,"cacheRead":0.03,"cacheWrite":0}},
 		{"provider":"google","id":"gemini-3.6-flash","cost":{"input":1.5,"output":7.5,"cacheRead":0.15,"cacheWrite":0}},
 		{"provider":"google","id":"gemini-3.7-flash","cost":{"input":1.5,"output":7.5,"cacheRead":0.15,"cacheWrite":0}},
