@@ -730,9 +730,14 @@ export function Transcript({
 
 	const waitingForModel = isWaitingForModel(chat, items);
 	const running = chat.runState !== "idle" && chat.runState !== "inactive";
+	const transcriptScope = useMemo(() => {
+		if (!scope) return undefined;
+		const subagents = Object.values(chat.subagents ?? {});
+		return subagents.length ? { ...scope, subagents } : scope;
+	}, [scope, chat.subagents]);
 
 	return (
-		<SubagentScopeContext.Provider value={scope}>
+		<SubagentScopeContext.Provider value={transcriptScope}>
 			<TranscriptImagesContext.Provider value={loadImage}>
 				<MarkdownFiles workspaceId={workspaceId}>
 					<div
