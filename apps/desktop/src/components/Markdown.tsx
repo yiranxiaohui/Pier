@@ -65,17 +65,20 @@ export function CopyButton({
 	text,
 	label = "复制",
 	iconOnly,
+	disabled,
 }: {
 	/** The text, or a function that reads it when clicked (e.g. from an editor). */
 	text: string | (() => string);
 	label?: string;
 	iconOnly?: boolean;
+	disabled?: boolean;
 }) {
 	const [copied, setCopied] = useState(false);
 	return (
 		<button
 			type="button"
 			className={`copy-button${iconOnly ? " icon-only" : ""}${copied ? " copied" : ""}`}
+			disabled={disabled}
 			title={iconOnly ? label : undefined}
 			aria-label={iconOnly ? label : undefined}
 			onClick={() => {

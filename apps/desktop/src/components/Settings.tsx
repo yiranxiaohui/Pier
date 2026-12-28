@@ -130,7 +130,7 @@ const AGENT_PAGES: SectionDef[] = [
 		label: "Claude Code",
 		icon: IconClaudeCode,
 		keywords:
-			"claude code 官方账号代理 登录 proxy 配置 anthropic settings.json 配置文件 中转 base url api key token 令牌 模型 思考 权限 permissions 沙箱 mcp hooks 环境变量 env 代理 json 编辑",
+			"claude code 官方账号代理 登录 设置代理 安装 更新 下载线路 proxy 配置 anthropic settings.json 配置文件 中转 base url api key token 令牌 模型 思考 权限 permissions 沙箱 mcp hooks 环境变量 env 代理 json 编辑",
 		online: true,
 	},
 	{
@@ -138,7 +138,7 @@ const AGENT_PAGES: SectionDef[] = [
 		label: "Codex",
 		icon: IconCodex,
 		keywords:
-			"codex 官方账号代理 登录 proxy chatgpt 配置 openai config.toml toml 配置文件 服务商 model_providers 中转 base url api key 模型 思考 reasoning 审批 沙箱 sandbox 网页搜索 mcp profile 编辑",
+			"codex 官方账号代理 登录 设置代理 安装 更新 下载线路 proxy chatgpt 配置 openai config.toml toml 配置文件 服务商 model_providers 中转 base url api key 模型 思考 reasoning 审批 沙箱 sandbox 网页搜索 mcp profile 编辑",
 		online: true,
 	},
 	{
@@ -247,8 +247,8 @@ const PAGE_DESCRIPTIONS: Record<SettingsSection, string> = {
 	extensions: "发现与管理 pi 的扩展包，为 pi 的工作流程添加更多能力。",
 	resources: "统一管理 Agent 的技能与 MCP 服务器。",
 	pi: "安装或更新 pi，调整它的模型、工具与运行偏好。",
-	claude: "管理 Claude Code 的模型、权限与运行偏好。",
-	codex: "管理 Codex 的服务商、审批与运行偏好。",
+	claude: "管理 Claude Code 的账号登录、网络代理和运行设置。",
+	codex: "管理 Codex 的账号登录、网络代理和运行设置。",
 	opencode: "管理 OpenCode 的模型、服务商与权限。",
 	logs: "查看 Host 的运行记录，定位连接与启动问题。",
 	about: "了解 Pier，获取最新版本与更新信息。",

@@ -174,14 +174,13 @@ pi 不再内置在 Pier 中，也不再由 Pier 固定版本：和 Claude Code�
 
 **应用内安装与更新**：在「设置 → Agent 配置 → Claude Code / Codex → 安装与更新」点击「安装」或「更新到最新版本」，Pier 会下载官方最新原生程序、核对 SHA-256 并验证版本，无需访问官网下载安装包，也不需要先装 Node.js。支持 Windows、macOS、Linux 的 x64 / arm64，在选择其他电脑的设置时会安装到那台电脑上（需要协议 1.32）。「下载线路」可为每台电脑分别选择：Claude Code 支持官方（downloads.claude.ai）与 npmmirror 国内镜像，Codex 支持 GitHub 直连与 GHFast / GH-Proxy / GHProxy 加速；版本和 SHA-256 校验值仍从官方获取（需要协议 1.50）。下载缓慢时换一条线路，再点「切换线路重新下载」即可中止当前下载并按新线路重新开始。页面显示当前版本、下载进度和失败原因；断开客户端连接不会中止安装，重新打开页面可继续查看。Claude Code 的公共命令安装在 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`），程序保存在 `~/.local/share/claude/versions`。Codex 安装在 Codex 官方安装脚本（`install.sh` / `install.ps1`）使用的位置，与官方安装完全相同：发行包按版本保存在 `~/.codex/packages/standalone/releases/<版本>-<平台>`（设置了 `CODEX_HOME` 时在它下面），`current` 指向所选版本（Windows 上是目录联接 junction，不需要管理员权限），公共命令在 Unix 上是指向 `current/bin/codex` 的 `~/.local/bin/codex`，在 Windows 上是命令目录 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`（指向 `current\bin` 的联接）。Codex 因此把它认作官方独立安装：在终端运行 `codex update`（或接受 Codex 自己的更新提示）会运行官方安装程序，更新的就是这一份；Pier 与官方安装程序使用同一把安装锁（`install.lock`），不会同时改动。官方安装程序装好的 Codex，Pier 也直接沿用并在同一位置更新。Pier v0.3.29 及更早版本把 Codex 装在 `~/.local/share/codex`，Codex 不认识这个位置，`codex update` 会报「Could not detect the Codex installation method」；更新 Pier 后 Host 启动时会把那里正在使用的 Codex 复制到官方位置并改用它（不重新下载；官方位置已有同版本或更新的 Codex 时直接改用那一份），Windows 上同时从用户 `PATH` 去掉旧的 `%USERPROFILE%\.local\share\codex\current\bin`，之后重新打开终端即可。旧目录保留给仍在运行的 Codex，关闭所有 Codex 后可以删除 `~/.local/share/codex`。更早的 Pier 在 Windows 上把 Codex 的 `bin` 复制到 `%USERPROFILE%\.local\bin`，这些副本也会在迁移后删除（找不到同版本的完整发行包时，点「更新到最新版本」即可）。后台自动更新只更新 Pier 或 Codex 官方安装脚本装的 Codex，不会另装一份去覆盖用 npm、Homebrew 等方式安装的 Codex，它们请用各自的方式更新；手动点「安装」或「更新到最新版本」仍会安装到官方位置并放到 `PATH` 前面。安装会更新公共命令入口并把该目录放到用户 `PATH` 前面，重新打开终端后即可运行 `claude` / `codex`，退出 Pier 后仍可使用。Unix 更新 shell 配置（Bash、Zsh、Fish）；Windows 更新用户环境变量。已有配置、凭据和会话继续保留。旧版 `~/.pier/agents`（或 `PIER_DIR/agents`）安装仍可使用，点击「更新到最新版本」即可迁移，即使已是最新版也会迁移。显式设置的 `PIER_CLAUDE_PATH` / `PIER_CODEX_PATH` 仍优先，使用它们时需先移除环境变量才能改用公共安装。下载、验证或替换命令失败时保留旧版，安装成功无需重启 Pier。已有 Codex 会话沿用之前的进程，关闭这些会话后再创建会话使用新版；Windows 若提示程序被占用，请关闭对应 Agent 会话与外部终端中的 Agent 后重试。
 
-首次使用仍需要账号登录或配置接口；安装页提供可复制到这台电脑终端的登录命令，也可以在「个人中心」把接口配置到对应 Agent。
+安装后，在对应 Agent 的配置页点击「复制登录命令」，到所选电脑的终端运行并完成授权。使用 API Key 时，可以在「个人中心」为对应 Agent 配置接口。
 
-**官方账号代理**（协议 1.94）。在桌面端「设置 → Agent 配置 → Codex / Claude Code → 安装与更新」中分别填写代理地址，例如 `http://127.0.0.1:7890`，点击「保存」。每台电脑独立保存，配置远程主机时，`127.0.0.1` 指运行 Agent 的那台电脑。支持无需认证的 HTTP 和 HTTPS 代理，地址中不能带密码、路径或参数。
+**官方账号代理**（协议 1.94）。在桌面端「设置 → Agent 配置 → Codex / Claude Code」的「官方账号代理」一栏点击「设置代理」，分别填写地址，例如 `http://127.0.0.1:7890`，点击「保存代理」。每台电脑独立保存，配置远程主机时，`127.0.0.1` 指运行 Agent 的那台电脑。支持无需认证的 HTTP 和 HTTPS 代理，地址中不能带密码、路径或参数。
 
 - **登录**。保存后重新复制登录命令，在所选电脑的终端（Windows 用 PowerShell）运行。命令只为这次 CLI 登录设置代理。浏览器中的授权页面沿用浏览器自己的网络设置。已经登录的账号无需再次登录。
 - **使用**。保存后新建会话，或关闭后重新打开。Codex 使用内置 `openai` 服务商和 ChatGPT 账号时、Claude Code 使用 Claude 订阅账号时启用代理。已有 API Key、云链分组和自定义接口仍按原有网络设置连接。设置代理不会切换服务商或清除密钥。
-- **范围**。Pier 通过 HTTP 和 HTTPS 代理环境变量为对应的 Agent 进程分流。该进程启动的工具也可能继承这些变量。本机回环地址和 `.local` 直连。Pier 不修改系统代理、外部终端或 Agent 的全局配置文件。点击「移除代理」即可让后续会话沿用原网络。
-
+- **范围**。Pier 通过 HTTP 和 HTTPS 代理环境变量为对应的 Agent 进程分流。该进程启动的工具也可能继承这些变量。本机回环地址和 `.local` 直连。Pier 不修改系统代理、外部终端或 Agent 的全局配置文件。点击「编辑代理 → 移除代理」即可让后续会话沿用原网络。
 
 新建会话时，输入框下方的「Agent」选择框可以选择 pi、Claude Code 或 Codex（手机端点「新建」时选择）。Claude Code 与 Codex 使用电脑上安装的 CLI 和它们自己的登录、配置与会话目录，Pier 不需要另外配置模型或凭据：
 

@@ -5,7 +5,7 @@ import {
 	type AgentInstallRuntime,
 	type NodeRequirement,
 } from "@pier/protocol";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AGENT_CONFIG_META } from "../lib/agent-config.ts";
 import {
 	addDownloadSample,
@@ -18,7 +18,8 @@ import { agentInstallSourceInfo, readAgentInstallSource, saveAgentInstallSource 
 import { hostSpeaksMinor } from "../lib/settings-target.ts";
 import { useAppState, useSettingsTarget, useStore } from "../lib/store.tsx";
 import { AgentAccountSettings } from "./AgentAccountSettings.tsx";
-import { IconAlert, IconDownload, IconExternal, IconLoader, IconRefresh } from "./Icons.tsx";
+import { AgentIcon } from "./AgentIcons.tsx";
+import { IconAlert, IconChevronDown, IconDownload, IconExternal, IconLoader, IconRefresh } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
 import { Select } from "./Select.tsx";
 import { SettingRow, SettingsCard, SettingsGroup, Switch } from "./SettingsUi.tsx";
@@ -59,6 +60,8 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 	const [starting, setStarting] = useState(false);
 	const [savingAutoUpdate, setSavingAutoUpdate] = useState(false);
 	const [refresh, setRefresh] = useState(0);
+	const installPanelId = useId();
+	const [installOpen, setInstallOpen] = useState<boolean>();
 	// Recent byte counts of a running download, so the card can show its speed.
 	const samples = useRef<DownloadSample[]>([]);
 	const [rate, setRate] = useState<number>();
@@ -88,6 +91,7 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: switching computers or agents clears their previous status.
 	useEffect(() => {
 		setData(undefined);
+		setInstallOpen(undefined);
 		setError(undefined);
 		setLoadError(undefined);
 		setStarting(false);
@@ -191,202 +195,257 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 	const installedVersion = pi ? data?.installedVersion : undefined;
 	const canRestart = target.local && store.bridgeKind === "tauri";
 
-	return (
-		<SettingsGroup title="安装与更新">
-			<SettingsCard>
+	const accountSettings = (runtime === "codex" || runtime === "claude-code") && hostSpeaksMinor(target.hostInfo, 94);
+	const available = data?.agent.available;
+	const installError = !!(error || loadError || status?.state === "error");
+	const expanded = installOpen ?? (available === false || working || installError);
+	const computer = target.local ? "本机" : ` ${target.name} `;
+
+	function installDescription() {
+		if (pi) {
+			return supported
+				? `Pier 使用${computer}上你自己安装的 pi，与终端里的 pi 是同一份，版本由你管理。没有 pi 时运行 pi 的官方安装程序，已安装时运行 pi update；需要 Node.js 22.19 或更新版本及 npm。更新后重启 Pier Host 生效。`
+				: "这台电脑上的 Pier 内置了 pi，随 Pier 一起更新。更新 Pier 后可以改用自己安装的 pi。";
+		}
+		if (!supported) return "请先更新这台电脑上的 Pier，以支持应用内安装和更新。";
+		if (opencode) {
+			return `在${computer}安装 OpenCode 官方最新原生版本（OpenCode 1），无需 Node.js。放在 ~/.opencode/bin，与 OpenCode 官方安装脚本相同，Pier 与外部终端共用，也可以在终端用 opencode upgrade 更新；安装后请重新打开终端。`;
+		}
+		return available
+			? "Pier 与终端共用同一份程序。更新后请重新打开终端。"
+			: `在${computer}安装官方原生版本，无需 Node.js。安装后请重新打开终端。`;
+	}
+
+	const installTitle = data?.agent.available
+		? `${name}${data.agent.version ? ` v${data.agent.version}` : " · 已安装"}`
+		: data
+			? `${name}${data.agent.version ? ` v${data.agent.version} · 不可用` : " · 未安装"}`
+			: name;
+	const installRows = (
+		<>
+			<SettingRow
+				title={accountSettings ? (available ? "版本更新" : "安装程序") : installTitle}
+				description={installDescription()}
+			>
+				<button
+					type="button"
+					disabled={!supported || !target.online || !data || (busy && !switchable)}
+					onClick={() => void install()}
+				>
+					{busy && !switchable ? <IconLoader size={14} className="spin" /> : <IconDownload size={14} />}
+					{switchable
+						? "切换线路重新下载"
+						: busy
+							? downloading
+								? `正在下载${percent === undefined ? "…" : ` ${percent}%`}`
+								: "正在安装…"
+							: data?.agent.available
+								? "更新到最新版本"
+								: "安装"}
+				</button>
+				<button
+					type="button"
+					className="ghost icon"
+					title="重新检测版本"
+					disabled={!supported || !target.online || starting}
+					onClick={() => setRefresh((n) => n + 1)}
+				>
+					<IconRefresh size={14} />
+				</button>
+			</SettingRow>
+			{supportsAutoUpdate ? (
 				<SettingRow
-					title={
-						data?.agent.available
-							? `${name}${data.agent.version ? ` v${data.agent.version}` : " · 已安装"}`
-							: data
-								? `${name}${data.agent.version ? ` v${data.agent.version} · 不可用` : " · 未安装"}`
-								: name
-					}
+					title="后台自动更新"
 					description={
 						pi
-							? supported
-								? `Pier 使用${target.local ? "本机" : target.name}上你自己安装的 pi，与终端里的 pi 是同一份，版本由你管理。没有 pi 时运行 pi 的官方安装程序，已安装时运行 pi update；需要 Node.js 22.19 或更新版本及 npm。更新后重启 Pier Host 生效。`
-								: "这台电脑上的 Pier 内置了 pi，随 Pier 一起更新。更新 Pier 后可以改用自己安装的 pi。"
-							: opencode && supported
-								? `在${target.local ? "本机" : target.name}安装 OpenCode 官方最新原生版本（OpenCode 1），无需 Node.js。放在 ~/.opencode/bin，与 OpenCode 官方安装脚本相同，Pier 与外部终端共用，也可以在终端用 opencode upgrade 更新；安装后请重新打开终端。`
-								: runtime === "codex" && supported
-									? `在${target.local ? "本机" : target.name}安装 Codex 官方最新原生版本，无需 Node.js。放在 ~/.codex/packages/standalone，与 Codex 官方安装脚本相同，Pier 与外部终端共用，也可以在终端用 codex update 更新；安装后请重新打开终端。`
-									: supported
-										? `在${target.local ? "本机" : target.name}安装官方最新原生版本，无需 Node.js。Pier 与外部终端共用；安装后请重新打开终端。`
-										: "请先更新这台电脑上的 Pier，以支持应用内安装和更新。"
+							? "Pier 运行时每 6 小时检查一次 pi 的新版本，有新版本时运行 pi update，重启 Pier Host 后生效。下载沿用上次手动安装的线路，默认使用官方线路。"
+							: opencode
+								? "Pier 运行时每 6 小时检查一次已安装的 OpenCode，有新的 OpenCode 1 正式版时安装到 ~/.opencode/bin。下载沿用上次手动安装的线路，默认使用官方线路。OpenCode 自己的「检查更新」设置不受此开关影响。"
+								: `每 6 小时检查一次，沿用上次的下载线路。${runtime === "codex" ? "通过 npm 或 Homebrew 安装的版本需自行更新。" : ""}`
 					}
 				>
-					<button
-						type="button"
-						disabled={!supported || !target.online || !data || (busy && !switchable)}
-						onClick={() => void install()}
-					>
-						{busy && !switchable ? <IconLoader size={14} className="spin" /> : <IconDownload size={14} />}
-						{switchable
-							? "切换线路重新下载"
-							: busy
-								? downloading
-									? `正在下载${percent === undefined ? "…" : ` ${percent}%`}`
-									: "正在安装…"
-								: data?.agent.available
-									? "更新到最新版本"
-									: "安装"}
-					</button>
-					<button
-						type="button"
-						className="ghost icon"
-						title="重新检测版本"
-						disabled={!supported || !target.online || starting}
-						onClick={() => setRefresh((n) => n + 1)}
-					>
-						<IconRefresh size={14} />
-					</button>
+					<Switch
+						label={`${name} 后台自动更新`}
+						checked={data?.autoUpdate ?? true}
+						disabled={!target.online || data?.autoUpdate === undefined || savingAutoUpdate}
+						onChange={(enabled) => void setAutoUpdate(enabled)}
+					/>
 				</SettingRow>
-				{supportsAutoUpdate ? (
-					<SettingRow
-						title="后台自动更新"
-						description={`${
-							pi
-								? "Pier 运行时每 6 小时检查一次 pi 的新版本，有新版本时运行 pi update，重启 Pier Host 后生效。"
-								: opencode
-									? "Pier 运行时每 6 小时检查一次已安装的 OpenCode，有新的 OpenCode 1 正式版时安装到 ~/.opencode/bin。"
-									: runtime === "codex"
-										? "Pier 运行时每 6 小时检查一次已安装的 Codex，只更新 Pier 或 Codex 官方安装脚本装的 Codex；用 npm、Homebrew 等装的请用它们自己的方式更新。"
-										: `Pier 运行时每 6 小时检查一次已安装的 ${name}。`
-						}下载沿用上次手动安装的线路，默认使用官方线路。${
-							opencode ? "OpenCode 自己的「检查更新」设置不受此开关影响。" : ""
-						}`}
-					>
-						<Switch
-							label={`${name} 后台自动更新`}
-							checked={data?.autoUpdate ?? true}
-							disabled={!target.online || data?.autoUpdate === undefined || savingAutoUpdate}
-							onChange={(enabled) => void setAutoUpdate(enabled)}
-						/>
-					</SettingRow>
-				) : null}
-				{pi && data && !data.agent.available && data.agent.reason && (data.agent.version || data.agent.executable) ? (
-					// A pi was found but cannot be used (too old, not an npm installation, failed to load).
-					<SettingRow title="无法使用这个 pi" description={data.agent.reason} />
-				) : null}
-				{installedVersion ? (
-					<SettingRow
-						title={`已安装 pi v${installedVersion}`}
-						description={
-							canRestart
-								? "Host 仍在使用启动时加载的 pi，重启 Pier Host 后生效（运行中的会话会中断）。"
-								: `Host 仍在使用启动时加载的 pi，重启${target.local ? "" : `${target.name}上的`} Pier 后生效。`
-						}
-					>
-						{canRestart ? (
-							<button type="button" onClick={() => store.restartHost()}>
-								<IconRefresh size={14} />
-								重启 Host
-							</button>
-						) : null}
-					</SettingRow>
-				) : null}
-				{routes ? (
-					<SettingRow
-						title="下载线路"
-						description={
-							pi
-								? "npmmirror 镜像提供 pi 依赖的 npm 包，适合国内网络；pi 的安装程序与版本信息仍从 pi.dev 获取。"
-								: opencode
-									? "加速线路转发 GitHub 上的官方发行包；npmmirror 镜像提供同一版本的 npm 平台包，适合国内网络。版本与校验值仍从 npm 和 GitHub 官方获取。"
-									: runtime === "codex"
-										? "加速线路转发 GitHub 上的官方发行包，版本与 SHA-256 校验值仍从 GitHub 官方获取。"
-										: "npmmirror 镜像提供与官方相同的原生程序，适合国内网络；版本与 SHA-256 校验值仍从官方获取。"
-						}
-					>
-						<Select
-							ariaLabel="下载线路"
-							value={source}
-							disabled={starting}
-							options={AGENT_INSTALL_SOURCES[runtime].map((s) => {
-								const info = agentInstallSourceInfo(runtime, s);
-								return { value: s, label: `${info.name}（${info.host}）` };
-							})}
-							onChange={(next) => {
-								setSource(next);
-								saveAgentInstallSource(target.node, runtime, next);
-							}}
-						/>
-					</SettingRow>
-				) : null}
-				{status && status.state !== "idle" ? (
-					<SettingRow
-						title={
-							<span role="status">
-								{nodeRequirement
-									? NODE_REQUIREMENT_TITLES[nodeRequirement.problem]
-									: downloading && percent !== undefined
-										? `正在下载 ${percent}%`
-										: stateLabel}
-							</span>
-						}
-						description={
-							status.state === "error" ? (
-								<span className="agent-install-error">{status.error}</span>
-							) : working ? (
-								<>
-									<InstallProgress status={status} percent={percent} rate={rate} />
-									{status.detail ? <span className="mono">{status.detail}</span> : versionText}
-								</>
-							) : (
-								versionText
-							)
-						}
-					>
-						{nodeRequirement ? (
+			) : null}
+			{pi && data && !data.agent.available && data.agent.reason && (data.agent.version || data.agent.executable) ? (
+				// A pi was found but cannot be used (too old, not an npm installation, failed to load).
+				<SettingRow title="无法使用这个 pi" description={data.agent.reason} />
+			) : null}
+			{installedVersion ? (
+				<SettingRow
+					title={`已安装 pi v${installedVersion}`}
+					description={
+						canRestart
+							? "Host 仍在使用启动时加载的 pi，重启 Pier Host 后生效（运行中的会话会中断）。"
+							: `Host 仍在使用启动时加载的 pi，重启${target.local ? "" : `${target.name}上的`} Pier 后生效。`
+					}
+				>
+					{canRestart ? (
+						<button type="button" onClick={() => store.restartHost()}>
+							<IconRefresh size={14} />
+							重启 Host
+						</button>
+					) : null}
+				</SettingRow>
+			) : null}
+			{routes ? (
+				<SettingRow
+					title="下载线路"
+					description={
+						pi
+							? "npmmirror 镜像提供 pi 依赖的 npm 包，适合国内网络；pi 的安装程序与版本信息仍从 pi.dev 获取。"
+							: opencode
+								? "加速线路转发 GitHub 上的官方发行包；npmmirror 镜像提供同一版本的 npm 平台包，适合国内网络。版本与校验值仍从 npm 和 GitHub 官方获取。"
+								: runtime === "codex"
+									? "加速线路转发 GitHub 上的官方发行包，版本与 SHA-256 校验值仍从 GitHub 官方获取。"
+									: "npmmirror 镜像提供与官方相同的原生程序，适合国内网络；版本与 SHA-256 校验值仍从官方获取。"
+					}
+				>
+					<Select
+						ariaLabel="下载线路"
+						value={source}
+						disabled={starting}
+						options={AGENT_INSTALL_SOURCES[runtime].map((s) => {
+							const info = agentInstallSourceInfo(runtime, s);
+							return { value: s, label: `${info.name}（${info.host}）` };
+						})}
+						onChange={(next) => {
+							setSource(next);
+							saveAgentInstallSource(target.node, runtime, next);
+						}}
+					/>
+				</SettingRow>
+			) : null}
+			{status && status.state !== "idle" ? (
+				<SettingRow
+					title={
+						<span role="status">
+							{nodeRequirement
+								? NODE_REQUIREMENT_TITLES[nodeRequirement.problem]
+								: downloading && percent !== undefined
+									? `正在下载 ${percent}%`
+									: stateLabel}
+						</span>
+					}
+					description={
+						status.state === "error" ? (
+							<span className="agent-install-error">{status.error}</span>
+						) : working ? (
 							<>
-								{nodeRequirement.command ? <CopyButton text={nodeRequirement.command} label="复制安装命令" /> : null}
-								<button type="button" className="ghost" onClick={() => store.openExternal(NODE_DOWNLOAD_URL)}>
-									<IconExternal size={14} />
-									nodejs.org
-								</button>
+								<InstallProgress status={status} percent={percent} rate={rate} />
+								{status.detail ? <span className="mono">{status.detail}</span> : versionText}
 							</>
-						) : null}
-					</SettingRow>
-				) : null}
-				{error || loadError ? (
-					<SettingRow
-						title={
-							<span className="error">
-								<IconAlert size={14} /> {error || loadError}
-							</span>
-						}
+						) : (
+							versionText
+						)
+					}
+				>
+					{nodeRequirement ? (
+						<>
+							{nodeRequirement.command ? <CopyButton text={nodeRequirement.command} label="复制安装命令" /> : null}
+							<button type="button" className="ghost" onClick={() => store.openExternal(NODE_DOWNLOAD_URL)}>
+								<IconExternal size={14} />
+								nodejs.org
+							</button>
+						</>
+					) : null}
+				</SettingRow>
+			) : null}
+			{error || loadError ? (
+				<SettingRow
+					title={
+						<span className="error">
+							<IconAlert size={14} /> {error || loadError}
+						</span>
+					}
+				/>
+			) : null}
+			{!accountSettings && login ? (
+				<SettingRow
+					title="账号登录"
+					description={
+						opencode
+							? "在这台电脑的终端运行登录命令，选择服务商并保存凭据；也可以在下方「服务商」中填写接口地址与 API Key。"
+							: runtime === "codex"
+								? "首次使用可在这台电脑的终端运行登录命令；也可以在个人中心配置接口。"
+								: "首次使用可运行此命令，在 Claude Code 中执行 /login；也可以在个人中心配置接口。"
+					}
+				>
+					<CopyButton text={login} label="复制登录命令" />
+				</SettingRow>
+			) : null}
+			{executable ? (
+				<SettingRow title="当前程序" description={<span className="mono">{executable}</span>}>
+					{accountSettings ? <CopyButton text={executable} label="复制程序路径" iconOnly /> : null}
+				</SettingRow>
+			) : null}
+		</>
+	);
+
+	if (!accountSettings) {
+		return (
+			<SettingsGroup title="安装与更新">
+				<SettingsCard>{installRows}</SettingsCard>
+			</SettingsGroup>
+		);
+	}
+
+	return (
+		<SettingsGroup>
+			<SettingsCard className="native-agent-card">
+				<header className="native-agent-header">
+					<span className={`native-agent-logo ${runtime}`}>
+						<AgentIcon runtime={runtime} size={26} />
+					</span>
+					<div className="native-agent-name">
+						<h2>{name}</h2>
+						<span className="native-agent-version">
+							<span className={`status-dot${available ? " ok" : ""}`} />
+							{available
+								? "已安装"
+								: data
+									? data.agent.version
+										? "不可用"
+										: "未安装"
+									: loadError
+										? "检测失败"
+										: "检测中…"}
+							{data?.agent.version ? <span className="mono">v{data.agent.version}</span> : null}
+						</span>
+					</div>
+					<button
+						className="ghost native-agent-disclosure"
+						type="button"
+						aria-expanded={expanded}
+						aria-controls={installPanelId}
+						onClick={() => setInstallOpen(!expanded)}
+					>
+						{working ? <IconLoader size={14} className="spin" /> : null}
+						{!expanded && installError ? <IconAlert size={14} className="error" /> : null}
+						安装与更新 <IconChevronDown size={15} />
+					</button>
+				</header>
+				<div className="native-agent-install" id={installPanelId} hidden={!expanded}>
+					{installRows}
+				</div>
+				{data ? (
+					<AgentAccountSettings
+						key={identity}
+						runtime={runtime}
+						executable={executable}
+						proxy={data.accountProxy}
+						onSaved={(proxy) => {
+							if (identityRef.current !== identity) return;
+							setData((prev) => prev && { ...prev, accountProxy: proxy });
+							setRefresh((n) => n + 1);
+						}}
 					/>
 				) : null}
-				{(runtime === "codex" || runtime === "claude-code") && hostSpeaksMinor(target.hostInfo, 94) ? (
-					data ? (
-						<AgentAccountSettings
-							key={identity}
-							runtime={runtime}
-							executable={executable}
-							proxy={data.accountProxy}
-							onSaved={(proxy) => {
-								if (identityRef.current !== identity) return;
-								setData((prev) => prev && { ...prev, accountProxy: proxy });
-								setRefresh((n) => n + 1);
-							}}
-						/>
-					) : null
-				) : login ? (
-					<SettingRow
-						title="账号登录"
-						description={
-							opencode
-								? "在这台电脑的终端运行登录命令，选择服务商并保存凭据；也可以在下方「服务商」中填写接口地址与 API Key。"
-								: runtime === "codex"
-									? "首次使用可在这台电脑的终端运行登录命令；也可以在个人中心配置接口。"
-									: "首次使用可运行此命令，在 Claude Code 中执行 /login；也可以在个人中心配置接口。"
-						}
-					>
-						<CopyButton text={login} label="复制登录命令" />
-					</SettingRow>
-				) : null}
-				{executable ? <SettingRow title="当前程序" description={<span className="mono">{executable}</span>} /> : null}
 			</SettingsCard>
 		</SettingsGroup>
 	);

@@ -153,6 +153,7 @@ function AgentConfigPage({ runtime }: { runtime: AgentConfigRuntime }) {
 	const version = useAppState((s) => s.agentConfigVersion);
 	const [target, setTarget] = useState("user");
 	const [mode, setMode] = useState<Mode>("form");
+	const [showHelp, setShowHelp] = useState(false);
 	const [data, setData] = useState<AgentConfigResult>();
 	const [error, setError] = useState<string>();
 	const [loading, setLoading] = useState(false);
@@ -313,13 +314,34 @@ function AgentConfigPage({ runtime }: { runtime: AgentConfigRuntime }) {
 
 	return (
 		<>
-			<Intro runtime={runtime} />
-			{runtime === "opencode" ? <OpenCodeInstall /> : <AgentInstallCard runtime={runtime} />}
+			{runtime === "opencode" ? (
+				<>
+					<Intro runtime={runtime} />
+					<OpenCodeInstall />
+				</>
+			) : (
+				<AgentInstallCard runtime={runtime} />
+			)}
 
-			<SettingsGroup>
+			<SettingsGroup
+				title={runtime === "opencode" ? undefined : "配置文件"}
+				actions={
+					runtime !== "opencode" ? (
+						<button
+							type="button"
+							className="ghost agent-file-help"
+							aria-expanded={showHelp}
+							onClick={() => setShowHelp(!showHelp)}
+						>
+							<IconInfo size={14} /> {showHelp ? "收起说明" : "配置说明"}
+						</button>
+					) : undefined
+				}
+			>
+				{showHelp ? <Intro runtime={runtime} /> : null}
 				<SettingsCard>
 					<SettingRow
-						title="编辑的文件"
+						title={runtime === "opencode" ? "编辑的文件" : fileName}
 						description={
 							file ? (
 								<span className="mono" title={file.path}>
