@@ -17,6 +17,7 @@ import {
 import { agentInstallSourceInfo, readAgentInstallSource, saveAgentInstallSource } from "../lib/agent-install-source.ts";
 import { hostSpeaksMinor } from "../lib/settings-target.ts";
 import { useAppState, useSettingsTarget, useStore } from "../lib/store.tsx";
+import { AgentAccountSettings } from "./AgentAccountSettings.tsx";
 import { IconAlert, IconDownload, IconExternal, IconLoader, IconRefresh } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
 import { Select } from "./Select.tsx";
@@ -357,7 +358,21 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 						}
 					/>
 				) : null}
-				{login ? (
+				{(runtime === "codex" || runtime === "claude-code") && hostSpeaksMinor(target.hostInfo, 94) ? (
+					data ? (
+						<AgentAccountSettings
+							key={identity}
+							runtime={runtime}
+							executable={executable}
+							proxy={data.accountProxy}
+							onSaved={(proxy) => {
+								if (identityRef.current !== identity) return;
+								setData((prev) => prev && { ...prev, accountProxy: proxy });
+								setRefresh((n) => n + 1);
+							}}
+						/>
+					) : null
+				) : login ? (
 					<SettingRow
 						title="账号登录"
 						description={

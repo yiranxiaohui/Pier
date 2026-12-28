@@ -72,7 +72,7 @@ function reportUsage(thread, turnId, inputTokens, cachedInputTokens, outputToken
 }
 
 function newThread(cwd, extra = {}) {
-	const threadId = id("thread");
+	const threadId = id(config().useProcessIds ? `thread-${process.pid}` : "thread");
 	const path = join(dir, `rollout-${threadId}.jsonl`);
 	writeFileSync(path, "");
 	const thread = {
@@ -573,6 +573,8 @@ const handlers = {
 		return { userAgent: "fake", codexHome: dir, platformFamily: "unix", platformOs: "linux" };
 	},
 	"model/list": () => ({ data: MODELS, nextCursor: null }),
+	"account/read": () => ({ account: { type: config().accountType ?? "chatgpt" } }),
+	"fake/network": () => ({ proxy: process.env.HTTPS_PROXY, bypass: process.env.NO_PROXY }),
 	"config/read": () => ({ config: { model: null, model_provider: null, model_providers: {}, ...config() } }),
 	"thread/start": (params) => {
 		const { model, model_provider } = config();

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AccountProxySchema } from "./account-proxy.ts";
 import { PEER_ADDRESS } from "./addresses.ts";
 import {
 	BrowserCommandSchema,
@@ -60,6 +61,7 @@ import {
 	type LoopbackRequest,
 	MAX_CONTEXT_LIMIT,
 	type ModelInfo,
+	NativeAgentRuntimeSchema,
 	type NewApiAuthorizeResult,
 	type NewApiAuthorizeStart,
 	type NewApiLoginResult,
@@ -560,6 +562,8 @@ export const MethodParamsSchemas = {
 	"runtime.install": z.object({ runtime: AgentInstallRuntimeSchema, source: AgentInstallSourceSchema.optional() }),
 	/** Turns background updates of one agent on or off (1.56; `pi` and `opencode` 1.73). */
 	"runtime.setAutoUpdate": z.object({ runtime: AgentInstallRuntimeSchema, enabled: z.boolean() }),
+	/** Per-host proxy for native subscription sessions. Null removes the override (1.94). */
+	"runtime.setAccountProxy": z.object({ runtime: NativeAgentRuntimeSchema, proxy: AccountProxySchema.nullable() }),
 	/**
 	 * Whether sessions on this computer predict the user's next prompt after each reply (1.76,
 	 * `session.suggestion`). Off by default: each prediction is one more model request.
@@ -1278,6 +1282,7 @@ export interface MethodResults {
 	"runtime.installStatus": AgentInstallationResult;
 	"runtime.install": AgentInstallationResult;
 	"runtime.setAutoUpdate": { enabled: boolean };
+	"runtime.setAccountProxy": { proxy: string | null };
 	"suggestions.get": { enabled: boolean };
 	"suggestions.set": { enabled: boolean };
 	"progress.get": ProgressSettings;

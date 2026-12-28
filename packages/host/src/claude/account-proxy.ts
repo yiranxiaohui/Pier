@@ -1,0 +1,70 @@
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { accountProxyEnv, PierProtocolError } from "@pier/protocol";
+import { type ClaudeUserSettings, readClaudeUserSettings } from "./one-shot.ts";
+
+/** Explicit API configuration takes priority, even with a cached Claude subscription login. */
+export function usesClaudeApi(settings: ClaudeUserSettings[], env: NodeJS.ProcessEnv): boolean {
+	if (settings.some((s) => s.apiKeyHelper)) return true;
+	const effective: NodeJS.ProcessEnv = { ...env };
+	for (const layer of settings) {
+		for (const [key, value] of Object.entries(layer.env ?? {})) effective[key] = value;
+	}
+	return Boolean(
+		effective.ANTHROPIC_API_KEY ||
+			effective.ANTHROPIC_AUTH_TOKEN ||
+			effective.ANTHROPIC_BASE_URL ||
+			["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((key) =>
+				/^(1|true|yes)$/i.test(effective[key] ?? ""),
+			),
+	);
+}
+
+/** Let the CLI distinguish a stored Console key from a subscription. Never log auth status output. */
+export async function claudeAccountProxyEnv(
+	executable: string,
+	proxy: string | undefined,
+	configDir: string,
+	cwd?: string,
+): Promise<Record<string, string> | undefined> {
+	if (!proxy) return undefined;
+	const settings = [readClaudeUserSettings(configDir)];
+	if (cwd) {
+		const project = join(cwd, ".claude");
+		settings.push(readClaudeUserSettings(project), readClaudeUserSettings(project, "settings.local.json"));
+	}
+	if (usesClaudeApi(settings, process.env)) return undefined;
+	const overrides = accountProxyEnv(proxy);
+	const subscription = await new Promise<boolean>((resolve, reject) => {
+		execFile(
+			executable,
+			["auth", "status", "--json"],
+			{
+				cwd: cwd ?? homedir(),
+				env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, ...overrides },
+				timeout: 10_000,
+				windowsHide: true,
+				shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
+			},
+			(error, stdout) => {
+				try {
+					const status = JSON.parse(stdout);
+					if (status.loggedIn === false) return resolve(false);
+					if (!error && status.loggedIn === true && typeof status.authMethod === "string") {
+						return resolve(status.authMethod === "claude.ai" || status.authMethod === "oauth_token");
+					}
+				} catch {
+					// No reliable route. Do not silently run a subscription session without its proxy.
+				}
+				reject(
+					new PierProtocolError(
+						"CONFLICT",
+						"无法确认 Claude Code 登录方式，请检查 claude auth status 或关闭官方账号代理",
+					),
+				);
+			},
+		);
+	});
+	return subscription ? overrides : undefined;
+}

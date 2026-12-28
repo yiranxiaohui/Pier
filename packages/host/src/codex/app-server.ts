@@ -36,7 +36,7 @@ interface Pending {
 
 /**
  * Client of `codex app-server`: newline-delimited JSON-RPC over the child's stdio. One process
- * serves every Codex thread of the host; notifications and server requests are dispatched to
+ * serves Codex threads with the same network settings; notifications and server requests are dispatched to
  * the registered handlers.
  */
 export class CodexAppServer {

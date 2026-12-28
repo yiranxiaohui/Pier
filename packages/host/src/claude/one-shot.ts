@@ -15,9 +15,9 @@ export interface ClaudeUserSettings {
 }
 
 /** The `env` and `apiKeyHelper` of Claude Code's user settings, when it has any. */
-export function readClaudeUserSettings(configDir: string): ClaudeUserSettings {
+export function readClaudeUserSettings(configDir: string, file = "settings.json"): ClaudeUserSettings {
 	try {
-		const settings = JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8")) as {
+		const settings = JSON.parse(readFileSync(join(configDir, file), "utf8")) as {
 			env?: unknown;
 			apiKeyHelper?: unknown;
 		};

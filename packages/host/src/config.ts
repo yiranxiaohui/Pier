@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import {
+	AccountProxySchema,
 	type AgentInstallRuntime,
 	AgentInstallSourceSchema,
 	type ApprovalPolicy,
@@ -63,6 +64,7 @@ export const PierConfigSchema = z.object({
 	workspaces: z.array(WorkspaceSchema),
 	/** Added in 0.2; absent in older files means remote access off. */
 	remote: RemoteConfigSchema.optional(),
+	accountProxies: z.partialRecord(NativeAgentRuntimeSchema, AccountProxySchema).optional(),
 	agentUpdates: z.partialRecord(NativeAgentRuntimeSchema, AgentUpdateSchema).optional(),
 	/**
 	 * pi and OpenCode (0.3.13). Hosts before it reject other keys in `agentUpdates` and would not
@@ -142,6 +144,17 @@ export class ConfigStore {
 
 	get defaultPolicy(): ApprovalPolicy {
 		return this.config.defaultPolicy;
+	}
+
+	accountProxy(runtime: AgentInstallRuntime): string | undefined {
+		return isNativeRuntime(runtime) ? this.config.accountProxies?.[runtime] : undefined;
+	}
+
+	setAccountProxy(runtime: NativeAgentRuntime, proxy: string | null): void {
+		const accountProxies = { ...this.config.accountProxies };
+		if (proxy === null) delete accountProxies[runtime];
+		else accountProxies[runtime] = AccountProxySchema.parse(proxy);
+		this.save({ ...this.config, accountProxies });
 	}
 
 	/** On by default, from the official route until a manual installation picks another. */

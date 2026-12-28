@@ -2450,6 +2450,12 @@ export class PierStore {
 		await client.request("runtime.setAutoUpdate", { runtime, enabled });
 	}
 
+	async setAgentAccountProxy(runtime: MethodParams<"runtime.setAccountProxy">["runtime"], proxy: string | null) {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		return (await client.request("runtime.setAccountProxy", { runtime, proxy })).proxy;
+	}
+
 	/** Whether the managed computer predicts the next prompt after each reply (protocol 1.76). */
 	async getPromptSuggestions(): Promise<boolean> {
 		const client = this.settingsClient;

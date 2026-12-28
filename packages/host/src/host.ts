@@ -390,6 +390,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"update.setMirror",
 	"runtime.install",
 	"runtime.setAutoUpdate",
+	"runtime.setAccountProxy",
 	"suggestions.set",
 	"progress.set",
 	"speech.configure",
@@ -470,6 +471,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { requestId: params.requestId, accept: params.accept };
 		case "runtime.install":
 			return { runtime: params.runtime, ...(params.source ? { source: params.source } : {}) };
+		case "runtime.setAccountProxy":
+			return { runtime: params.runtime, enabled: params.proxy !== null };
 		case "runtime.setAutoUpdate":
 			return { runtime: params.runtime, enabled: params.enabled };
 		case "suggestions.set":
@@ -787,11 +790,24 @@ export class PierHost implements RequestHandler {
 			"claude-code":
 				agents.claudeCode === false
 					? undefined
-					: new ClaudeCodeRuntime({ log, managedDirectory, installationHome, ...agents.claudeCode }),
+					: new ClaudeCodeRuntime({
+							log,
+							managedDirectory,
+							installationHome,
+							accountProxy: () => this.config.accountProxy("claude-code"),
+							...agents.claudeCode,
+						}),
 			codex:
 				agents.codex === false
 					? undefined
-					: new CodexRuntime({ log, managedDirectory, installationHome, accountLines, ...agents.codex }),
+					: new CodexRuntime({
+							log,
+							managedDirectory,
+							installationHome,
+							accountLines,
+							accountProxy: () => this.config.accountProxy("codex"),
+							...agents.codex,
+						}),
 		};
 		const opencode =
 			agents.opencode === false ? undefined : new OpenCodeRuntime({ installationHome, ...agents.opencode });
@@ -1972,7 +1988,17 @@ export class PierHost implements RequestHandler {
 					installation: this.agentInstaller.status(params.runtime),
 					agent: await this.pool.runtime(params.runtime).info(params.refresh),
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
+					accountProxy: this.config.accountProxy(params.runtime),
 				};
+			},
+			"runtime.setAccountProxy": (_ctx, { runtime, proxy }) => {
+				const agent = this.pool.runtime(runtime);
+				if (this.config.accountProxy(runtime) !== (proxy ?? undefined)) {
+					this.config.setAccountProxy(runtime, proxy);
+					agent.configChanged?.();
+					this.broadcast({ type: "runtime.changed", runtime });
+				}
+				return { proxy };
 			},
 			"runtime.setAutoUpdate": (_ctx, { runtime, enabled }) => {
 				this.pool.runtime(runtime);
@@ -2039,6 +2065,7 @@ export class PierHost implements RequestHandler {
 					installation,
 					agent: await agent.info(),
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
+					accountProxy: this.config.accountProxy(params.runtime),
 				};
 			},
 			"session.create": async (_ctx, params) => {

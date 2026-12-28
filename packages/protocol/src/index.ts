@@ -1,3 +1,4 @@
+export * from "./account-proxy.ts";
 export * from "./addresses.ts";
 export * from "./browser.ts";
 export * from "./context-limit.ts";

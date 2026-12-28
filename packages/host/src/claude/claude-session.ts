@@ -111,6 +111,7 @@ export interface ClaudeSessionHost {
 	processIdleMs?: number;
 	/** The `env` and `apiKeyHelper` of Claude Code's user settings, for one-off requests. */
 	userSettings?(): ClaudeUserSettings;
+	accountProxyEnv?(executable: string, cwd?: string): Promise<Record<string, string> | undefined>;
 	log(message: string): void;
 }
 
@@ -307,6 +308,7 @@ export class ClaudeCodeSession extends ManagedSession {
 		if (!executable)
 			throw new PierProtocolError("CONFLICT", "Claude Code (`claude`) is not installed on this computer");
 		const sdk = await this.host.sdk();
+		const proxyEnv = await this.host.accountProxyEnv?.(executable, this.workspacePath);
 		const input = new InputQueue<SDKUserMessage>();
 		const suggests = this.suggestionsEnabled;
 		const persisted = this.persisted;
@@ -334,10 +336,18 @@ export class ClaudeCodeSession extends ManagedSession {
 					: {}),
 			// Claude Code compacts before the context reaches this window (1.64; `autoCompactWindow`
 			// takes 100k and more, and at most the model's own window).
-			...(this.contextLimit !== undefined ? { settings: { autoCompactWindow: this.contextLimit } } : {}),
+			...(this.contextLimit !== undefined || proxyEnv
+				? {
+						settings: {
+							...(this.contextLimit !== undefined ? { autoCompactWindow: this.contextLimit } : {}),
+							...(proxyEnv ? { env: proxyEnv } : {}),
+						},
+					}
+				: {}),
 			...(this.requestedWindow === 1_000_000 ? { betas: ["context-1m-2025-08-07"] } : {}),
 			env: {
 				...process.env,
+				...proxyEnv,
 				CLAUDE_AGENT_SDK_CLIENT_APP: "pier",
 				...(this.requestedWindow !== undefined
 					? { CLAUDE_CODE_DISABLE_1M_CONTEXT: this.requestedWindow === 200_000 ? "1" : "0" }
@@ -757,12 +767,13 @@ export class ClaudeCodeSession extends ManagedSession {
 			throw new PierProtocolError("CONFLICT", "Claude Code (`claude`) is not installed on this computer");
 		const sdk = await this.host.sdk();
 		const settings = this.host.userSettings?.() ?? {};
+		const proxyEnv = await this.host.accountProxyEnv?.(executable);
 		const ask = (model: string | undefined) =>
 			askClaudeOnce(
 				sdk,
 				executable,
 				{ system: request.system, prompt: request.prompt, ...(model ? { model } : {}) },
-				settings,
+				proxyEnv ? { ...settings, env: { ...settings.env, ...proxyEnv } } : settings,
 				signal,
 				(line) => this.host.log(`claude ${this.sessionId.slice(0, 8)} progress: ${line}`),
 			);

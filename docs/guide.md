@@ -176,6 +176,13 @@ pi 不再内置在 Pier 中，也不再由 Pier 固定版本：和 Claude Code�
 
 首次使用仍需要账号登录或配置接口；安装页提供可复制到这台电脑终端的登录命令，也可以在「个人中心」把接口配置到对应 Agent。
 
+**官方账号代理**（协议 1.94）。在桌面端「设置 → Agent 配置 → Codex / Claude Code → 安装与更新」中分别填写代理地址，例如 `http://127.0.0.1:7890`，点击「保存」。每台电脑独立保存，配置远程主机时，`127.0.0.1` 指运行 Agent 的那台电脑。支持无需认证的 HTTP 和 HTTPS 代理，地址中不能带密码、路径或参数。
+
+- **登录**。保存后重新复制登录命令，在所选电脑的终端（Windows 用 PowerShell）运行。命令只为这次 CLI 登录设置代理。浏览器中的授权页面沿用浏览器自己的网络设置。已经登录的账号无需再次登录。
+- **使用**。保存后新建会话，或关闭后重新打开。Codex 使用内置 `openai` 服务商和 ChatGPT 账号时、Claude Code 使用 Claude 订阅账号时启用代理。已有 API Key、云链分组和自定义接口仍按原有网络设置连接。设置代理不会切换服务商或清除密钥。
+- **范围**。Pier 通过 HTTP 和 HTTPS 代理环境变量为对应的 Agent 进程分流。该进程启动的工具也可能继承这些变量。本机回环地址和 `.local` 直连。Pier 不修改系统代理、外部终端或 Agent 的全局配置文件。点击「移除代理」即可让后续会话沿用原网络。
+
+
 新建会话时，输入框下方的「Agent」选择框可以选择 pi、Claude Code 或 Codex（手机端点「新建」时选择）。Claude Code 与 Codex 使用电脑上安装的 CLI 和它们自己的登录、配置与会话目录，Pier 不需要另外配置模型或凭据：
 
 - **Claude Code**：安装 `claude` 并登录（`claude` 中执行 `/login`，或设置 `ANTHROPIC_API_KEY`）。Pier 通过 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 驱动这个 CLI，会话保存在 `~/.claude/projects`，可以随时用 `claude --resume` 在终端继续。

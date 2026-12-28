@@ -1632,6 +1632,8 @@ export interface AgentInstallationStatus {
 }
 
 export interface AgentInstallationResult {
+	/** Official account proxy on the selected Host, if configured (Claude Code and Codex, 1.94). */
+	accountProxy?: string;
 	installation: AgentInstallationStatus;
 	agent: AgentRuntimeInfo;
 	/**

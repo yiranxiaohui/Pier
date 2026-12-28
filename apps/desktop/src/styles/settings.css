@@ -878,6 +878,24 @@ button.switch.on .switch-thumb {
 	max-width: none;
 }
 
+.agent-account-proxy {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	width: 100%;
+}
+
+.agent-account-proxy input {
+	min-width: 0;
+	flex: 1 1 220px;
+}
+
+.agent-account-proxy .error {
+	flex-basis: 100%;
+	font-size: 12.5px;
+}
+
 .settings-content .speech-settings {
 	width: 100%;
 	min-width: 0;

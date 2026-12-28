@@ -130,7 +130,7 @@ const AGENT_PAGES: SectionDef[] = [
 		label: "Claude Code",
 		icon: IconClaudeCode,
 		keywords:
-			"claude code 配置 anthropic settings.json 配置文件 中转 base url api key token 令牌 模型 思考 权限 permissions 沙箱 mcp hooks 环境变量 env 代理 json 编辑",
+			"claude code 官方账号代理 登录 proxy 配置 anthropic settings.json 配置文件 中转 base url api key token 令牌 模型 思考 权限 permissions 沙箱 mcp hooks 环境变量 env 代理 json 编辑",
 		online: true,
 	},
 	{
@@ -138,7 +138,7 @@ const AGENT_PAGES: SectionDef[] = [
 		label: "Codex",
 		icon: IconCodex,
 		keywords:
-			"codex 配置 openai config.toml toml 配置文件 服务商 model_providers 中转 base url api key 模型 思考 reasoning 审批 沙箱 sandbox 网页搜索 mcp profile 编辑",
+			"codex 官方账号代理 登录 proxy chatgpt 配置 openai config.toml toml 配置文件 服务商 model_providers 中转 base url api key 模型 思考 reasoning 审批 沙箱 sandbox 网页搜索 mcp profile 编辑",
 		online: true,
 	},
 	{

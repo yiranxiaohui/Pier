@@ -22,6 +22,7 @@ import type { UserMessage } from "../runtimes/live-transcript.ts";
 import { userContentText } from "../runtimes/live-transcript.ts";
 import type { AgentRuntime, ForkResult, StoredSession, UsageRecord } from "../runtimes/types.ts";
 import { FileUsageCache } from "../runtimes/usage-files.ts";
+import { claudeAccountProxyEnv } from "./account-proxy.ts";
 import {
 	CLAUDE_CAPABILITIES,
 	CLAUDE_THINKING_LEVELS,
@@ -34,6 +35,7 @@ import { readClaudeUserSettings } from "./one-shot.ts";
 import { claudeSessionUsage } from "./usage.ts";
 
 export interface ClaudeCodeRuntimeOptions {
+	accountProxy?: () => string | undefined;
 	installationHome?: string;
 	managedDirectory?: string;
 	/** `claude` executable. Defaults to `PIER_CLAUDE_PATH`, then `claude` on `PATH`. */
@@ -220,6 +222,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 			defaultThinkingLevel: () => this.defaultThinkingLevel(),
 			...(this.options.processIdleMs !== undefined ? { processIdleMs: this.options.processIdleMs } : {}),
 			userSettings: () => readClaudeUserSettings(this.configDir),
+			accountProxyEnv: (executable, cwd) =>
+				claudeAccountProxyEnv(executable, this.options.accountProxy?.(), this.configDir, cwd),
 			log: this.log,
 		};
 	}
@@ -399,9 +403,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 		if (!executable) return;
 		const sdk = await this.sdk();
 		const input = new InputQueue<SDKUserMessage>();
+		const proxyEnv = await claudeAccountProxyEnv(executable, this.options.accountProxy?.(), this.configDir);
 		const query = sdk.query({
 			prompt: input,
-			options: { cwd: homedir(), pathToClaudeCodeExecutable: executable, persistSession: false },
+			options: {
+				cwd: homedir(),
+				pathToClaudeCodeExecutable: executable,
+				persistSession: false,
+				...(proxyEnv ? { env: { ...process.env, ...proxyEnv } } : {}),
+			},
 		});
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
