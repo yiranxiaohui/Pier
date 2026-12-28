@@ -258,6 +258,8 @@ export class ScheduledTasks {
 				this.options.workspace(task.workspaceId),
 				`定时 · ${task.name}`,
 				task.runtime,
+				// Saved tasks predate per-chat account selection and keep the host CLI configuration.
+				task.runtime === "codex" || task.runtime === "claude-code" ? "host" : undefined,
 			);
 			entry.session = session;
 			if (this.stopped || entry.cancelling || this.active.get(task.id) !== entry) {

@@ -24,3 +24,28 @@ export function accountProxyEnv(proxy: string): Record<string, string> {
 	const local = "localhost,127.0.0.1,::1,[::1],.local";
 	return { HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NO_PROXY: local, no_proxy: local };
 }
+
+/** Strip inherited providers only inside an explicitly selected official account. */
+export function accountEnvKeys(runtime: "codex" | "claude-code"): string[] {
+	return runtime === "codex"
+		? [
+				"OPENAI_API_KEY",
+				"OPENAI_BASE_URL",
+				"CODEX_API_KEY",
+				"CODEX_ACCESS_TOKEN",
+				"CODEX_AUTH_JSON",
+				"CODEX_SQLITE_HOME",
+			]
+		: [
+				"ANTHROPIC_API_KEY",
+				"ANTHROPIC_AUTH_TOKEN",
+				"ANTHROPIC_BASE_URL",
+				"CLAUDE_CODE_OAUTH_TOKEN",
+				"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+				"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+				"CLAUDE_CODE_USE_BEDROCK",
+				"CLAUDE_CODE_USE_VERTEX",
+				"CLAUDE_CODE_USE_FOUNDRY",
+				"CLAUDE_CODE_USE_GATEWAY",
+			];
+}

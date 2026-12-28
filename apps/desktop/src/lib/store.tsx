@@ -507,6 +507,7 @@ export interface AppState {
 	newChatModel: Record<string, NewChatModelChoice | undefined>;
 	/** The agent runtime picked on the new-chat screen, per computer (unset: pi). */
 	newChatRuntime: Record<string, AgentRuntimeId | undefined>;
+	newChatAccount: Record<string, string | undefined>;
 	/** A session whose composer should open its agent menu (`/handoff`, the session menu, 1.81). */
 	agentMenu?: string;
 	toasts: Toast[];
@@ -972,6 +973,7 @@ export class PierStore {
 			peerUpdates: {},
 			newChatModel: {},
 			newChatRuntime: {},
+			newChatAccount: {},
 		};
 		this.state = { ...state, ...deriveWorkspaces(state), ...deriveShown(state) };
 	}
@@ -2450,6 +2452,18 @@ export class PierStore {
 		await client.request("runtime.setAutoUpdate", { runtime, enabled });
 	}
 
+	async updateNativeAccount(params: MethodParams<"runtime.updateAccount">) {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		return (await client.request("runtime.updateAccount", params)).accounts;
+	}
+
+	async nativeAccountStatus(runtime: MethodParams<"runtime.accountStatus">["runtime"], id: string) {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		return (await client.request("runtime.accountStatus", { runtime, id })).status;
+	}
+
 	async setAgentAccountProxy(runtime: MethodParams<"runtime.setAccountProxy">["runtime"], proxy: string | null) {
 		const client = this.settingsClient;
 		if (!client) throw this.settingsOffline();
@@ -3343,8 +3357,24 @@ export class PierStore {
 		if ((this.state.newChatRuntime[node] ?? "pi") === runtime) return;
 		this.set((s) => ({
 			newChatRuntime: { ...s.newChatRuntime, [node]: runtime },
+			newChatAccount: { ...s.newChatAccount, [node]: undefined },
 			newChatModel: { ...s.newChatModel, [node]: undefined },
 		}));
+	}
+
+	setNewChatAccount(workspaceId: string, id?: string) {
+		const node = this.nodeOf(workspaceId);
+		this.set((s) => ({
+			newChatAccount: { ...s.newChatAccount, [node]: id },
+			newChatModel: { ...s.newChatModel, [node]: undefined },
+		}));
+	}
+
+	private selectedAccount(workspaceId: string, runtime: AgentRuntimeId) {
+		const id = this.state.newChatAccount?.[this.nodeOf(workspaceId)];
+		return id && this.newChatRuntime(workspaceId) === runtime && (runtime === "codex" || runtime === "claude-code")
+			? { accountId: id }
+			: {};
 	}
 
 	/** The agent runtimes of a workspace's computer (only pi on hosts older than 1.22). */
@@ -3359,10 +3389,24 @@ export class PierStore {
 	 * The models a workspace's computer offers for `runtime` (default pi), with the model and
 	 * thinking level a new session there starts with (`current` / `thinkingLevel`, 1.19+).
 	 */
-	async listModels(workspaceId: string, runtime: AgentRuntimeId = "pi"): Promise<MethodResult<"model.list">> {
+	async listModels(
+		workspaceId: string,
+		runtime: AgentRuntimeId = "pi",
+		newChat = false,
+	): Promise<MethodResult<"model.list">> {
 		const client = this.clientFor(workspaceId);
 		if (!client) throw new Error("未连接到工作区所在的电脑");
-		const result = await client.request("model.list", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) });
+		// Scheduled tasks always run under the host configuration.
+		const account = newChat
+			? this.selectedAccount(workspaceId, runtime)
+			: (runtime === "codex" || runtime === "claude-code") && hostSpeaks(client.host, 95)
+				? { accountId: "host" }
+				: {};
+		const result = await client.request("model.list", {
+			workspaceId,
+			...account,
+			...(runtime !== "pi" ? { runtime } : {}),
+		});
 		if (runtime !== "pi" || result.current || !result.models.length || hostSpeaks(client.host, 19)) return result;
 		// Hosts before 1.19 do not say which model a new session starts with: work it out from
 		// the workspace's pi settings (1.15), so the chip shows the default model.
@@ -3387,11 +3431,14 @@ export class PierStore {
 		const runtime = this.newChatRuntime(workspaceId);
 		const choice = this.state.newChatModel[this.nodeOf(workspaceId)];
 		const speed = runtime === "codex" ? choice?.speed : undefined;
-		const result = await this.callWith(client, "新建会话", (c) =>
-			c.request("session.create", { workspaceId, ...(runtime !== "pi" ? { runtime } : {}) }),
-		);
+		const account = this.selectedAccount(workspaceId, runtime);
+		const result = await this.callWith(client, "新建会话", (c) => {
+			if (account.accountId && !hostSpeaks(c.host, 95)) throw new Error("请先更新这台电脑的 Pier，再使用多账号。");
+			return c.request("session.create", { workspaceId, ...account, ...(runtime !== "pi" ? { runtime } : {}) });
+		});
 		if (!result) return false;
 		const session = result.session;
+		if (account.accountId) this.setNewChatAccount(workspaceId);
 		if (client && choice && (choice.model || choice.thinkingLevel || speed !== undefined)) {
 			// Apply the new-chat choices before the first message is sent.
 			const sessionId = session.id;

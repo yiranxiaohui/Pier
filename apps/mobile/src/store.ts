@@ -763,13 +763,19 @@ export class MobileStore {
 		}));
 	}
 
-	async createSession(workspaceId: string, runtime?: AgentRuntimeId): Promise<SessionSummary | undefined> {
+	async createSession(
+		workspaceId: string,
+		runtime?: AgentRuntimeId,
+		accountId?: string,
+	): Promise<SessionSummary | undefined> {
 		const conn = this.active;
 		const client = conn?.client;
 		if (!conn || !client) return undefined;
 		try {
+			if (accountId && !this.hostSpeaks(95)) throw new Error("请先更新这台电脑上的 Pier，再选择账号。");
 			const { session } = await client.request("session.create", {
 				workspaceId,
+				...(accountId ? { accountId } : {}),
 				...(runtime && runtime !== "pi" ? { runtime } : {}),
 			});
 			this.addSession(conn, session);

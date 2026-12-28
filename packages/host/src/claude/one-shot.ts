@@ -61,6 +61,7 @@ export async function askClaudeOnce(
 	settings: ClaudeUserSettings,
 	signal: AbortSignal,
 	log?: (line: string) => void,
+	baseEnv: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
 	const abortController = new AbortController();
 	const abort = () => abortController.abort();
@@ -83,7 +84,7 @@ export async function askClaudeOnce(
 		...(request.model ? { model: request.model } : {}),
 		thinking: { type: "disabled" },
 		settings: { disableAllHooks: true, ...(settings.apiKeyHelper ? { apiKeyHelper: settings.apiKeyHelper } : {}) },
-		env: { ...process.env, ...settings.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pier" },
+		env: { ...baseEnv, ...settings.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pier" },
 		abortController,
 		...(log
 			? {

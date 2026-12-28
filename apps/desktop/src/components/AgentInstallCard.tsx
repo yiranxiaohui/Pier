@@ -21,6 +21,7 @@ import { AgentAccountSettings } from "./AgentAccountSettings.tsx";
 import { AgentIcon } from "./AgentIcons.tsx";
 import { IconAlert, IconChevronDown, IconDownload, IconExternal, IconLoader, IconRefresh } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
+import { NativeAccountList } from "./NativeAccountList.tsx";
 import { Select } from "./Select.tsx";
 import { SettingRow, SettingsCard, SettingsGroup, Switch } from "./SettingsUi.tsx";
 
@@ -433,7 +434,19 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 				<div className="native-agent-install" id={installPanelId} hidden={!expanded}>
 					{installRows}
 				</div>
-				{data ? (
+				{data?.accounts ? (
+					<NativeAccountList
+						key={identity}
+						runtime={runtime}
+						accounts={data.accounts}
+						executable={executable}
+						onSaved={(accounts) => {
+							if (identityRef.current !== identity) return;
+							setData((prev) => prev && { ...prev, accounts });
+							setRefresh((n) => n + 1);
+						}}
+					/>
+				) : data ? (
 					<AgentAccountSettings
 						key={identity}
 						runtime={runtime}

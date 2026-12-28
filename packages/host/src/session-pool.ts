@@ -17,6 +17,7 @@ import {
 import type { ConfigStore } from "./config.ts";
 import type { ContextLimitStore } from "./context-limits.ts";
 import type { ManagedSession, ManagedSessionOptions } from "./managed-session.ts";
+import { type NativeAccounts, nativeRuntime } from "./native-accounts.ts";
 import type { ImportConversation } from "./native-handoff/conversation.ts";
 import type { ProgressStore } from "./progress-store.ts";
 import type { AgentRuntime, SessionPreview, StoredSession } from "./runtimes/types.ts";
@@ -38,6 +39,7 @@ export interface SessionCleanupOptions {
 export interface SessionPoolOptions {
 	/** Agent runtimes; the first one is the default for new sessions. */
 	runtimes: AgentRuntime[];
+	accounts?: NativeAccounts;
 	config: ConfigStore;
 	locksDir: string;
 	/** Where deleted session files are moved. */
@@ -105,6 +107,22 @@ export class SessionPool {
 		return runtime;
 	}
 
+	/** New sessions follow the selected default. Existing sessions supply their exact account, including "host". */
+	accountRuntime(id?: AgentRuntimeId, accountId?: string) {
+		const base = this.runtime(id);
+		if (accountId === "host" && nativeRuntime(base.id)) return base;
+		return this.options.accounts?.runtime(base, accountId) ?? base;
+	}
+
+	private register(runtime: AgentRuntime, start: () => Promise<ManagedSession>) {
+		const run = async () => this.add(await start());
+		return this.options.accounts?.whileOpening(runtime, run) ?? run();
+	}
+
+	clearStoredLists() {
+		this.storedLists.clear();
+	}
+
 	async runtimeInfos(): Promise<AgentRuntimeInfo[]> {
 		const limits = this.options.contextLimits;
 		return Promise.all(
@@ -116,6 +134,11 @@ export class SessionPool {
 					: undefined;
 				return {
 					...info,
+					...(nativeRuntime(r.id) && this.options.accounts
+						? {
+								accounts: this.options.accounts.list(r.id).map(({ id, name, isDefault }) => ({ id, name, isDefault })),
+							}
+						: {}),
 					...(limit === undefined ? {} : { contextLimitDefault: limit }),
 					...(window === undefined ? {} : { contextWindowDefault: window }),
 				};
@@ -126,17 +149,19 @@ export class SessionPool {
 	/** Sessions every runtime stored for the workspace. A failing runtime is skipped (and logged). */
 	private async listStored(workspace: WorkspaceInfo): Promise<StoredEntry[]> {
 		const lists = await Promise.all(
-			this.options.runtimes.map(async (runtime) => {
-				try {
-					return (await runtime.listSessions(workspace)).map((stored) => ({ runtime, stored }));
-				} catch (error) {
-					if (runtime.id === DEFAULT_AGENT_RUNTIME) throw error;
-					this.options.log?.(
-						`listing ${runtime.id} sessions failed: ${error instanceof Error ? error.message : String(error)}`,
-					);
-					return [];
-				}
-			}),
+			this.options.runtimes
+				.flatMap((r) => this.options.accounts?.all(r) ?? [r])
+				.map(async (runtime) => {
+					try {
+						return (await runtime.listSessions(workspace)).map((stored) => ({ runtime, stored }));
+					} catch (error) {
+						if (runtime.id === DEFAULT_AGENT_RUNTIME) throw error;
+						this.options.log?.(
+							`listing ${runtime.id} sessions failed: ${error instanceof Error ? error.message : String(error)}`,
+						);
+						return [];
+					}
+				}),
 		);
 		const entries = lists.flat();
 		this.storedLists.set(workspace.id, { at: Date.now(), entries });
@@ -187,12 +212,26 @@ export class SessionPool {
 		};
 	}
 
+	sessionRuntime(session: ManagedSession) {
+		return session.accountId
+			? this.accountRuntime(session.runtimeId, session.accountId)
+			: this.runtime(session.runtimeId);
+	}
+
+	private accountName(runtime: AgentRuntime) {
+		return nativeRuntime(runtime.id)
+			? this.options.config.nativeAccounts(runtime.id).find((a) => a.id === runtime.accountId)?.name
+			: undefined;
+	}
+
 	private sessionOptions(
+		runtime: AgentRuntime,
 		workspace: WorkspaceInfo,
 		contextLimit?: number,
 		contextWindow?: number,
 	): ManagedSessionOptions {
 		return {
+			...(runtime.accountId ? { accountId: runtime.accountId, accountName: () => this.accountName(runtime) } : {}),
 			workspace: this.workspaceAccessor(workspace),
 			locksDir: this.options.locksDir,
 			...(this.options.uiTimeoutMs === undefined ? {} : { uiTimeoutMs: this.options.uiTimeoutMs }),
@@ -280,8 +319,13 @@ export class SessionPool {
 		return { contextInfo, ...(defaultWindow === undefined ? {} : { defaultWindow }) };
 	}
 
-	async create(workspace: WorkspaceInfo, name?: string, runtimeId?: AgentRuntimeId): Promise<ManagedSession> {
-		const runtime = this.runtime(runtimeId);
+	async create(
+		workspace: WorkspaceInfo,
+		name?: string,
+		runtimeId?: AgentRuntimeId,
+		accountId?: string,
+	): Promise<ManagedSession> {
+		const runtime = this.accountRuntime(runtimeId, accountId);
 		const info = await runtime.info();
 		if (!info.available) {
 			throw new PierProtocolError("CONFLICT", info.reason ?? `${runtime.name} is not available on this computer`);
@@ -290,7 +334,9 @@ export class SessionPool {
 		const window = runtime.capabilities.sessionContextWindow
 			? this.options.contextWindows?.defaultFor(runtime.id)
 			: undefined;
-		const session = this.add(await runtime.create(this.sessionOptions(workspace, limit, window)));
+		const session = await this.register(runtime, () =>
+			runtime.create(this.sessionOptions(runtime, workspace, limit, window)),
+		);
 		this.rememberLimit(session);
 		if (name) {
 			try {
@@ -312,7 +358,7 @@ export class SessionPool {
 		conversation: ImportConversation,
 		name?: string,
 	): Promise<ManagedSession> {
-		const runtime = this.runtime(runtimeId);
+		const runtime = this.accountRuntime(runtimeId);
 		if (!runtime.importConversation || !runtime.capabilities.nativeHandoff) {
 			throw new PierProtocolError("UNSUPPORTED", `${runtime.name} cannot take a conversation in its own format`);
 		}
@@ -324,8 +370,9 @@ export class SessionPool {
 		const window = runtime.capabilities.sessionContextWindow
 			? this.options.contextWindows?.defaultFor(runtime.id)
 			: undefined;
-		const session = this.add(
-			await runtime.importConversation(this.sessionOptions(workspace, limit, window), conversation),
+		const importConversation = runtime.importConversation.bind(runtime);
+		const session = await this.register(runtime, () =>
+			importConversation(this.sessionOptions(runtime, workspace, limit, window), conversation),
 		);
 		this.rememberLimit(session);
 		this.storedLists.delete(workspace.id);
@@ -391,8 +438,9 @@ export class SessionPool {
 		const window = runtime.capabilities.sessionContextWindow
 			? this.options.contextWindows?.get(runtime.id, stored.id)
 			: undefined;
-		const promise = (async () =>
-			this.add(await runtime.open(this.sessionOptions(workspace, limit, window), stored, preview)))();
+		const promise = this.register(runtime, () =>
+			runtime.open(this.sessionOptions(runtime, workspace, limit, window), stored, preview),
+		);
 		this.opening.set(key, promise);
 		try {
 			return await promise;
@@ -409,13 +457,13 @@ export class SessionPool {
 		const workspace = this.options.config.getWorkspace(source.workspaceId);
 		if (!workspace) throw new PierProtocolError("NOT_FOUND", "Workspace no longer exists");
 		if (!source.capabilities.fork) throw new PierProtocolError("UNSUPPORTED", "This session cannot be forked");
-		const runtime = this.runtime(source.runtimeId);
+		const runtime = this.sessionRuntime(source);
 		// A fork continues the same conversation, so it keeps the limit.
 		const forked = await runtime.fork(
 			source,
 			entryId,
 			position,
-			this.sessionOptions(workspace, source.limit, source.windowOverride),
+			this.sessionOptions(runtime, workspace, source.limit, source.windowOverride),
 		);
 		this.add(forked.session);
 		this.rememberLimit(forked.session);
@@ -441,6 +489,7 @@ export class SessionPool {
 				state: "inactive",
 				...(this.options.archive.has(info.id) ? { archived: true } : {}),
 				runtime: runtime.id,
+				...(runtime.accountId ? { accountId: runtime.accountId, accountName: this.accountName(runtime) } : {}),
 			});
 		}
 		for (const session of this.all()) {
@@ -618,6 +667,7 @@ export class SessionPool {
 				]),
 			),
 		);
+		await this.options.accounts?.dispose();
 		await Promise.allSettled(this.options.runtimes.map((runtime) => runtime.dispose()));
 	}
 }

@@ -81,6 +81,10 @@ function log(message: string): void {
 }
 
 async function main(): Promise<void> {
+	if (process.argv[2] === "--claude-account-files") {
+		const { runProfileFileOperation } = await import("./claude/profile-files.ts");
+		return runProfileFileOperation();
+	}
 	// Not inherited by pi, its tools and terminals: see dropForeignPiPackageDir.
 	const dropped = dropForeignPiPackageDir();
 	if (dropped) writeLog(`ignoring PI_PACKAGE_DIR=${dropped}: assets of an older Pier, not a pi installation`);

@@ -36,6 +36,35 @@ describe("native login commands", () => {
 		},
 	);
 
+	it.skipIf(process.platform === "win32")(
+		"uses the selected directory for login and logout while removing inherited API overrides",
+		() => {
+			const root = mkdtempSync(join(tmpdir(), "pier-login-"));
+			try {
+				const dir = join(root, "work's account");
+				const cli = join(root, "demo");
+				writeFileSync(cli, '#!/bin/sh\necho "$*|$CLAUDE_CONFIG_DIR|$ANTHROPIC_API_KEY|$HTTPS_PROXY"\n', {
+					mode: 0o700,
+				});
+				for (const action of ["login", "logout"] as const) {
+					const command = agentLoginCommand("claude-code", cli, false, proxy, dir, action);
+					const output = execFileSync("/bin/sh", ["-c", command], {
+						env: { ...process.env, ANTHROPIC_API_KEY: "inherited" },
+						encoding: "utf8",
+					});
+					expect(output.trim()).toBe(`auth ${action === "login" ? "login --claudeai" : "logout"}|${dir}||${proxy}`);
+				}
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+	it("restores the Codex home and inherited API settings on Windows", () => {
+		const command = agentLoginCommand("codex", "codex.exe", true, undefined, "C:\\Users\\O'Brien");
+		expect(command).toContain("$env:CODEX_HOME = 'C:\\Users\\O''Brien'");
+		expect(command).toContain("$env:OPENAI_API_KEY = $null");
+		expect(command).toContain("$env:CODEX_HOME = $oldCODEX_HOME");
+	});
 	it("restores PowerShell environment variables even if login fails", () => {
 		const cmd = agentLoginCommand("codex", "C:\\User's files\\codex.exe", true, proxy);
 		expect(cmd).toContain(`$env:HTTPS_PROXY = '${proxy}'`);

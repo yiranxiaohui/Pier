@@ -27,22 +27,28 @@ export async function claudeAccountProxyEnv(
 	proxy: string | undefined,
 	configDir: string,
 	cwd?: string,
+	accountEnv?: NodeJS.ProcessEnv,
 ): Promise<Record<string, string> | undefined> {
-	if (!proxy) return undefined;
+	if (!proxy && !accountEnv) return undefined;
 	const settings = [readClaudeUserSettings(configDir)];
 	if (cwd) {
 		const project = join(cwd, ".claude");
 		settings.push(readClaudeUserSettings(project), readClaudeUserSettings(project, "settings.local.json"));
 	}
-	if (usesClaudeApi(settings, process.env)) return undefined;
-	const overrides = accountProxyEnv(proxy);
+	const env = accountEnv ?? process.env;
+	if (usesClaudeApi(settings, env) || (accountEnv && settings.some((s) => s.env?.CLAUDE_CODE_OAUTH_TOKEN))) {
+		if (accountEnv)
+			throw new PierProtocolError("CONFLICT", "当前项目配置了独立凭据或 API，请选择主机配置或移除项目中的接口设置。");
+		return undefined;
+	}
+	const overrides = proxy ? accountProxyEnv(proxy) : {};
 	const subscription = await new Promise<boolean>((resolve, reject) => {
 		execFile(
 			executable,
 			["auth", "status", "--json"],
 			{
 				cwd: cwd ?? homedir(),
-				env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, ...overrides },
+				env: { ...env, CLAUDE_CONFIG_DIR: configDir, ...overrides },
 				timeout: 10_000,
 				windowsHide: true,
 				shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
@@ -57,14 +63,10 @@ export async function claudeAccountProxyEnv(
 				} catch {
 					// No reliable route. Do not silently run a subscription session without its proxy.
 				}
-				reject(
-					new PierProtocolError(
-						"CONFLICT",
-						"无法确认 Claude Code 登录方式，请检查 claude auth status 或关闭官方账号代理",
-					),
-				);
+				reject(new PierProtocolError("CONFLICT", "无法确认 Claude Code 登录方式，请在 Agent 配置中检查账号登录状态"));
 			},
 		);
 	});
-	return subscription ? overrides : undefined;
+	if (accountEnv && !subscription) throw new PierProtocolError("CONFLICT", "请先在 Agent 配置中登录所选 Claude 账号。");
+	return subscription && proxy ? overrides : undefined;
 }

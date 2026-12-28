@@ -66,6 +66,7 @@ export type SessionPreview = (messages: unknown[]) => void;
  * {@link ManagedSession} subclass translates the runtime's events into Pier's wire events.
  */
 export interface AgentRuntime {
+	readonly accountId?: string;
 	readonly id: AgentRuntimeId;
 	readonly name: string;
 	readonly capabilities: AgentRuntimeCapabilities;

@@ -13,6 +13,10 @@ import { applyServiceUpdate } from "./update-worker.ts";
 export async function runStandalone(version: string, desktop?: DesktopImage): Promise<void> {
 	const args = process.argv.slice(2);
 	const command = args[0];
+	if (command === "--claude-account-files") {
+		const { runProfileFileOperation } = await import("../claude/profile-files.ts");
+		return runProfileFileOperation();
+	}
 	if (command === "--apply-service-update") {
 		if (args.length !== 2 || !args[1]) throw new Error("Invalid internal update job");
 		await applyServiceUpdate(args[1]);

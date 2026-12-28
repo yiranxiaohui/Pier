@@ -26,6 +26,7 @@ import {
 import { NewChatModelPicker } from "./ModelPicker.tsx";
 import { NoModelsBanner } from "./ModelsPanel.tsx";
 import { useAgentRuntimes, useNewChatSlashMenu } from "./NewChatSlashMenu.ts";
+import { Select } from "./Select.tsx";
 import { PolicyPicker, useOutsideClick } from "./SessionControls.tsx";
 import { AddWorkspaceItems, useAddWorkspace } from "./Sidebar.tsx";
 import { SlashMenu, type SlashMenuEntry } from "./SlashMenu.tsx";
@@ -180,6 +181,13 @@ function AgentPicker({
 
 	const current = runtimes.find((r) => r.id === runtime);
 	const pi = runtimes.find((r) => r.id === "pi");
+	const selected = useAppState((s) => s.newChatAccount?.[node]);
+	const accounts = current?.accounts;
+	const fallbackAccount = accounts?.find((a) => a.isDefault);
+	const missing = selected && current && !accounts?.some((a) => a.id === selected);
+	useEffect(() => {
+		if (missing) store.setNewChatAccount(workspace.id);
+	}, [store, workspace.id, missing]);
 	// A runtime that went away (CLI uninstalled, older host) falls back to pi, or to another agent
 	// when pi is not installed either.
 	useEffect(() => {
@@ -191,17 +199,30 @@ function AgentPicker({
 	// Only pi: nothing to choose. Without pi the chip stays, to offer installing it.
 	if (!offersAgents(runtimes)) return null;
 	return (
-		<AgentDropdown
-			runtime={runtime}
-			runtimes={runtimes}
-			node={node}
-			heading="由哪个 Agent 来做？"
-			title="选择运行这个对话的 Agent"
-			disabled={disabled}
-			open={open}
-			setOpen={setOpen}
-			onPick={(id) => store.setNewChatRuntime(workspace.id, id)}
-		/>
+		<>
+			<AgentDropdown
+				runtime={runtime}
+				runtimes={runtimes}
+				node={node}
+				heading="由哪个 Agent 来做？"
+				title="选择运行这个对话的 Agent"
+				disabled={disabled}
+				open={open}
+				setOpen={setOpen}
+				onPick={(id) => store.setNewChatRuntime(workspace.id, id)}
+			/>
+			{accounts && accounts.length > 1 ? (
+				<Select
+					className="chip native-account-picker"
+					ariaLabel="选择会话账号"
+					title="选择新会话使用的账号"
+					disabled={disabled}
+					value={selected ?? fallbackAccount?.id ?? "host"}
+					options={accounts.map((a) => ({ value: a.id, label: a.name + (a.isDefault ? " · 默认" : "") }))}
+					onChange={(id) => store.setNewChatAccount(workspace.id, id === fallbackAccount?.id ? undefined : id)}
+				/>
+			) : null}
+		</>
 	);
 }
 

@@ -321,8 +321,8 @@ export default function HostScreen() {
 	const [picker, setPicker] = useState<{ workspace: WorkspaceInfo; runtimes: AgentRuntimeInfo[] }>();
 	const [menu, setMenu] = useState<SessionSummary>();
 
-	const createSession = async (workspaceId: string, runtime?: AgentRuntimeId) => {
-		const session = await store.createSession(workspaceId, runtime);
+	const createSession = async (workspaceId: string, runtime?: AgentRuntimeId, accountId?: string) => {
+		const session = await store.createSession(workspaceId, runtime, accountId);
 		if (session) {
 			setPicker(undefined);
 			router.push({
@@ -335,7 +335,7 @@ export default function HostScreen() {
 		// Let the user pick the agent when the computer can run more than one. pi is the user's own
 		// installation (1.61), so the only one may be another agent.
 		const runtimes = await store.availableRuntimes();
-		if (runtimes.length < 2) {
+		if (runtimes.length < 2 && (runtimes[0]?.accounts?.length ?? 0) < 2) {
 			await createSession(workspace.id, runtimes[0]?.id);
 			return;
 		}
@@ -548,7 +548,7 @@ export default function HostScreen() {
 				<AgentPicker
 					runtimes={picker.runtimes}
 					workspaceName={picker.workspace.name}
-					onPick={(runtime) => createSession(picker.workspace.id, runtime)}
+					onPick={(runtime, accountId) => createSession(picker.workspace.id, runtime, accountId)}
 					onClose={() => setPicker(undefined)}
 				/>
 			) : null}

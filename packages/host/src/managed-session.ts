@@ -90,6 +90,8 @@ export interface PendingSubscription {
 
 /** Options every runtime's sessions share (see {@link ManagedSession}). */
 export interface ManagedSessionOptions {
+	accountId?: string;
+	accountName?: () => string | undefined;
 	workspace: () => WorkspaceInfo;
 	locksDir: string;
 	uiTimeoutMs?: number;
@@ -224,6 +226,10 @@ export abstract class ManagedSession {
 
 	/** File the session is stored in, if any (used for locking and to match session list entries). */
 	abstract get sessionFile(): string | undefined;
+
+	get accountId() {
+		return this.options.accountId;
+	}
 
 	get workspaceId(): string {
 		return this.options.workspace().id;
@@ -601,6 +607,7 @@ export abstract class ManagedSession {
 			pendingUi: this.bridge.pendingRequests.length,
 			...(this.options.isArchived?.(this.id) ? { archived: true } : {}),
 			runtime: this.runtimeId,
+			...(this.accountId ? { accountId: this.accountId, accountName: this.options.accountName?.() } : {}),
 			...(this.handoff ? { pendingHandoff: this.handoff.source } : {}),
 		};
 	}

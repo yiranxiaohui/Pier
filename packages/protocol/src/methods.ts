@@ -61,7 +61,9 @@ import {
 	type LoopbackRequest,
 	MAX_CONTEXT_LIMIT,
 	type ModelInfo,
+	type NativeAccount,
 	NativeAgentRuntimeSchema,
+	type NativeLoginStatus,
 	type NewApiAuthorizeResult,
 	type NewApiAuthorizeStart,
 	type NewApiLoginResult,
@@ -137,6 +139,13 @@ const GitBranchName = z
 	.regex(/^[^-\s][^\s]*$/, "Invalid branch name");
 /** Agent runtime id (1.22), e.g. `pi`, `claude-code`, `codex`. */
 const RuntimeId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
+const NativeAccountId = z.union([z.literal("host"), z.uuid()]);
+const AccountName = z
+	.string()
+	.trim()
+	.min(1)
+	.max(48)
+	.regex(/^[^\p{Cc}]+$/u);
 const SessionRef = { sessionId: Id };
 /** Recent transcript messages a snapshot needs at least (1.85). */
 const TranscriptTail = z.number().int().positive().max(10_000);
@@ -562,6 +571,17 @@ export const MethodParamsSchemas = {
 	"runtime.install": z.object({ runtime: AgentInstallRuntimeSchema, source: AgentInstallSourceSchema.optional() }),
 	/** Turns background updates of one agent on or off (1.56; `pi` and `opencode` 1.73). */
 	"runtime.setAutoUpdate": z.object({ runtime: AgentInstallRuntimeSchema, enabled: z.boolean() }),
+	/** One native account per isolated configuration and session directory (1.95). */
+	"runtime.updateAccount": z.object({
+		runtime: NativeAgentRuntimeSchema,
+		change: z.discriminatedUnion("action", [
+			z.object({ action: z.literal("create"), name: AccountName, proxy: AccountProxySchema.optional() }),
+			z.object({ action: z.literal("edit"), id: z.uuid(), name: AccountName, proxy: AccountProxySchema.nullable() }),
+			z.object({ action: z.literal("default"), id: NativeAccountId }),
+			z.object({ action: z.literal("remove"), id: z.uuid() }),
+		]),
+	}),
+	"runtime.accountStatus": z.object({ runtime: NativeAgentRuntimeSchema, id: NativeAccountId }),
 	/** Per-host proxy for native subscription sessions. Null removes the override (1.94). */
 	"runtime.setAccountProxy": z.object({ runtime: NativeAgentRuntimeSchema, proxy: AccountProxySchema.nullable() }),
 	/**
@@ -592,6 +612,7 @@ export const MethodParamsSchemas = {
 	"session.list": z.object({ workspaceId: Id }),
 	/** `runtime` (1.22) picks the agent runtime; the default is `pi`. */
 	"session.create": z.object({
+		accountId: NativeAccountId.optional(),
 		workspaceId: Id,
 		name: z.string().min(1).max(200).optional(),
 		runtime: RuntimeId.optional(),
@@ -722,6 +743,7 @@ export const MethodParamsSchemas = {
 	 */
 	"model.list": z
 		.object({
+			accountId: NativeAccountId.optional(),
 			sessionId: Id.optional(),
 			workspaceId: Id.optional(),
 			/** Without `sessionId` (1.22): list the models of this runtime (default `pi`). */
@@ -1282,6 +1304,8 @@ export interface MethodResults {
 	"runtime.installStatus": AgentInstallationResult;
 	"runtime.install": AgentInstallationResult;
 	"runtime.setAutoUpdate": { enabled: boolean };
+	"runtime.updateAccount": { accounts: NativeAccount[] };
+	"runtime.accountStatus": { status: NativeLoginStatus };
 	"runtime.setAccountProxy": { proxy: string | null };
 	"suggestions.get": { enabled: boolean };
 	"suggestions.set": { enabled: boolean };

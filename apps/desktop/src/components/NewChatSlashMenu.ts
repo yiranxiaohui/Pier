@@ -68,7 +68,7 @@ export function useNewChatSlashMenu(
 	const loadOptions = useCallback(
 		async (command: string) => {
 			if (!workspaceId) return [];
-			const result = await store.listModels(workspaceId, runtime);
+			const result = await store.listModels(workspaceId, runtime, true);
 			return loadArgumentOptions(
 				{
 					chat: {

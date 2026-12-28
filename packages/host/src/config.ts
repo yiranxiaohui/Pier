@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
 	AccountProxySchema,
 	type AgentInstallRuntime,
 	AgentInstallSourceSchema,
 	type ApprovalPolicy,
 	ApprovalPolicySchema,
+	type NativeAccount,
 	type NativeAgentRuntime,
 	NativeAgentRuntimeSchema,
+	type ParsedMethodParams,
+	PierProtocolError,
 	PROGRESS_STEPS_DEFAULT,
 	PROGRESS_STEPS_MAX,
 	PROGRESS_STEPS_MIN,
@@ -64,6 +67,17 @@ export const PierConfigSchema = z.object({
 	workspaces: z.array(WorkspaceSchema),
 	/** Added in 0.2; absent in older files means remote access off. */
 	remote: RemoteConfigSchema.optional(),
+	nativeAccounts: z
+		.array(
+			z.object({
+				id: z.uuid(),
+				runtime: NativeAgentRuntimeSchema,
+				name: z.string().trim().min(1).max(48),
+				proxy: AccountProxySchema.optional(),
+				isDefault: z.boolean(),
+			}),
+		)
+		.optional(),
 	accountProxies: z.partialRecord(NativeAgentRuntimeSchema, AccountProxySchema).optional(),
 	agentUpdates: z.partialRecord(NativeAgentRuntimeSchema, AgentUpdateSchema).optional(),
 	/**
@@ -144,6 +158,62 @@ export class ConfigStore {
 
 	get defaultPolicy(): ApprovalPolicy {
 		return this.config.defaultPolicy;
+	}
+
+	private accountDirectory(runtime: NativeAgentRuntime, id: string) {
+		return resolve(dirname(this.path), "accounts", runtime, id);
+	}
+
+	nativeAccounts(runtime: NativeAgentRuntime): NativeAccount[] {
+		const profiles = (this.config.nativeAccounts ?? []).filter((a) => a.runtime === runtime);
+		return [
+			{
+				id: "host",
+				name: "主机配置",
+				isDefault: !profiles.some((a) => a.isDefault),
+				proxy: this.accountProxy(runtime),
+			},
+			...profiles.map(({ id, name, isDefault, proxy }) => ({
+				id,
+				name,
+				isDefault,
+				proxy,
+				directory: this.accountDirectory(runtime, id),
+			})),
+		];
+	}
+
+	updateAccount(runtime: NativeAgentRuntime, change: ParsedMethodParams<"runtime.updateAccount">["change"]): void {
+		const accounts = this.nativeAccounts(runtime);
+		if ("id" in change && !accounts.some((a) => a.id === change.id))
+			throw new PierProtocolError("NOT_FOUND", "该账号已移除，请重新选择");
+		if (
+			"name" in change &&
+			accounts.some((a) => a.name === change.name && (change.action === "create" || a.id !== change.id))
+		)
+			throw new PierProtocolError("CONFLICT", "该名称已被使用，请换一个账号名称");
+		let profiles = (this.config.nativeAccounts ?? []).map((a) => ({ ...a }));
+		switch (change.action) {
+			case "create": {
+				const id = randomUUID();
+				mkdirSync(this.accountDirectory(runtime, id), { recursive: true, mode: 0o700 });
+				profiles.push({ id, runtime, name: change.name, proxy: change.proxy, isDefault: false });
+				break;
+			}
+			case "default":
+				for (const a of profiles) if (a.runtime === runtime) a.isDefault = a.id === change.id;
+				break;
+			case "edit":
+				for (const a of profiles)
+					if (a.runtime === runtime && a.id === change.id) {
+						a.name = change.name;
+						a.proxy = change.proxy ?? undefined;
+					}
+				break;
+			case "remove":
+				profiles = profiles.filter((a) => a.runtime !== runtime || a.id !== change.id);
+		}
+		this.save({ ...this.config, nativeAccounts: profiles });
 	}
 
 	accountProxy(runtime: AgentInstallRuntime): string | undefined {

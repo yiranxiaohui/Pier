@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -31,6 +31,7 @@ import {
 import { CodexUsageReader } from "./usage.ts";
 
 export interface CodexRuntimeOptions {
+	officialAccount?: boolean;
 	accountLines?: readonly AccountLine[];
 	accountProxy?: () => string | undefined;
 	installationHome?: string;
@@ -178,15 +179,28 @@ export class CodexRuntime implements AgentRuntime {
 	private async serverFor(cwd?: string, pinnedProvider?: string): Promise<CodexAppServer> {
 		const proxy = this.options.accountProxy?.();
 		const env = this.options.env ?? process.env;
-		if (!proxy || (pinnedProvider && pinnedProvider !== "openai") || env.OPENAI_BASE_URL) return this.server();
+		if (
+			!this.options.officialAccount &&
+			(!proxy || (pinnedProvider && pinnedProvider !== "openai") || env.OPENAI_BASE_URL)
+		)
+			return this.server();
 		const candidate = this.server(proxy);
 		const { config } = await candidate.request<{ config: Json }>("config/read", { ...(cwd ? { cwd } : {}) });
 		const provider = pinnedProvider ?? config.model_provider ?? "openai";
-		if (provider !== "openai" || config.openai_base_url || config.forced_login_method === "api") return this.server();
+		if (provider !== "openai" || config.openai_base_url || config.forced_login_method === "api") {
+			if (this.options.officialAccount)
+				throw new PierProtocolError("CONFLICT", "当前项目使用自定义接口，请选择主机配置或改用官方服务商。");
+			return this.server();
+		}
 		const { account } = await candidate.request<{ account: { type: string } | null }>("account/read", {
 			refreshToken: false,
 		});
-		return account?.type === "chatgpt" ? candidate : this.server();
+		if (account?.type === "chatgpt") return candidate;
+		if (this.options.officialAccount) {
+			this.configChanged();
+			throw new PierProtocolError("CONFLICT", "请先在 Agent 配置中登录所选 ChatGPT 账号。");
+		}
+		return this.server();
 	}
 
 	async info(refresh = false): Promise<AgentRuntimeInfo> {
@@ -270,7 +284,12 @@ export class CodexRuntime implements AgentRuntime {
 
 	async listSessions(workspace: WorkspaceInfo): Promise<StoredSession[]> {
 		if (!this.executable()) return [];
-		const server = await this.serverFor(workspace.path);
+		if (this.options.officialAccount && !this.options.args && !existsSync(join(this.configDir(), "sessions")))
+			return [];
+		// Reading local history must also work while an account is signed out.
+		const server = this.options.officialAccount
+			? this.server(this.options.accountProxy?.())
+			: await this.serverFor(workspace.path);
 		const sessions: StoredSession[] = [];
 		let cursor: string | null | undefined;
 		do {

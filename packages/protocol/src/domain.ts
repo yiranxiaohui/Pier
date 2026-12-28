@@ -537,6 +537,8 @@ export const MAX_CONTEXT_LIMIT = 100_000_000;
 
 /** One agent runtime the host knows (1.22). */
 export interface AgentRuntimeInfo {
+	/** Account choices for new chats on this host (1.95). */
+	accounts?: NativeAccountChoice[];
 	id: AgentRuntimeId;
 	/** Display name, e.g. `Claude Code`. */
 	name: string;
@@ -556,6 +558,9 @@ export interface AgentRuntimeInfo {
 }
 
 export interface SessionSummary {
+	/** The native account owning the transcript. Absent for the original host configuration. */
+	accountId?: string;
+	accountName?: string;
 	id: string;
 	workspaceId: string;
 	/** Session JSONL path. Undefined for sessions that have not been persisted. */
@@ -1631,7 +1636,22 @@ export interface AgentInstallationStatus {
 	nodeRequirement?: NodeRequirement;
 }
 
+export interface NativeAccountChoice {
+	id: string;
+	name: string;
+	isDefault: boolean;
+}
+
+export interface NativeAccount extends NativeAccountChoice {
+	/** Only present for Pier-managed profiles. The original host uses its normal CLI environment. */
+	directory?: string;
+	proxy?: string;
+}
+
+export type NativeLoginStatus = "official" | "other" | "signed-out" | "unknown";
+
 export interface AgentInstallationResult {
+	accounts?: NativeAccount[];
 	/** Official account proxy on the selected Host, if configured (Claude Code and Codex, 1.94). */
 	accountProxy?: string;
 	installation: AgentInstallationStatus;

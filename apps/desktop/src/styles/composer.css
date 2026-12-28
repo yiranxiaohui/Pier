@@ -1363,3 +1363,21 @@
 .speech-settings .select {
 	width: 100%;
 }
+
+button.select.native-account-picker {
+	max-width: 145px;
+	min-width: 70px;
+	gap: 5px;
+	padding: 5px 9px;
+	border-radius: var(--radius-lg);
+	font-size: 12px;
+}
+.native-account-picker .select-value {
+	max-width: 100%;
+	overflow: hidden;
+}
+.native-account-picker .select-value > span {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}

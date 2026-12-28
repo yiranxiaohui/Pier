@@ -111,6 +111,7 @@ export interface ClaudeSessionHost {
 	processIdleMs?: number;
 	/** The `env` and `apiKeyHelper` of Claude Code's user settings, for one-off requests. */
 	userSettings?(): ClaudeUserSettings;
+	accountEnv?: NodeJS.ProcessEnv;
 	accountProxyEnv?(executable: string, cwd?: string): Promise<Record<string, string> | undefined>;
 	log(message: string): void;
 }
@@ -346,7 +347,7 @@ export class ClaudeCodeSession extends ManagedSession {
 				: {}),
 			...(this.requestedWindow === 1_000_000 ? { betas: ["context-1m-2025-08-07"] } : {}),
 			env: {
-				...process.env,
+				...(this.host.accountEnv ?? process.env),
 				...proxyEnv,
 				CLAUDE_AGENT_SDK_CLIENT_APP: "pier",
 				...(this.requestedWindow !== undefined
@@ -776,6 +777,7 @@ export class ClaudeCodeSession extends ManagedSession {
 				proxyEnv ? { ...settings, env: { ...settings.env, ...proxyEnv } } : settings,
 				signal,
 				(line) => this.host.log(`claude ${this.sessionId.slice(0, 8)} progress: ${line}`),
+				this.host.accountEnv,
 			);
 		const own = this.resolvedModel ?? (this.modelId && this.modelId !== "default" ? this.modelId : undefined);
 		if (this.progressOnOwnModel) return ask(own);

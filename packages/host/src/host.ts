@@ -64,6 +64,7 @@ import { HostStatsSampler } from "./host-stats.ts";
 import { ImageStudioService } from "./image-studio.ts";
 import { errorMessage, type ManagedSession, runtimeName } from "./managed-session.ts";
 import { ModelPriceSync } from "./model-price-sync.ts";
+import { loginStatus, NativeAccounts, nativeRuntime, profileEnv } from "./native-accounts.ts";
 import {
 	buildConversation,
 	closeTurns,
@@ -391,6 +392,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"runtime.install",
 	"runtime.setAutoUpdate",
 	"runtime.setAccountProxy",
+	"runtime.updateAccount",
 	"suggestions.set",
 	"progress.set",
 	"speech.configure",
@@ -471,6 +473,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { requestId: params.requestId, accept: params.accept };
 		case "runtime.install":
 			return { runtime: params.runtime, ...(params.source ? { source: params.source } : {}) };
+		case "runtime.updateAccount":
+			return { runtime: params.runtime, action: (params.change as { action: string }).action };
 		case "runtime.setAccountProxy":
 			return { runtime: params.runtime, enabled: params.proxy !== null };
 		case "runtime.setAutoUpdate":
@@ -731,6 +735,7 @@ export class PierHost implements RequestHandler {
 	readonly extensions: ExtensionManager;
 	readonly packageCatalog: PackageCatalog;
 	readonly settings: PiSettingsFiles;
+	private readonly accounts: NativeAccounts;
 	readonly agentConfig: AgentConfigFiles;
 	readonly claudePlugins: ClaudePlugins;
 	readonly skills: SkillManager;
@@ -811,7 +816,32 @@ export class PierHost implements RequestHandler {
 		};
 		const opencode =
 			agents.opencode === false ? undefined : new OpenCodeRuntime({ installationHome, ...agents.opencode });
+		this.accounts = new NativeAccounts(this.config, (id, directory, accountProxy) => {
+			if (id === "codex") {
+				const options = agents.codex || {};
+				return new CodexRuntime({
+					log,
+					managedDirectory,
+					installationHome,
+					accountLines,
+					...options,
+					accountProxy,
+					officialAccount: true,
+					env: profileEnv(id, directory, options.env),
+				});
+			}
+			return new ClaudeCodeRuntime({
+				log,
+				managedDirectory,
+				installationHome,
+				...(agents.claudeCode || {}),
+				accountProxy,
+				officialAccount: true,
+				configDir: directory,
+			});
+		});
 		this.pool = new SessionPool({
+			accounts: this.accounts,
 			runtimes: [
 				new PiRuntime(env),
 				...Object.values(nativeRuntimes).filter((r) => r !== undefined),
@@ -891,6 +921,7 @@ export class PierHost implements RequestHandler {
 			currentOpenCode: () => opencode?.executable(),
 			onInstalled: (runtime) => {
 				this.pool.runtime(runtime).installationChanged?.();
+				this.accounts.changed(runtime, true);
 				this.broadcast({ type: "runtime.changed", runtime });
 			},
 		});
@@ -1504,6 +1535,7 @@ export class PierHost implements RequestHandler {
 		workspaceId: string | undefined,
 	): void {
 		this.pool.runtimes.find((r) => r.id === runtime)?.configChanged?.();
+		if (scope !== "user") this.accounts.changed(runtime);
 		this.broadcast({
 			type: "agentConfig.changed",
 			runtime,
@@ -1989,7 +2021,23 @@ export class PierHost implements RequestHandler {
 					agent: await this.pool.runtime(params.runtime).info(params.refresh),
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
 					accountProxy: this.config.accountProxy(params.runtime),
+					...(nativeRuntime(params.runtime) ? { accounts: this.accounts.list(params.runtime) } : {}),
 				};
+			},
+			"runtime.updateAccount": (_ctx, params) => {
+				this.pool.runtime(params.runtime);
+				const accounts = this.accounts.update(params, (id) => this.pool.all().some((s) => s.accountId === id));
+				this.pool.clearStoredLists();
+				this.broadcast({ type: "runtime.changed", runtime: params.runtime });
+				if (params.change.action === "edit" || params.change.action === "remove")
+					for (const ws of this.config.listWorkspaces())
+						this.broadcast({ type: "session.listChanged", workspaceId: ws.id });
+				return { accounts };
+			},
+			"runtime.accountStatus": async (_ctx, { runtime, id }) => {
+				const { executable } = await this.pool.runtime(runtime).info();
+				const account = this.accounts.get(runtime, id);
+				return { status: executable ? await loginStatus(runtime, executable, account) : ("unknown" as const) };
 			},
 			"runtime.setAccountProxy": (_ctx, { runtime, proxy }) => {
 				const agent = this.pool.runtime(runtime);
@@ -2064,12 +2112,18 @@ export class PierHost implements RequestHandler {
 				return {
 					installation,
 					agent: await agent.info(),
+					...(nativeRuntime(params.runtime) ? { accounts: this.accounts.list(params.runtime) } : {}),
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
 					accountProxy: this.config.accountProxy(params.runtime),
 				};
 			},
 			"session.create": async (_ctx, params) => {
-				const session = await this.pool.create(this.requireWorkspace(params.workspaceId), params.name, params.runtime);
+				const session = await this.pool.create(
+					this.requireWorkspace(params.workspaceId),
+					params.name,
+					params.runtime,
+					params.accountId,
+				);
 				this.broadcast({ type: "session.listChanged", workspaceId: params.workspaceId });
 				return { session: session.summary() };
 			},
@@ -2268,11 +2322,11 @@ export class PierHost implements RequestHandler {
 			"model.list": async (_ctx, params) => {
 				if (params?.sessionId) {
 					const session = this.pool.require(params.sessionId);
-					const models = await this.pool.runtime(session.runtimeId).listModels(session.workspacePath);
+					const models = await this.pool.sessionRuntime(session).listModels(session.workspacePath);
 					const { model: current, thinkingLevel } = session.modelState();
 					return current ? { models, current, thinkingLevel } : { models, thinkingLevel };
 				}
-				const runtime = this.pool.runtime(params?.runtime);
+				const runtime = this.pool.accountRuntime(params?.runtime, params?.accountId);
 				const directory = params?.workspaceId ? this.requireWorkspace(params.workspaceId).path : undefined;
 				const models = await runtime.listModels(directory);
 				if (directory) {

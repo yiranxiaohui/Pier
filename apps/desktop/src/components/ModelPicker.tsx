@@ -595,6 +595,8 @@ export function NewChatModelPicker({
 	const online = useAppState((s) => s.nodes[node]?.connection === "open");
 	const choice = useAppState((s) => s.newChatModel[node]);
 	const runtime = useAppState((s) => s.newChatRuntime[node] ?? "pi");
+	const accountId = useAppState((s) => s.newChatAccount?.[node]);
+	const agentVersion = useAppState((s) => s.agentConfigVersion);
 	const canFast =
 		runtime === "codex" && runtimes.some((r) => r.id === runtime && r.available && r.capabilities.fastMode);
 	// Reload the defaults when this computer's providers or default model change.
@@ -609,7 +611,7 @@ export function NewChatModelPicker({
 		let live = true;
 		setDefaults(undefined);
 		store
-			.listModels(workspace.id, runtime)
+			.listModels(workspace.id, runtime, true)
 			.then((r) => {
 				if (!live) return;
 				setDefaults({
@@ -624,7 +626,7 @@ export function NewChatModelPicker({
 		return () => {
 			live = false;
 		};
-	}, [store, workspace.id, online, providers, runtime]);
+	}, [store, workspace.id, online, providers, runtime, accountId, agentVersion]);
 
 	// A picked model that is no longer available falls back to the default.
 	const stale = !!choice?.model && !!defaults && !defaults.models.some((m) => sameModel(m, choice.model));
@@ -656,7 +658,7 @@ export function NewChatModelPicker({
 			{...(disabled ? { disabled } : {})}
 			manageable={runtime === "pi"}
 			loadModels={() =>
-				store.listModels(workspace.id, runtime).then((r) => {
+				store.listModels(workspace.id, runtime, true).then((r) => {
 					setDefaults((d) => ({ ...d, models: r.models }));
 					return r.models;
 				})

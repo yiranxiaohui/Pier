@@ -39,6 +39,7 @@ function settingsPage(id: string) {
  */
 export function AgentDropdown({
 	runtime,
+	accountName,
 	runtimes,
 	node,
 	heading,
@@ -51,6 +52,7 @@ export function AgentDropdown({
 	onPick,
 }: {
 	runtime: AgentRuntimeId;
+	accountName?: string;
 	runtimes: AgentRuntimeInfo[];
 	/** The computer the agents run on, for their settings page. */
 	node: string;
@@ -76,7 +78,10 @@ export function AgentDropdown({
 				title={title}
 			>
 				{busy ? <IconLoader size={14} className="spin" /> : <AgentIcon runtime={runtime} size={14} />}
-				<span>{agentRuntimeLabel(runtime)}</span>
+				<span>
+					{agentRuntimeLabel(runtime)}
+					{accountName ? ` · ${accountName}` : ""}
+				</span>
 				<IconChevronUp size={13} className="chip-caret" />
 			</button>
 			{open ? (
@@ -182,6 +187,10 @@ export function SessionAgentPicker({
 			runtime={runtime}
 			runtimes={runtimes}
 			node={node}
+			accountName={
+				runtimes.find((r) => r.id === runtime)?.accounts?.find((a) => a.id === session.accountId)?.name ??
+				session.accountName
+			}
 			heading={empty && !pending ? "由哪个 Agent 来做？" : "交给哪个 Agent 继续？"}
 			note={note}
 			title={title}

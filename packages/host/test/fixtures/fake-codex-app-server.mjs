@@ -574,6 +574,7 @@ const handlers = {
 	},
 	"model/list": () => ({ data: MODELS, nextCursor: null }),
 	"account/read": () => ({ account: { type: config().accountType ?? "chatgpt" } }),
+	"fake/accountHome": () => process.env.CODEX_HOME,
 	"fake/network": () => ({ proxy: process.env.HTTPS_PROXY, bypass: process.env.NO_PROXY }),
 	"config/read": () => ({ config: { model: null, model_provider: null, model_providers: {}, ...config() } }),
 	"thread/start": (params) => {
