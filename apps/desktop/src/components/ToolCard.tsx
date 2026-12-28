@@ -6,9 +6,9 @@ import {
 	toolOutputImages,
 	toolOutputText,
 } from "@pier/chat-state";
-import type { UiRequest } from "@pier/protocol";
+import type { SubagentInfo, UiRequest } from "@pier/protocol";
 import hljs from "highlight.js/lib/common";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes, languageForPath } from "../lib/format.ts";
 import { toolErrorLine } from "../lib/tool-error.ts";
 import {
@@ -31,6 +31,7 @@ import {
 	IconX,
 } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
+import { SubagentRow, SubagentScopeContext, useNow } from "./SubagentCard.tsx";
 import { TranscriptImage } from "./TranscriptImage.tsx";
 
 const STATUS_LABEL: Record<ToolBlock["status"], string> = {
@@ -247,6 +248,40 @@ export function ToolImages({ result }: { result: unknown }) {
 	);
 }
 
+function WaitingSubagents({
+	subagents,
+	openSubagent,
+}: {
+	subagents: readonly SubagentInfo[];
+	openSubagent?: (subagentId: string) => void;
+}) {
+	const now = useNow(subagents.some((subagent) => subagent.status === "running"));
+	const canOpen = !!openSubagent && subagents.some((subagent) => subagent.transcript);
+	return (
+		<div className="tool-subagents">
+			<div className="tool-subagents-heading">
+				<span>相关 Subagent</span>
+				{canOpen ? <span>点击查看对话</span> : null}
+			</div>
+			{subagents.length ? (
+				<div className="tool-subagents-list">
+					{subagents.map((subagent) => (
+						<SubagentRow
+							key={subagent.id}
+							subagent={subagent}
+							now={now}
+							selected={false}
+							onOpen={subagent.transcript && openSubagent ? () => openSubagent(subagent.id) : undefined}
+						/>
+					))}
+				</div>
+			) : (
+				<div className="tool-subagents-empty">当前会话还没有可查看的 Subagent 记录。</div>
+			)}
+		</div>
+	);
+}
+
 function defaultOpen(block: ToolBlock): boolean {
 	if (block.status === "done" || block.status === "error") return false;
 	if (block.status === "running") return true;
@@ -261,10 +296,20 @@ export const ToolCard = memo(function ToolCard({
 	block: ToolBlock;
 	approval?: UiRequest | undefined;
 }) {
+	const scope = useContext(SubagentScopeContext);
 	const [openOverride, setOpen] = useState<boolean | undefined>(undefined);
 	const open = openOverride ?? (approval ? true : defaultOpen(block));
 	const { call, status } = block;
 	const summary = summarizeToolCall(call.name, call.arguments);
+	const args = (call.arguments ?? {}) as Record<string, unknown>;
+	const receiverIds = Array.isArray(args.receivers)
+		? new Set(args.receivers.filter((id): id is string => typeof id === "string"))
+		: undefined;
+	const waitingSubagents =
+		call.name === "wait_agent"
+			? (scope?.subagents ?? []).filter((subagent) => !receiverIds || receiverIds.has(subagent.id))
+			: [];
+	const headerSummary = summary || (waitingSubagents.length ? `${waitingSubagents.length} 个 Subagent` : "");
 	const label = TOOL_LABEL[call.name] ?? call.name;
 	const Icon = TOOL_ICON[call.name] ?? IconWrench;
 	const isCommand = call.name === "bash" || call.name === "powershell";
@@ -280,8 +325,8 @@ export const ToolCard = memo(function ToolCard({
 				</span>
 				<span className="tool-name">{label}</span>
 				{isCommand && diagnostic ? null : (
-					<span className="tool-summary" title={summary}>
-						{summary || (status === "generating" ? `${call.partialJson?.length ?? 0} 字节…` : "")}
+					<span className="tool-summary" title={headerSummary}>
+						{headerSummary || (status === "generating" ? `${call.partialJson?.length ?? 0} 字节…` : "")}
 					</span>
 				)}
 				<span className={`tool-status ${approval ? "awaiting" : status}`}>
@@ -307,6 +352,9 @@ export const ToolCard = memo(function ToolCard({
 					) : null}
 					<ToolBody block={block} output={output} />
 					<ToolImages result={result} />
+					{waitingSubagents.length ? (
+						<WaitingSubagents subagents={waitingSubagents} openSubagent={scope?.openSubagent} />
+					) : null}
 				</div>
 			) : null}
 		</div>

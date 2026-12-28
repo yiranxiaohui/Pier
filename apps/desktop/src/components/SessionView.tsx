@@ -380,7 +380,14 @@ export function SessionView({ session }: { session: SessionSummary }) {
 	useAppState((s) => s.connection);
 	const controller = store.chat(session);
 	const view = useChatView(controller);
-	const scope = useMemo(() => ({ sessionId: session.id, controller }), [session.id, controller]);
+	const scope = useMemo(
+		() => ({
+			sessionId: session.id,
+			controller,
+			openSubagent: (subagentId: string) => store.openSubagent(session.id, subagentId),
+		}),
+		[session.id, controller, store],
+	);
 	const workspace = useAppState((s) => s.workspaces).find((w) => w.id === session.workspaceId);
 	const node = useAppState((s) => s.workspaceNodes[session.workspaceId] ?? LOCAL_NODE);
 	const nodeOnline = useAppState((s) => s.nodes[node]?.connection === "open");

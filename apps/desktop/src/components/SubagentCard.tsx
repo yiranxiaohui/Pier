@@ -19,6 +19,10 @@ import {
 export interface SubagentScope {
 	sessionId: string;
 	controller?: ChatController | undefined;
+	/** All subagents known by the transcript, used by collaboration tool cards. */
+	subagents?: readonly SubagentInfo[];
+	/** Open a subagent conversation in the right-hand panel. */
+	openSubagent?: (subagentId: string) => void;
 }
 
 export const SubagentScopeContext = createContext<SubagentScope | undefined>(undefined);
@@ -94,7 +98,7 @@ export function delegates(block: ToolBlock): boolean {
 	return block.status === "generating" || block.status === "pending" || block.status === "running";
 }
 
-function SubagentRow({
+export function SubagentRow({
 	subagent,
 	now,
 	selected,

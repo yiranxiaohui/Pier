@@ -175,7 +175,14 @@ export function SubagentPanel({
 	const conversation = useConversation(controller, subagent);
 	const running = subagent?.status === "running";
 	const now = useNow(running);
-	const scope = useMemo<SubagentScope>(() => ({ sessionId, controller }), [sessionId, controller]);
+	const scope = useMemo<SubagentScope>(
+		() => ({
+			sessionId,
+			controller,
+			openSubagent: (id) => store.openSubagent(sessionId, id),
+		}),
+		[sessionId, controller, store],
+	);
 	const chat = useMemo(
 		() => (subagent && view ? conversationChat(conversation, subagent, view.chat) : undefined),
 		[conversation, subagent, view],

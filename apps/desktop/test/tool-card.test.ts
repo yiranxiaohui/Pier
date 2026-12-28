@@ -1,7 +1,9 @@
 import type { ToolBlock } from "@pier/chat-state";
+import type { SubagentInfo } from "@pier/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { SubagentScopeContext } from "../src/components/SubagentCard.tsx";
 import { ToolCard } from "../src/components/ToolCard.tsx";
 import { toolErrorLine } from "../src/lib/tool-error.ts";
 
@@ -75,5 +77,33 @@ describe("desktop tool cards", () => {
 		const pending = renderToStaticMarkup(createElement(ToolCard, { block: { ...block, status: "pending" }, approval }));
 		expect(pending).toContain("等待审批");
 		expect(pending).toContain("tool-command");
+	});
+
+	it("shows child conversations from a wait_agent card", () => {
+		const subagent: SubagentInfo = {
+			id: "child",
+			name: "reader",
+			status: "running",
+			steps: 1,
+			stoppable: true,
+			transcript: true,
+			revision: 1,
+		};
+		const block: ToolBlock = {
+			kind: "tool",
+			call: { ...call, name: "wait_agent", arguments: {} },
+			status: "running",
+		};
+		const html = renderToStaticMarkup(
+			createElement(
+				SubagentScopeContext.Provider,
+				{ value: { sessionId: "session", subagents: [subagent], openSubagent: () => {} } },
+				createElement(ToolCard, { block }),
+			),
+		);
+		expect(html).toContain("1 个 Subagent");
+		expect(html).toContain("相关 Subagent");
+		expect(html).toContain("reader");
+		expect(html).toContain('title="查看 Subagent 的对话"');
 	});
 });
