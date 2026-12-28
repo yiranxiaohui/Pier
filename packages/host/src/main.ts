@@ -81,6 +81,10 @@ function log(message: string): void {
 }
 
 async function main(): Promise<void> {
+	if (process.env.PIER_CLAUDE_BROWSER_DIR && process.argv[2]?.startsWith("https://")) {
+		const { writeClaudeLoginLink } = await import("./native-login.ts");
+		return writeClaudeLoginLink(process.env.PIER_CLAUDE_BROWSER_DIR, process.argv[2]);
+	}
 	if (process.argv[2] === "--claude-account-files") {
 		const { runProfileFileOperation } = await import("./claude/profile-files.ts");
 		return runProfileFileOperation();

@@ -94,11 +94,14 @@ export class LoopbackRelays {
 	private readonly relays = new Map<string, Relay>();
 
 	/** Listen on a random loopback port for one sign-in's redirect. */
-	async open(connectionId: string): Promise<{ relayId: string; redirectUri: string; expiresAt: string }> {
+	async open(
+		connectionId: string,
+		claudePort?: number,
+	): Promise<{ relayId: string; redirectUri: string; expiresAt: string }> {
 		const server = createServer();
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);
-			server.listen(0, "127.0.0.1", () => {
+			server.listen(claudePort ?? 0, "127.0.0.1", () => {
 				server.off("error", reject);
 				resolve();
 			});

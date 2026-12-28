@@ -27,23 +27,25 @@ export function profileEnv(runtime: NativeAgentRuntime, directory: string, base 
 	return env;
 }
 
+export function loginOptions(runtime: NativeAgentRuntime, account: NativeAccount) {
+	const env = account.directory ? profileEnv(runtime, account.directory) : { ...process.env };
+	if (account.proxy) Object.assign(env, accountProxyEnv(account.proxy));
+	return { env, cwd: account.directory ?? homedir(), windowsHide: true };
+}
+
 /** Let the vendor CLI read its own credentials. Never return/log raw output, including on errors. */
 export function loginStatus(
 	runtime: NativeAgentRuntime,
 	executable: string,
 	account: NativeAccount,
 ): Promise<NativeLoginStatus> {
-	const env = account.directory ? profileEnv(runtime, account.directory) : { ...process.env };
-	if (account.proxy) Object.assign(env, accountProxyEnv(account.proxy));
 	return new Promise((resolveStatus) => {
 		execFile(
 			executable,
 			runtime === "codex" ? ["login", "status"] : ["auth", "status", "--json"],
 			{
-				env,
-				cwd: account.directory ?? homedir(),
+				...loginOptions(runtime, account),
 				timeout: 10000,
-				windowsHide: true,
 				shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
 			},
 			(error, stdout, stderr) => {

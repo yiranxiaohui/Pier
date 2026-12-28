@@ -8,6 +8,7 @@ export interface AppServerOptions {
 	/** Arguments before `app-server` flags; defaults to `["app-server"]`. */
 	args?: string[];
 	env?: NodeJS.ProcessEnv;
+	cwd?: string;
 	clientName: string;
 	clientVersion: string;
 	log?: (message: string) => void;
@@ -84,6 +85,7 @@ export class CodexAppServer {
 		const child = spawn(this.options.executable, this.options.args ?? ["app-server"], {
 			stdio: ["pipe", "pipe", "pipe"],
 			env: this.options.env ?? process.env,
+			cwd: this.options.cwd,
 			windowsHide: true,
 			shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(this.options.executable),
 		});

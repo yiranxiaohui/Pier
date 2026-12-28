@@ -1684,3 +1684,36 @@ button.agent-file-help {
 		flex-wrap: wrap;
 	}
 }
+
+.profile-login,
+.profile-code {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 12px;
+}
+.profile-login {
+	justify-content: space-between;
+	margin: 0 var(--agent-inset) 14px;
+	padding: 14px 16px;
+	border-radius: 10px;
+	background: var(--bg-elevated);
+	font-size: 13px;
+	line-height: 1.65;
+}
+.profile-login > div,
+.profile-login > span {
+	flex: 1 1 220px;
+	overflow-wrap: anywhere;
+}
+.profile-code {
+	margin: 8px 0;
+}
+.profile-code strong {
+	font-size: 19px;
+	letter-spacing: 0.08em;
+}
+.profile-login .link-button {
+	font-size: 12.5px;
+	padding: 0;
+}

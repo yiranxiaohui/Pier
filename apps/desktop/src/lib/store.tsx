@@ -92,6 +92,7 @@ import { remoteServiceUrl } from "./browser-url.ts";
 import { fileToken } from "./composer-text.ts";
 import { workspaceNameError } from "./file-names.ts";
 import { imageFileName, parseDataUrl } from "./image-clipboard.ts";
+import { type LoginPrompt, runNativeLogin } from "./native-login.ts";
 import { newSessionDefaultsFromSettings } from "./new-session-defaults.ts";
 import { withSessionActivity } from "./session-list.ts";
 import { remotePageBlocker } from "./settings-target.ts";
@@ -2456,6 +2457,22 @@ export class PierStore {
 		const client = this.settingsClient;
 		if (!client) throw this.settingsOffline();
 		return (await client.request("runtime.updateAccount", params)).accounts;
+	}
+
+	async loginNativeAccount(
+		params: MethodParams<"runtime.loginStart">,
+		signal: AbortSignal,
+		ready: (prompt: LoginPrompt) => void,
+	) {
+		const client = this.settingsClient;
+		const local = this.localClient;
+		if (!client || !local) throw this.settingsOffline();
+		return runNativeLogin(client, local, this.state.settingsNode !== LOCAL_NODE, params, signal, (prompt) => {
+			ready(prompt);
+			void this.bridge.openExternal(prompt.authorizeUrl).catch(() => {
+				/* The panel lets the user retry. */
+			});
+		});
 	}
 
 	async nativeAccountStatus(runtime: MethodParams<"runtime.accountStatus">["runtime"], id: string) {

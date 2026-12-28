@@ -1,4 +1,4 @@
-# Pier 协议 v1.95
+# Pier 协议 v1.96
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -208,6 +208,10 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 | `runtime.list` | `{}` | `{ runtimes: AgentRuntimeInfo[] }`；`AgentRuntimeInfo = { id, name, available, reason?, version?, executable?, capabilities, contextLimitDefault? }`。`contextLimitDefault`（1.64）是这个运行时新会话默认的上下文上限（见下文「上下文上限」），没有默认值时省略。`available` 表示能新建会话（CLI 已安装；登录状态在使用时才检查），不可用时 `reason` 说明原因。CLI 依次从 `PIER_CLAUDE_PATH` / `PIER_CODEX_PATH`、用户级公共安装（旧版 Pier 独立安装作为兼容回退）、`PATH` 与常见安装目录中查找 |
 | `runtime.installStatus`（1.32） | `{ runtime: "claude-code" \| "codex" \| "pi" \| "opencode", refresh?: boolean }` | `{ installation: AgentInstallationStatus, agent: AgentRuntimeInfo, autoUpdate?: boolean, installedVersion?: string, accountProxy?: string }`；`refresh: true` 重新运行版本探测，其余请求使用缓存。`autoUpdate`（1.56）为该主机上这个 Agent 的后台自动更新开关，默认开启；pi 与 OpenCode 自 1.73 起返回。`runtime: "pi"`（1.61）：`installedVersion` 是磁盘上已安装、但与 Host 已加载版本（`agent.version`）不同的 pi 版本，重启 Host 后生效 |
 | `runtime.updateAccount`（1.95） | `{ runtime, change }` | 按主机和 Agent 管理官方账号。操作为 `{ action: "create", name, proxy? }`、`{ action: "edit", id, name, proxy }`（清空传 `null`）、`{ action: "default", id }` 或 `{ action: "remove", id }`。返回 `{ accounts }`，广播 `runtime.changed`。独立账号 ID 由主机生成。移除保留本地文件，有打开的会话时返回 `CONFLICT`。 |
+| `runtime.loginStart`（1.96） | `{ runtime, id }` | 启动所选账号的官方 CLI 登录。返回 `{ flowId, authorizeUrl, userCode? }`。本机由浏览器完成，远程 Codex 使用设备码，远程 Claude Code 须在打开授权页前在本机监听回调端口。 |
+| `runtime.loginWait`（1.96） | `{ flowId }` | 等待当前连接发起的登录完成，CLI 确认后返回 `{ status: "official" }`。取消、断线或 10 分钟后清理。 |
+| `runtime.loginCallback`（1.96） | `{ flowId, query }` | 仅限发起远程 Claude 登录的连接。校验 state 后将回调交给原 CLI，返回 `LoopbackCallbackPage`。 |
+| `runtime.loginCancel`（1.96） | `{ flowId }` | 终止当前连接的待授权进程，返回 `{ cancelled }`。 |
 | `runtime.accountStatus`（1.95） | `{ runtime, id }` | 返回 `{ status }`，状态为 `official`、`other`、`signed-out` 或 `unknown`。不传输 CLI 原始输出或登录凭据。 |
 | `runtime.setAccountProxy`（1.94） | `{ runtime: "claude-code" \| "codex", proxy: string \| null }` | 返回 `{ proxy: string \| null }`。按主机和 Agent 保存官方账号代理地址（HTTP 或 HTTPS，不含凭据、路径、查询或片段），`null` 清除。变更时广播 `runtime.changed`。已配置的地址通过 `runtime.installStatus` 和 `runtime.install` 的 `accountProxy` 返回。远程操作的审计记录仅包含 Agent 和启用状态。 |
 | `runtime.setAutoUpdate`（1.56） | `{ runtime: "claude-code" \| "codex" \| "pi" \| "opencode", enabled: boolean }` | `{ enabled }`；保存开关并广播 `runtime.changed`；`pi` 与 `opencode` 需要 1.73。关闭时取消正在进行的后台检查或下载，已开始运行的 `pi update` 不中断。已配对设备可设置，远程操作记入审计日志 |
@@ -500,7 +504,7 @@ pi 终端界面自带的命令（`/model`、`/compact`、`/new`、`/fork`、`/na
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
-| `loopback.open` 🔒 | — | `{ relayId, redirectUri, expiresAt }`；在 `127.0.0.1` 的随机端口监听 `/callback`（11 分钟后、调用 `loopback.close` 或连接断开时关闭）。其他路径返回 404 |
+| `loopback.open` 🔒 | `{ claudePort? }` | `{ relayId, redirectUri, expiresAt }`；在 `127.0.0.1` 的随机端口（远程 Claude Code 授权时用 CLI 指定的 `claudePort`，1.96）监听 `/callback`（11 分钟后、调用 `loopback.close` 或连接断开时关闭）。其他路径返回 404 |
 | `loopback.next` 🔒 | `{ relayId }` | `{ requestId, query }`；等待下一个回调。浏览器一直等到 `loopback.respond`，最多 1 分钟后显示「请回到 Pier 查看登录结果」。中继关闭后 `NOT_FOUND` |
 | `loopback.respond` 🔒 | `{ relayId, requestId, status, title, detail }` | `{ responded }`；在浏览器中显示页面；浏览器已断开或已经回复过时为 `false` |
 | `loopback.close` 🔒 | `{ relayId }` | `{ closed }` |

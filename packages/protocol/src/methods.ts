@@ -581,6 +581,10 @@ export const MethodParamsSchemas = {
 			z.object({ action: z.literal("remove"), id: z.uuid() }),
 		]),
 	}),
+	"runtime.loginStart": z.object({ runtime: NativeAgentRuntimeSchema, id: NativeAccountId }),
+	"runtime.loginWait": z.object({ flowId: z.uuid() }),
+	"runtime.loginCallback": z.object({ flowId: z.uuid(), query: z.string().max(8000) }),
+	"runtime.loginCancel": z.object({ flowId: z.uuid() }),
 	"runtime.accountStatus": z.object({ runtime: NativeAgentRuntimeSchema, id: NativeAccountId }),
 	/** Per-host proxy for native subscription sessions. Null removes the override (1.94). */
 	"runtime.setAccountProxy": z.object({ runtime: NativeAgentRuntimeSchema, proxy: AccountProxySchema.nullable() }),
@@ -851,7 +855,7 @@ export const MethodParamsSchemas = {
 	 * whose browser waits until `loopback.respond` gives the page to show (or a minute passes).
 	 * Relays close after 11 minutes, with `loopback.close`, or when the connection closes.
 	 */
-	"loopback.open": z.object({}).optional(),
+	"loopback.open": z.object({ claudePort: z.number().int().min(1024).max(65535).optional() }).optional(),
 	"loopback.next": z.object({ relayId: Id }),
 	"loopback.respond": z.object({
 		relayId: Id,
@@ -1305,6 +1309,10 @@ export interface MethodResults {
 	"runtime.install": AgentInstallationResult;
 	"runtime.setAutoUpdate": { enabled: boolean };
 	"runtime.updateAccount": { accounts: NativeAccount[] };
+	"runtime.loginStart": { flowId: string; authorizeUrl: string; userCode?: string };
+	"runtime.loginWait": { status: NativeLoginStatus };
+	"runtime.loginCallback": LoopbackCallbackPage;
+	"runtime.loginCancel": { cancelled: boolean };
 	"runtime.accountStatus": { status: NativeLoginStatus };
 	"runtime.setAccountProxy": { proxy: string | null };
 	"suggestions.get": { enabled: boolean };

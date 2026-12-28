@@ -5,10 +5,12 @@ import {
 	type NativeAgentRuntime,
 	type NativeLoginStatus,
 } from "@pier/protocol";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentLoginCommand } from "../lib/agent-login.ts";
+import type { LoginPrompt } from "../lib/native-login.ts";
+import { hostSpeaksMinor } from "../lib/settings-target.ts";
 import { useSettingsTarget, useStore } from "../lib/store.tsx";
-import { IconChevronDown, IconLoader, IconPlus, IconRefresh, IconTrash, IconUser } from "./Icons.tsx";
+import { IconChevronDown, IconExternal, IconLoader, IconPlus, IconRefresh, IconTrash, IconUser } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
 
 const statusLabels: Record<NativeLoginStatus, string> = {
@@ -18,42 +20,6 @@ const statusLabels: Record<NativeLoginStatus, string> = {
 	unknown: "状态未知",
 };
 type Change = MethodParams<"runtime.updateAccount">["change"];
-
-function LoginStatus({
-	runtime,
-	account,
-	refresh,
-}: {
-	runtime: NativeAgentRuntime;
-	account: NativeAccount;
-	refresh: number;
-}) {
-	const store = useStore();
-	const target = useSettingsTarget();
-	const [status, setStatus] = useState<NativeLoginStatus>();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh after CLI login or proxy changes.
-	useEffect(() => {
-		if (!target.online) return;
-		let live = true;
-		setStatus(undefined);
-		void store.nativeAccountStatus(runtime, account.id).then(
-			(value) => {
-				if (live) setStatus(value);
-			},
-			() => {
-				if (live) setStatus("unknown");
-			},
-		);
-		return () => {
-			live = false;
-		};
-	}, [store, target.online, runtime, account.id, account.proxy, refresh]);
-	return (
-		<span className="profile-status" data-status={status}>
-			{!target.online ? "离线" : status ? statusLabels[status] : "检测中…"}
-		</span>
-	);
-}
 
 export function NativeAccountList({
 	runtime,
@@ -76,7 +42,62 @@ export function NativeAccountList({
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [refresh, setRefresh] = useState(0);
-	const disabled = busy || !target.online;
+	const guided = hostSpeaksMinor(target.hostInfo, 96);
+	const [statuses, setStatuses] = useState<Record<string, NativeLoginStatus>>({});
+	const [login, setLogin] = useState<{ id: string; prompt?: LoginPrompt; error?: string }>();
+	const pending = useRef<AbortController | undefined>(undefined);
+	const waiting = !!login && !login.error;
+	const disabled = busy || !target.online || waiting;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh after login or manual refresh.
+	useEffect(() => {
+		if (!target.online || !executable) return;
+		let live = true;
+		setStatuses({});
+		for (const account of accounts) {
+			void store
+				.nativeAccountStatus(runtime, account.id)
+				.catch(() => "unknown" as const)
+				.then((status) => {
+					if (live) setStatuses((old) => ({ ...old, [account.id]: status }));
+				});
+		}
+		return () => {
+			live = false;
+		};
+	}, [accounts, store, target.online, runtime, executable, refresh]);
+
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			pending.current?.abort();
+		};
+	}, []);
+
+	function cancelLogin() {
+		pending.current?.abort();
+		pending.current = undefined;
+		setLogin(undefined);
+	}
+
+	async function signIn(id: string) {
+		if (pending.current) return;
+		const controller = new AbortController();
+		pending.current = controller;
+		setLogin({ id });
+		try {
+			await store.loginNativeAccount({ runtime, id }, controller.signal, (prompt) => setLogin({ id, prompt }));
+			if (!controller.signal.aborted) {
+				setLogin(undefined);
+				setRefresh((n) => n + 1);
+			}
+		} catch (e) {
+			if (!controller.signal.aborted) setLogin({ id, error: e instanceof Error ? e.message : "登录失败，请重试。" });
+		} finally {
+			if (pending.current === controller) pending.current = undefined;
+		}
+	}
 	const host = editing === "host";
 	const adding = editing === "new";
 	const vendor = runtime === "codex" ? "ChatGPT" : "Claude";
@@ -89,6 +110,7 @@ export function NativeAccountList({
 	}, [accounts, editing]);
 
 	function edit(account?: NativeAccount) {
+		setLogin(undefined);
 		setEditing(account?.id ?? "new");
 		setConfirmation(false);
 		setError("");
@@ -101,7 +123,7 @@ export function NativeAccountList({
 		setError("");
 	}
 
-	async function save(change?: Change) {
+	async function save(change?: Change, loginAfter = false) {
 		if (disabled) return;
 		setError("");
 		const value = proxy.trim();
@@ -124,7 +146,12 @@ export function NativeAccountList({
 						? { action: "create", name: name.trim(), proxy: value || undefined }
 						: { action: "edit", id: editing, name: name.trim(), proxy: value || null };
 				if (!change) return;
-				onSaved(await store.updateNativeAccount({ runtime, change }));
+				const updated = await store.updateNativeAccount({ runtime, change });
+				onSaved(updated);
+				if (loginAfter && change.action === "create") {
+					const created = updated.find((a) => a.name === name.trim());
+					if (created && mounted.current) void signIn(created.id);
+				}
 			}
 			close();
 		} catch (e) {
@@ -214,9 +241,14 @@ export function NativeAccountList({
 						</div>
 						<p>
 							支持无需认证的 HTTP 或 HTTPS
-							代理，留空沿用主机网络。仅用于官方登录命令和新建、重开的账号会话。浏览器授权页沿用浏览器网络。
+							代理，留空沿用主机网络。仅用于官方登录和新建、重开的账号会话。浏览器授权页沿用浏览器网络。
 						</p>
-						{adding ? <p>添加后请复制该账号的登录命令，完成 {vendor} 授权。</p> : null}
+						{adding ? (
+							<p>
+								{guided && executable ? "选择「添加并登录」，在浏览器中完成" : "添加后请复制登录命令，完成"} {vendor}{" "}
+								授权。
+							</p>
+						) : null}
 						{account?.directory ? (
 							<div className="profile-path">
 								<span className="mono">{account.directory}</span>
@@ -232,6 +264,13 @@ export function NativeAccountList({
 								>
 									设为默认
 								</button>
+							) : null}
+							{account && executable && guided ? (
+								<CopyButton
+									disabled={disabled || dirty}
+									label="复制登录命令"
+									text={agentLoginCommand(runtime, executable, windows, account.proxy, account.directory)}
+								/>
 							) : null}
 							{account && executable ? (
 								<CopyButton
@@ -257,10 +296,24 @@ export function NativeAccountList({
 							<button type="button" disabled={busy} className="profile-cancel" onClick={close}>
 								取消
 							</button>
-							<button type="submit" className="primary" disabled={disabled || !dirty}>
+							<button
+								type="submit"
+								className={adding && guided && executable ? undefined : "primary"}
+								disabled={disabled || !dirty}
+							>
 								{busy ? <IconLoader className="spin" size={14} /> : null}
 								{adding ? "添加并保存" : "保存修改"}
 							</button>
+							{adding && guided && executable ? (
+								<button
+									type="button"
+									disabled={disabled}
+									className="primary"
+									onClick={() => void save(undefined, true)}
+								>
+									添加并登录
+								</button>
+							) : null}
 						</div>
 					</>
 				)}
@@ -296,6 +349,8 @@ export function NativeAccountList({
 			{adding ? editor() : null}
 			{accounts.map((a) => {
 				const active = editing === a.id;
+				const status = statuses[a.id];
+				const current = login?.id === a.id ? login : undefined;
 				return (
 					<div className="profile-item" key={a.id}>
 						<div className="profile-summary">
@@ -304,7 +359,11 @@ export function NativeAccountList({
 								<div className="profile-line">
 									<strong>{a.name}</strong>
 									{a.isDefault ? <span className="mini-tag accent">默认</span> : null}
-									{executable ? <LoginStatus runtime={runtime} account={a} refresh={refresh} /> : null}
+									{executable ? (
+										<span className="profile-status" data-status={status}>
+											{!target.online ? "离线" : status ? statusLabels[status] : "检测中…"}
+										</span>
+									) : null}
 								</div>
 								<span className="profile-network" title={a.proxy}>
 									{a.proxy ? <span className="mono">{a.proxy}</span> : "沿用主机网络"}
@@ -312,7 +371,12 @@ export function NativeAccountList({
 								</span>
 							</div>
 							<div className="profile-actions">
-								{executable ? (
+								{executable && guided ? (
+									<button type="button" disabled={disabled || !!editing} onClick={() => void signIn(a.id)}>
+										{current && waiting ? <IconLoader size={14} className="spin" /> : <IconExternal size={14} />}
+										{current && waiting ? "登录中" : status === "official" ? "重新登录" : "登录"}
+									</button>
+								) : executable ? (
 									<CopyButton
 										key={a.proxy}
 										text={agentLoginCommand(runtime, executable, windows, a.proxy, a.directory)}
@@ -323,7 +387,7 @@ export function NativeAccountList({
 								<button
 									type="button"
 									aria-expanded={active}
-									disabled={busy || (!!editing && !active)}
+									disabled={busy || waiting || (!!editing && !active)}
 									onClick={() => (active ? close() : edit(a))}
 								>
 									{active ? "收起" : "管理"}
@@ -331,12 +395,52 @@ export function NativeAccountList({
 								</button>
 							</div>
 						</div>
+						{current ? (
+							<div className="profile-login" role="status">
+								{current.error ? (
+									<span className="error">{current.error}</span>
+								) : current.prompt ? (
+									<div>
+										{current.prompt.userCode ? (
+											<>
+												<div>
+													在官方网页输入设备码，授权「{target.name}」上的 {a.name}。
+												</div>
+												<div className="profile-code">
+													<strong className="mono">{current.prompt.userCode}</strong>
+													<CopyButton text={current.prompt.userCode} label="复制设备码" />
+												</div>
+											</>
+										) : (
+											<div>请在浏览器中完成 {vendor} 授权，登录状态将自动更新。</div>
+										)}
+										<button
+											type="button"
+											className="link-button"
+											onClick={() => store.openExternal(current.prompt?.authorizeUrl ?? "")}
+										>
+											重新打开授权页
+										</button>
+									</div>
+								) : (
+									<span>正在准备 {vendor} 授权…</span>
+								)}
+								<button type="button" onClick={cancelLogin}>
+									{current.error ? "关闭" : "取消登录"}
+								</button>
+							</div>
+						) : null}
 						{active ? editor(a) : null}
 					</div>
 				);
 			})}
 			<p className="profile-note">
-				{executable ? (
+				{guided && executable ? (
+					<>
+						点击登录，在本机浏览器中授权。{target.local ? "登录状态保存在本机。" : `登录状态保存在「${target.name}」。`}
+						也可在「管理」中复制登录命令。
+					</>
+				) : executable ? (
 					<>
 						在{target.local ? "本机" : ` ${target.name} 的`}
 						{windows ? " PowerShell " : "终端"}运行命令，完成后刷新登录状态。
@@ -345,9 +449,9 @@ export function NativeAccountList({
 							: null}
 					</>
 				) : (
-					"安装后即可复制登录命令。"
+					"安装后即可登录。"
 				)}
-				新增账号的登录与会话相互独立。
+				{guided ? null : "新增账号的登录与会话相互独立。"}
 			</p>
 		</div>
 	);

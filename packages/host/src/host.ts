@@ -71,6 +71,7 @@ import {
 	conversationCharacters,
 	fitConversation,
 } from "./native-handoff/conversation.ts";
+import { NativeLogins } from "./native-login.ts";
 import { LoopbackRelays } from "./oauth-loopback.ts";
 import { OpenCodeRuntime, type OpenCodeRuntimeOptions, opencodeConfigDir } from "./opencode/opencode-runtime.ts";
 import { detectPackageManagers } from "./package-managers.ts";
@@ -393,6 +394,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"runtime.setAutoUpdate",
 	"runtime.setAccountProxy",
 	"runtime.updateAccount",
+	"runtime.loginStart",
 	"suggestions.set",
 	"progress.set",
 	"speech.configure",
@@ -473,6 +475,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { requestId: params.requestId, accept: params.accept };
 		case "runtime.install":
 			return { runtime: params.runtime, ...(params.source ? { source: params.source } : {}) };
+		case "runtime.loginStart":
+			return { runtime: params.runtime };
 		case "runtime.updateAccount":
 			return { runtime: params.runtime, action: (params.change as { action: string }).action };
 		case "runtime.setAccountProxy":
@@ -725,6 +729,7 @@ export class PierHost implements RequestHandler {
 	readonly newapi: NewApiManager;
 	readonly account: AccountManager;
 	readonly loopback = new LoopbackRelays();
+	private readonly logins = new NativeLogins();
 	readonly browserControllers = new BrowserControllers();
 	readonly tunnels = new HostTunnels();
 	readonly browsers: LocalBrowsers;
@@ -1166,6 +1171,7 @@ export class PierHost implements RequestHandler {
 		this.remote.connectionClosed(connection);
 		this.providers.connectionClosed(connection.connectionId);
 		this.newapi.connectionClosed(connection.connectionId);
+		this.logins.close(connection.connectionId);
 		this.loopback.connectionClosed(connection.connectionId);
 		this.terminals.connectionClosed(connection);
 		this.uploads.connectionClosed(connection.connectionId);
@@ -2026,6 +2032,8 @@ export class PierHost implements RequestHandler {
 			},
 			"runtime.updateAccount": (_ctx, params) => {
 				this.pool.runtime(params.runtime);
+				if (params.change.action === "remove" || params.change.action === "edit")
+					this.logins.ensureIdle(params.runtime, params.change.id);
 				const accounts = this.accounts.update(params, (id) => this.pool.all().some((s) => s.accountId === id));
 				this.pool.clearStoredLists();
 				this.broadcast({ type: "runtime.changed", runtime: params.runtime });
@@ -2034,6 +2042,29 @@ export class PierHost implements RequestHandler {
 						this.broadcast({ type: "session.listChanged", workspaceId: ws.id });
 				return { accounts };
 			},
+			"runtime.loginStart": async ({ connection }, { runtime, id }) => {
+				const { executable } = await this.pool.runtime(runtime).info();
+				if (!executable) throw new PierProtocolError("CONFLICT", "请先安装对应的 Agent。");
+				if (connection.isClosed || this.shuttingDown) throw new PierProtocolError("CONFLICT", "连接已断开。");
+				return this.logins.start(
+					connection.connectionId,
+					connection.kind !== "local",
+					runtime,
+					this.accounts.get(runtime, id),
+					executable,
+				);
+			},
+			"runtime.loginWait": async ({ connection }, { flowId }) => {
+				const { status, runtime, accountId } = await this.logins.wait(connection.connectionId, flowId);
+				this.pool.accountRuntime(runtime, accountId).configChanged?.();
+				this.broadcast({ type: "runtime.changed", runtime });
+				return { status };
+			},
+			"runtime.loginCancel": ({ connection }, { flowId }) => ({
+				cancelled: this.logins.cancel(connection.connectionId, flowId),
+			}),
+			"runtime.loginCallback": ({ connection }, { flowId, query }) =>
+				this.logins.callback(connection.connectionId, flowId, query),
 			"runtime.accountStatus": async (_ctx, { runtime, id }) => {
 				const { executable } = await this.pool.runtime(runtime).info();
 				const account = this.accounts.get(runtime, id);
@@ -2042,6 +2073,7 @@ export class PierHost implements RequestHandler {
 			"runtime.setAccountProxy": (_ctx, { runtime, proxy }) => {
 				const agent = this.pool.runtime(runtime);
 				if (this.config.accountProxy(runtime) !== (proxy ?? undefined)) {
+					this.logins.ensureIdle(runtime, "host");
 					this.config.setAccountProxy(runtime, proxy);
 					agent.configChanged?.();
 					this.broadcast({ type: "runtime.changed", runtime });
@@ -2441,7 +2473,7 @@ export class PierHost implements RequestHandler {
 			"newapi.authorizeCancel": (ctx, params) => ({
 				cancelled: this.newapi.authorizeCancel(ctx.connection.connectionId, params.flowId),
 			}),
-			"loopback.open": (ctx) => this.loopback.open(ctx.connection.connectionId),
+			"loopback.open": (ctx, params) => this.loopback.open(ctx.connection.connectionId, params?.claudePort),
 			"loopback.next": (ctx, params) => this.loopback.next(ctx.connection.connectionId, params.relayId),
 			"loopback.respond": (ctx, { relayId, requestId, ...page }) => ({
 				responded: this.loopback.respond(ctx.connection.connectionId, relayId, requestId, page),
@@ -2651,6 +2683,7 @@ export class PierHost implements RequestHandler {
 		this.providers.shutdown();
 		this.account.shutdown();
 		this.newapi.shutdown();
+		this.logins.close();
 		this.loopback.closeAll();
 		this.peers.shutdown();
 		this.terminals.shutdown();
