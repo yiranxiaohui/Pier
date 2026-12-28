@@ -132,8 +132,12 @@ describe("primitives", () => {
 
 	it("decodes base64 strictly enough", () => {
 		expect(toHex(fromBase64(toBase64(Uint8Array.of(1, 2, 3, 250))))).toBe("010203fa");
+		expect(toHex(fromBase64("YWJj"))).toBe("616263");
+		expect(toHex(fromBase64("YQ=="))).toBe("61");
+		expect(() => fromBase64("YQ")).toThrow();
 		expect(() => fromBase64("abc")).toThrow();
 		expect(() => fromBase64("ab$d")).toThrow();
+		expect(() => fromBase64("YWJj    ")).toThrow();
 	});
 
 	it("formats key fingerprints in groups of four", () => {

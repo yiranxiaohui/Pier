@@ -133,14 +133,11 @@ export function toBase64(bytes: Uint8Array): string {
 	return base64.encode(bytes);
 }
 
-/**
- * Standard base64 decode; throws on malformed input. (Ciphertexts are authenticated,
- * so the fast Node path only checks the alphabet and length.)
- */
+/** Decode standard padded base64. Native decoders may accept whitespace and missing padding. */
 export function fromBase64(text: string): Uint8Array {
+	if (text.length % 4 !== 0 || !BASE64_CHARS.test(text)) throw new Error("Invalid base64");
 	if (nativeFromBase64) return nativeFromBase64(text);
 	if (NodeBuffer) {
-		if (text.length % 4 !== 0 || !BASE64_CHARS.test(text)) throw new Error("Invalid base64");
 		const buffer = NodeBuffer.from(text, "base64");
 		return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.length);
 	}
