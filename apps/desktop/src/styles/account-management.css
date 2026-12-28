@@ -425,3 +425,111 @@ button.profile-sign-in {
 		order: 3;
 	}
 }
+
+.account-switch-card {
+	margin-top: 16px;
+	padding: 17px 22px;
+}
+.account-switch-card header,
+.account-switch-card h2,
+.account-switch-card h3,
+.route-actions,
+.route-row,
+.route-row label,
+.route-cost label {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.account-switch-card header {
+	gap: 14px;
+}
+.route-row > div,
+.route-row > label,
+.account-switch-card header > div {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.account-switch-card h2,
+.account-switch-card h3 {
+	color: var(--text);
+	margin: 0;
+	font-weight: 600;
+	font-size: 14px;
+}
+.account-switch-card h2 {
+	font-size: 15px;
+}
+.account-management .account-switch-card p {
+	margin: 5px 0 0;
+	font-size: 12.5px;
+	line-height: 1.6;
+	color: var(--text-muted);
+}
+.route-icon,
+.route-rank {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	border-radius: 10px;
+	color: var(--accent-text);
+	background: var(--accent-soft);
+}
+.route-rank {
+	width: 22px;
+	height: 22px;
+	font-size: 12px;
+	border-radius: 50%;
+}
+.account-switch-card form {
+	margin-top: 17px;
+	padding-top: 17px;
+	border-top: 1px solid var(--border);
+	font-size: 13px;
+}
+.route-row {
+	justify-content: space-between;
+	padding-block: 13px;
+	border-bottom: 1px solid var(--border);
+}
+.account-switch-card .route-row input {
+	accent-color: var(--accent);
+}
+.route-cost {
+	background: var(--bg-elevated);
+	border-radius: 10px;
+	padding: 12px 16px;
+}
+.route-cost label {
+	justify-content: space-between;
+	flex-wrap: wrap;
+	margin: 12px 0;
+}
+.account-switch-card .route-cost input {
+	width: 115px;
+}
+.account-management .account-switch-card .route-alert {
+	color: var(--danger);
+}
+.route-actions {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	margin: 16px 0 8px;
+}
+.route-actions .ghost {
+	margin-right: auto;
+}
+@container (max-width: 500px) {
+	.account-switch-card {
+		padding: 14px;
+	}
+	.route-icon {
+		display: none;
+	}
+	.route-row {
+		flex-wrap: wrap;
+	}
+}

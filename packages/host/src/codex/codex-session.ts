@@ -29,6 +29,7 @@ import {
 	firstPromptOf,
 	type ImagePart,
 	LiveTranscript,
+	subscriptionExhausted,
 	type TextPart,
 	type TranscriptMessage,
 	type Usage,
@@ -266,6 +267,7 @@ export class CodexSession extends ManagedSession {
 	private queued: QueuedPrompt[] = [];
 	private readonly ownClientIds = new Set<string>();
 	private pendingError: string | undefined;
+	private pendingErrorCode: unknown;
 	private retrying = false;
 	private compacting = false;
 	/** Why the running compaction started, for its `compaction_end`. */
@@ -628,7 +630,8 @@ export class CodexSession extends ManagedSession {
 				const failure = turn.status === "failed" ? String(error ?? this.pendingError ?? "The turn failed") : undefined;
 				// Not after a compaction, nor when a queued prompt starts the next turn right away.
 				const followed = this.queued.length > 0 || this.compacting;
-				this.finishTurn(failure, turn.status === "completed");
+				const code = (turn.error as Json | undefined)?.codexErrorInfo ?? this.pendingErrorCode;
+				this.finishTurn(failure, turn.status === "completed", subscriptionExhausted(failure, code));
 				if (turn.status === "completed" && !followed && !this.reloadForLimit) {
 					this.suggestNext((signal) => this.predictNextPrompt(signal));
 				}
@@ -666,6 +669,7 @@ export class CodexSession extends ManagedSession {
 					this.setRunState("retrying");
 				} else {
 					this.pendingError = message;
+					this.pendingErrorCode = error.codexErrorInfo;
 				}
 				return;
 			}
@@ -1261,12 +1265,13 @@ export class CodexSession extends ManagedSession {
 		this.finishTurn(this.pendingError);
 	}
 
-	private finishTurn(failure?: string, completed = false): void {
+	private finishTurn(failure?: string, completed = false, exhausted = false): void {
 		this.cancelIdleCheck();
 		this.rememberFinished(this.turnId);
 		const t = this.transcript;
 		if (!completed) this.clearTurnOutput();
 		this.pendingError = undefined;
+		this.pendingErrorCode = undefined;
 		if (this.retrying) {
 			this.retrying = false;
 			this.emit({ type: "auto_retry_end", success: failure === undefined });
@@ -1278,7 +1283,7 @@ export class CodexSession extends ManagedSession {
 		this.turnId = undefined;
 		// Steering that the finished turn did not take becomes a follow-up.
 		for (const q of this.queued) q.steer = false;
-		t.endRun(failure);
+		t.endRun(failure, exhausted && !this.queued.length);
 		this.setRunState("idle");
 		this.releaseTurnEndWaiters();
 		// Before the next queued turn, which waits for the thread settings to change.

@@ -87,6 +87,7 @@ import type {
 } from "@pier/protocol";
 import { BROWSER_OPEN_TIMEOUT_MS, PierProtocolError, parseProtocolVersion } from "@pier/protocol";
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
+import { AccountTransfers } from "./account-transfers.ts";
 import type { Bridge, HostStatus, LocalFileSink, UpdateStatus } from "./bridge.ts";
 import { remoteServiceUrl } from "./browser-url.ts";
 import { fileToken } from "./composer-text.ts";
@@ -833,6 +834,13 @@ export class PierStore {
 	private readonly drafts = new Map<string, Draft>();
 	/** Sessions created from the new-chat screen whose draft is sent as soon as they load. */
 	private readonly autoSend = new Set<string>();
+	readonly accountTransfers = new AccountTransfers(this, (next, draft, send) => {
+		this.saveDraft(next.id, draft);
+		if (send) this.autoSend.add(next.id);
+		this.upsertSession(next);
+		this.selectSession(next);
+		void this.refreshSessions(next.workspaceId);
+	});
 	private nextToastId = 1;
 	private readonly refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly workspaceLoadSeq = new Map<string, number>();
@@ -3624,8 +3632,14 @@ export class PierStore {
 				session,
 				{
 					onReplaced: (previousId, next) => this.onReplaced(previousId, next),
-					onSettled: (c) => this.scheduleRefresh(c.workspaceId),
-					onChange: () => this.set((s) => ({ chatsVersion: s.chatsVersion + 1 })),
+					onSettled: (c, quota) => {
+						this.scheduleRefresh(c.workspaceId);
+						this.accountTransfers.settled(c, quota);
+					},
+					onChange: (c) => {
+						this.set((s) => ({ chatsVersion: s.chatsVersion + 1 }));
+						this.accountTransfers.changed(c);
+					},
 					onError: (m) => this.toast("error", m),
 				},
 				cached,

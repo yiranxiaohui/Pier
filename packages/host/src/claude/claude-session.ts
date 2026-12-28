@@ -34,6 +34,7 @@ import {
 	firstPromptOf,
 	type ImagePart,
 	LiveTranscript,
+	subscriptionExhausted,
 	type TextPart,
 	type ToolCallPart,
 	type TranscriptMessage,
@@ -665,7 +666,7 @@ export class ClaudeCodeSession extends ManagedSession {
 		// An interrupted run is not an error for the user.
 		if (failure && this.aborting) failure = undefined;
 		this.noteContextWindow(m.modelUsage);
-		this.finishRun(failure);
+		this.finishRun(failure, subscriptionExhausted(failure));
 		if (this.pendingName) {
 			const name = this.pendingName;
 			this.pendingName = undefined;
@@ -700,7 +701,7 @@ export class ClaudeCodeSession extends ManagedSession {
 
 	private aborting = false;
 
-	private finishRun(failure?: string): void {
+	private finishRun(failure?: string, exhausted = false): void {
 		this.stream = undefined;
 		this.fallbackId = undefined;
 		if (this.retrying) {
@@ -708,7 +709,7 @@ export class ClaudeCodeSession extends ManagedSession {
 			this.emit({ type: "auto_retry_end", success: failure === undefined });
 		}
 		if (this.compacting) this.endCompaction(failure);
-		this.transcript.endRun(failure);
+		this.transcript.endRun(failure, exhausted && !this.queued.length);
 		this.aborting = false;
 		this.setRunState("idle");
 		const waiters = this.runWaiters;

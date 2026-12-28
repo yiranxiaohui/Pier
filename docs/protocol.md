@@ -1,4 +1,4 @@
-# Pier 协议 v1.96
+# Pier 协议 v1.97
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -246,6 +246,8 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 - **进程**：Claude Code 会话在首次发送消息时启动 CLI，空闲 10 分钟后停止（之后自动恢复会话）；所有 Codex 会话共用一个 `codex app-server` 进程，没有打开的 Codex 会话 5 分钟后停止。
 
 ### 交给其他 Agent 继续（1.81）
+
+**同一 Agent 切换账号（1.97）**。桌面端可以向 `session.handoff` 传入 `accountId`（独立账号 UUID 或 `host`），要求源会话和目标均为同一 Codex 或 Claude Code 运行时。原生导入和记录接续都使用指定账号。可选 `sourceSeq` 确保原会话没有新事件。主机在 `runtime.list` 和 `runtime.installStatus.agent` 中以 `accountApi?: {id, name}` 描述可识别的主机 API，标识不含密钥。选择该接口时将标识作为 `expectedApi` 传入 `session.handoff`，自动 API 会话的 `session.prompt` 也会重新核对。配置不匹配返回 `CONFLICT`。原生会话明确因订阅额度耗尽而终止且本轮未调用工具、没有排队消息时，实时 `agent_settled` 可携带 `subscriptionExhausted: true`。自动接续由发起本轮的桌面端根据本地策略决定，旧版 Host 不启用此功能。
 
 `session.handoff` 让另一个 Agent 接着做一个会话的工作：Host 在同一个工作区新建目标运行时的会话，名称默认为「接续：<源会话名称>」，并把源会话的交接记录挂在新会话上，放在它的第一条消息前面一起发送。交接记录不经过模型，由 Host 从各运行时都已转换好的统一会话记录（pi 消息格式）整理而成，所以源 Agent 额度用尽或不可用时也能使用：
 

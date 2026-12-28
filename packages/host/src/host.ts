@@ -37,6 +37,7 @@ import {
 	type WorkspaceInfo,
 	YUNLIAN_LINES,
 } from "@pier/protocol";
+import { accountApi, requireAccountApi } from "./account-route.ts";
 import { type BrowserOptions, LocalBrowsers } from "./browser/browsers.ts";
 import { BrowserControllers } from "./browser/controllers.ts";
 import { type RemoteBrowserOptions, RemoteBrowsers } from "./browser/remote-browsers.ts";
@@ -1291,7 +1292,21 @@ export class PierHost implements RequestHandler {
 				"The session is still running or waiting for an answer; let it finish or stop it before handing it off",
 			);
 		}
-		const target = this.pool.runtime(params.runtime);
+		if (params.accountId && (params.runtime !== source.runtimeId || !nativeRuntime(source.runtimeId))) {
+			throw new PierProtocolError("BAD_REQUEST", "账号切换仅支持同一个 Codex 或 Claude Code 对话。");
+		}
+		const target = params.accountId
+			? this.pool.accountRuntime(params.runtime, params.accountId)
+			: this.pool.runtime(params.runtime);
+		const verify = () => {
+			if (params.sourceSeq !== undefined && (source.busy || source.currentSeq !== params.sourceSeq))
+				throw new PierProtocolError("CONFLICT", "原会话已更新，请等待本轮结束后再切换账号。");
+			if (params.expectedApi) {
+				if (params.accountId !== "host") throw new PierProtocolError("BAD_REQUEST", "请选择主机 API。");
+				requireAccountApi(this.agentConfig, target.id, workspace.path, params.accountId, params.expectedApi);
+			}
+		};
+		verify();
 		const snapshot = source.snapshot();
 		const title = (snapshot.session.name?.trim() || snapshot.session.firstMessage.trim()).slice(0, 200) || undefined;
 		const [git, commits] = await Promise.all([
@@ -1337,7 +1352,14 @@ export class PierHost implements RequestHandler {
 						},
 					});
 					closeTurns(conversation);
-					const session = await this.pool.importConversation(workspace, target.id, conversation, name);
+					verify();
+					const session = await this.pool.importConversation(
+						workspace,
+						target.id,
+						conversation,
+						name,
+						params.accountId,
+					);
 					const native: HandoffSource = { ...from, mode: "native" };
 					session.setPendingHandoff(native, {
 						runtime: source.runtimeId,
@@ -1382,7 +1404,8 @@ export class PierHost implements RequestHandler {
 			...(git ? { git } : {}),
 			...(commits?.length ? { commits } : {}),
 		});
-		const session = await this.pool.create(workspace, name, params.runtime);
+		verify();
+		const session = await this.pool.create(workspace, name, params.runtime, params.accountId);
 		session.setPendingHandoff(from, {
 			runtime: source.runtimeId,
 			sessionId: source.id,
@@ -2019,12 +2042,19 @@ export class PierHost implements RequestHandler {
 			"session.list": async (_ctx, params) => ({
 				sessions: await this.pool.list(this.requireWorkspace(params.workspaceId)),
 			}),
-			"runtime.list": async () => ({ runtimes: await this.pool.runtimeInfos() }),
+			"runtime.list": async () => ({
+				runtimes: (await this.pool.runtimeInfos()).map((info) =>
+					nativeRuntime(info.id) ? { ...info, accountApi: accountApi(this.agentConfig, info.id) } : info,
+				),
+			}),
 			"runtime.installStatus": async (_ctx, params) => {
 				if (params.runtime === "pi") return this.piInstallation();
 				return {
 					installation: this.agentInstaller.status(params.runtime),
-					agent: await this.pool.runtime(params.runtime).info(params.refresh),
+					agent: {
+						...(await this.pool.runtime(params.runtime).info(params.refresh)),
+						...(nativeRuntime(params.runtime) ? { accountApi: accountApi(this.agentConfig, params.runtime) } : {}),
+					},
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
 					accountProxy: this.config.accountProxy(params.runtime),
 					...(nativeRuntime(params.runtime) ? { accounts: this.accounts.list(params.runtime) } : {}),
@@ -2321,6 +2351,14 @@ export class PierHost implements RequestHandler {
 
 			"session.prompt": async (_ctx, params) => {
 				const session = this.pool.require(params.sessionId);
+				if (params.expectedApi)
+					requireAccountApi(
+						this.agentConfig,
+						session.runtimeId,
+						session.workspacePath,
+						session.accountId,
+						params.expectedApi,
+					);
 				const { name, firstMessage } = session.summary();
 				const prompt = session.withPendingHandoff(params.text);
 				await session.prompt(prompt.text, params.images, params.streamingBehavior);

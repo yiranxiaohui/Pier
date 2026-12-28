@@ -10,8 +10,10 @@ import {
 } from "@pier/chat-state";
 import { handoffDisplayText, type SessionContextInfo, type SessionSummary } from "@pier/protocol";
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { autoSession, isAccountRuntime, policyKey, readPolicy } from "../lib/account-routing.ts";
 import { formatCost, formatPercent, formatTokens, RUN_STATE_LABEL, sessionTitle } from "../lib/format.ts";
 import { estimatedOutput, formatOutputRate, outputRateFallback } from "../lib/output-rate.ts";
+import { nativeAccountSection } from "../lib/settings-target.ts";
 import { LOCAL_NODE, useAppState, useChatView, useStore } from "../lib/store.tsx";
 import { BrowserButton } from "./BrowserPanel.tsx";
 import { Composer } from "./Composer.tsx";
@@ -91,6 +93,33 @@ function Title({ chat, fallback }: { chat: ChatState; fallback: SessionSummary }
 	);
 }
 
+/** A paid fallback remains visible after the initial switch notification disappears. */
+function ApiFallbackNotice({ session }: { session: SessionSummary }) {
+	const store = useStore();
+	const node = store.nodeOf(session.workspaceId);
+	const hostId = useAppState((s) => s.nodes[node]?.hostInfo?.hostId);
+	const runtime = session.runtime;
+	const key = hostId && isAccountRuntime(runtime) ? policyKey(hostId, runtime) : undefined;
+	const api = useMemo(() => (key ? autoSession(key, session.id)?.api : undefined), [key, session.id]);
+	if (!key || !api || !isAccountRuntime(runtime)) return null;
+	const policy = readPolicy(key);
+	return (
+		<div className="banner info">
+			<IconInfo size={15} />
+			<span>
+				{policy?.api === api
+					? "已自动切换至备用 API，按量计费。可在输入框旁切回订阅账号。"
+					: "此会话的备用 API 已停用，请切换账号或重新确认策略。"}
+			</span>
+			<div className="banner-actions">
+				<button type="button" onClick={() => store.openSettings(nativeAccountSection(runtime), node)}>
+					账号管理
+				</button>
+			</div>
+		</div>
+	);
+}
+
 function Banners({ chat }: { chat: ChatState }) {
 	const store = useStore();
 	const session = chat.session;
@@ -103,6 +132,9 @@ function Banners({ chat }: { chat: ChatState }) {
 	const canHandOff = chat.capabilities?.handoff === true && !!session && chat.runState === "idle";
 	return (
 		<>
+			{session && !session.accountId && isAccountRuntime(session.runtime) ? (
+				<ApiFallbackNotice session={session} />
+			) : null}
 			{pendingHandoff &&
 			pendingHandoff.mode !== "native" &&
 			!chat.omittedMessages &&

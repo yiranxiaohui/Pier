@@ -74,7 +74,7 @@ export const EARLIER_PAGE = 100;
 
 export interface ChatHooks {
 	onReplaced(previousId: string, session: SessionSummary): void;
-	onSettled(controller: ChatController): void;
+	onSettled(controller: ChatController, subscriptionExhausted?: boolean): void;
 	onChange(controller: ChatController): void;
 	onError(message: string): void;
 }
@@ -204,7 +204,7 @@ export class ChatController {
 		}
 		const { error: _e, preview: _preview, ...rest } = this.view;
 		this.update({ ...rest, chat });
-		if (frame.event.type === "agent_settled") this.hooks.onSettled(this);
+		if (frame.event.type === "agent_settled") this.hooks.onSettled(this, frame.event.subscriptionExhausted === true);
 	}
 
 	private async resync(): Promise<void> {
@@ -335,13 +335,24 @@ export class ChatController {
 	}
 
 	/** Send a message; while the agent runs it steers (or queues a follow-up). */
-	send(text: string, images: ImageInput[], mode: "auto" | "steer" | "followUp" = "auto"): Promise<unknown> {
+	send(
+		text: string,
+		images: ImageInput[],
+		mode: "auto" | "steer" | "followUp" = "auto",
+		expectedApi?: string,
+	): Promise<unknown> {
 		this.dismissSuggestion();
 		const sessionId = this.sessionId;
 		const idle = this.chat.runState === "idle" || this.chat.runState === "inactive";
 		const imageParam = images.length ? { images } : {};
 		// A session the host had closed reopens idle, so a retried message starts a run.
-		const prompt = () => this.client.request("session.prompt", { sessionId, text, ...imageParam });
+		const prompt = () =>
+			this.client.request("session.prompt", {
+				sessionId,
+				text,
+				...imageParam,
+				...(expectedApi ? { expectedApi } : {}),
+			});
 		if (mode === "auto" && idle) return this.run("发送", prompt);
 		if (mode === "followUp") {
 			return this.run<unknown>(

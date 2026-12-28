@@ -382,6 +382,13 @@ async function runTurn(thread, turn, text) {
 		notify("item/completed", { threadId, turnId, item, completedAtMs: Date.now() });
 	};
 	if (!text.includes("switch")) notify("turn/started", { threadId, turn: { ...turn, items: [] } });
+	if (text === "模拟额度耗尽") {
+		active.delete(threadId);
+		turn.status = "failed";
+		turn.error = { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded" };
+		notify("turn/completed", { threadId, turn: { ...turn, id: turnId } });
+		return;
+	}
 	if (text.includes("background")) {
 		// A command left running in a background terminal: it ends after the turn (`fake/finishBackground`).
 		const item = {

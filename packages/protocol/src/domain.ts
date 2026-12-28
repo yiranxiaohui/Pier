@@ -537,6 +537,8 @@ export const MAX_CONTEXT_LIMIT = 100_000_000;
 
 /** One agent runtime the host knows (1.22). */
 export interface AgentRuntimeInfo {
+	/** The configured API destination of the host profile, without credentials (1.97). */
+	accountApi?: { id: string; name: string };
 	/** Account choices for new chats on this host (1.95). */
 	accounts?: NativeAccountChoice[];
 	id: AgentRuntimeId;

@@ -357,8 +357,9 @@ export class SessionPool {
 		runtimeId: AgentRuntimeId,
 		conversation: ImportConversation,
 		name?: string,
+		accountId?: string,
 	): Promise<ManagedSession> {
-		const runtime = this.accountRuntime(runtimeId);
+		const runtime = this.accountRuntime(runtimeId, accountId);
 		if (!runtime.importConversation || !runtime.capabilities.nativeHandoff) {
 			throw new PierProtocolError("UNSUPPORTED", `${runtime.name} cannot take a conversation in its own format`);
 		}

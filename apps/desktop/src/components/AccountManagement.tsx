@@ -5,6 +5,7 @@ import { type AccountSection, hostSpeaksMinor } from "../lib/settings-target.ts"
 import { useAppState, useSettingsTarget, useStore } from "../lib/store.tsx";
 import { YUNLIAN_NAME } from "../lib/yunlian.ts";
 import { AccountSettings } from "./AccountPanel.tsx";
+import { AccountSwitchSettings } from "./AccountSwitchSettings.tsx";
 import { AgentAccountSettings } from "./AgentAccountSettings.tsx";
 import { IconClaudeCode, IconCodex } from "./AgentIcons.tsx";
 import { IconCheck, IconLoader, IconRefresh, IconWallet } from "./Icons.tsx";
@@ -25,14 +26,14 @@ export const ACCOUNT_SERVICES: Array<{
 		id: "codexAccounts",
 		label: "Codex",
 		icon: IconCodex,
-		keywords: "Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy",
+		keywords: "Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy 自动切换 备用 API",
 	},
 	{
 		online: true,
 		id: "claudeAccounts",
 		label: "Claude Code",
 		icon: IconClaudeCode,
-		keywords: "Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy",
+		keywords: "Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy 自动切换 备用 API",
 	},
 	{
 		online: true,
@@ -113,44 +114,54 @@ function OfficialAccounts({ source }: { source: ReturnType<typeof useOfficialAcc
 	const executable = data.agent.executable;
 	const canSetProxy = hostSpeaksMinor(target.hostInfo, 94);
 	return (
-		<SettingsCard className="native-agent-card account-service-panel">
-			{!executable ? (
-				<div className="account-install">
-					<span>
-						请先在{target.local ? "本机" : target.name}安装 {name}，然后登录官方账号。
-					</span>
-					<button type="button" onClick={openConfig}>
-						去安装
-					</button>
-				</div>
-			) : null}
-			{data.accounts ? (
-				<NativeAccountList
+		<>
+			<SettingsCard className="native-agent-card account-service-panel">
+				{!executable ? (
+					<div className="account-install">
+						<span>
+							请先在{target.local ? "本机" : target.name}安装 {name}，然后登录官方账号。
+						</span>
+						<button type="button" onClick={openConfig}>
+							去安装
+						</button>
+					</div>
+				) : null}
+				{data.accounts ? (
+					<NativeAccountList
+						runtime={runtime}
+						accounts={data.accounts}
+						executable={executable}
+						onSaved={(accounts) => setData((prev) => prev && { ...prev, accounts })}
+					/>
+				) : canSetProxy ? (
+					<AgentAccountSettings
+						runtime={runtime}
+						executable={executable}
+						proxy={data.accountProxy}
+						onSaved={(accountProxy) => setData((prev) => prev && { ...prev, accountProxy })}
+					/>
+				) : executable ? (
+					<div className="account-install">
+						<span>
+							在所选电脑的终端执行登录命令。{runtime === "claude-code" ? "进入 Claude Code 后输入 /login。" : null}更新
+							Pier 后可管理多个账号和代理。
+						</span>
+						<CopyButton
+							text={agentLoginCommand(runtime, executable, target.hostInfo?.platform === "win32")}
+							label="复制登录命令"
+						/>
+					</div>
+				) : null}
+			</SettingsCard>
+			{data.accounts && target.hostInfo && hostSpeaksMinor(target.hostInfo, 97) ? (
+				<AccountSwitchSettings
+					hostId={target.hostInfo.hostId}
 					runtime={runtime}
 					accounts={data.accounts}
-					executable={executable}
-					onSaved={(accounts) => setData((prev) => prev && { ...prev, accounts })}
+					api={data.agent.accountApi}
 				/>
-			) : canSetProxy ? (
-				<AgentAccountSettings
-					runtime={runtime}
-					executable={executable}
-					proxy={data.accountProxy}
-					onSaved={(accountProxy) => setData((prev) => prev && { ...prev, accountProxy })}
-				/>
-			) : executable ? (
-				<div className="account-install">
-					<span>
-						在所选电脑的终端执行登录命令。{runtime === "claude-code" ? "进入 Claude Code 后输入 /login。" : null}更新
-						Pier 后可管理多个账号和代理。
-					</span>
-					<CopyButton
-						text={agentLoginCommand(runtime, executable, target.hostInfo?.platform === "win32")}
-						label="复制登录命令"
-					/>
-				</div>
 			) : null}
-		</SettingsCard>
+		</>
 	);
 }
 

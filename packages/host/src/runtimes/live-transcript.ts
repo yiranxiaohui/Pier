@@ -89,6 +89,15 @@ export interface ToolResultInput {
 
 export const EMPTY_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 
+/** Only terminal subscription exhaustion. Never treat transport errors, generic 429s or tool output as quota. */
+export function subscriptionExhausted(error: string | undefined, code?: unknown): boolean {
+	if (!error) return false;
+	if (code === "usageLimitExceeded" || code === "usage_limit_reached") return true;
+	return /^(?:error:\s*)?(?:you(?:'ve| have) (?:hit|reached) your (?:chatgpt |claude )?(?:usage |weekly |session |[0-9]+[- ]hour )?limit\b|(?:claude(?: ai| code)? )?(?:weekly |session )?usage limit (?:reached|exceeded)\b|(?:your )?(?:weekly|session) limit (?:reached|exceeded)\b|(?:已达到|已用完)(?:本周|本次会话|订阅)(?:用量|使用)?(?:上限|额度))/i.test(
+		error.trim(),
+	);
+}
+
 export class LiveTranscript {
 	readonly messages: TranscriptMessage[] = [];
 	private draft: AssistantMessage | undefined;
@@ -96,6 +105,7 @@ export class LiveTranscript {
 	/** Tool calls that were generated but have no result yet. */
 	private readonly pending = new Map<string, ToolCallPart>();
 	private running = false;
+	private usedTools = false;
 	errorMessage: string | undefined;
 
 	constructor(
@@ -126,6 +136,7 @@ export class LiveTranscript {
 	startRun(): void {
 		if (this.running) return;
 		this.running = true;
+		this.usedTools = false;
 		delete this.errorMessage;
 		this.emit({ type: "agent_start" });
 	}
@@ -249,6 +260,7 @@ export class LiveTranscript {
 	toolCallEnd(index: number, call: ToolCallPart): void {
 		const draft = this.beginAssistant();
 		draft.content[index] = call;
+		this.usedTools = true;
 		this.pending.set(call.id, call);
 		this.update({ type: "toolcall_end", contentIndex: index, toolCall: call });
 	}
@@ -355,7 +367,7 @@ export class LiveTranscript {
 	}
 
 	/** End the run: close the streamed message and report tool calls that never finished. */
-	endRun(errorMessage?: string): void {
+	endRun(errorMessage?: string, exhausted = false): void {
 		if (this.draft) this.endAssistant(errorMessage ? { stopReason: "error", errorMessage } : {});
 		else if (errorMessage) {
 			// Show the error like pi does: an assistant message that stopped with an error.
@@ -369,7 +381,10 @@ export class LiveTranscript {
 		if (!this.running) return;
 		this.running = false;
 		this.emit({ type: "agent_end", messages: [] });
-		this.emit({ type: "agent_settled" });
+		this.emit({
+			type: "agent_settled",
+			...(exhausted && errorMessage && !this.usedTools ? { subscriptionExhausted: true } : {}),
+		});
 	}
 }
 

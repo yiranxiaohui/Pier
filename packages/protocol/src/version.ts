@@ -6,7 +6,7 @@
  * - Bump the major version for breaking changes. Hosts reject clients whose
  *   major version differs.
  */
-export const PROTOCOL_VERSION = "1.96";
+export const PROTOCOL_VERSION = "1.97";
 
 export interface ParsedVersion {
 	major: number;

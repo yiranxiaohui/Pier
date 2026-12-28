@@ -664,6 +664,10 @@ export const MethodParamsSchemas = {
 	 * the conversation cannot be converted; `record` always uses a record. Older hosts ignore it.
 	 */
 	"session.handoff": z.object({
+		/** Explicit account on the same native runtime, including the original host profile (1.97). */
+		accountId: NativeAccountId.optional(),
+		expectedApi: z.string().length(64).optional(),
+		sourceSeq: z.number().int().nonnegative().optional(),
 		workspaceId: Id,
 		sessionId: Id,
 		runtime: RuntimeId.optional(),
@@ -720,6 +724,7 @@ export const MethodParamsSchemas = {
 	"session.reload": z.object(SessionRef),
 
 	"session.prompt": z.object({
+		expectedApi: z.string().length(64).optional(),
 		...SessionRef,
 		text: Text,
 		images: Images,
