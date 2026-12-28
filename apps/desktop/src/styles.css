@@ -26,6 +26,7 @@
 @import "./styles/browser.css";
 @import "./styles/git.css";
 @import "./styles/account.css";
+@import "./styles/account-management.css";
 @import "./styles/terminal.css";
 @import "./styles/host-hub.css";
 @import "./styles/extensions.css";

@@ -198,7 +198,7 @@ export class CodexRuntime implements AgentRuntime {
 		if (account?.type === "chatgpt") return candidate;
 		if (this.options.officialAccount) {
 			this.configChanged();
-			throw new PierProtocolError("CONFLICT", "请先在 Agent 配置中登录所选 ChatGPT 账号。");
+			throw new PierProtocolError("CONFLICT", "请先在「账号管理」中登录所选 ChatGPT 账号。");
 		}
 		return this.server();
 	}
@@ -210,7 +210,7 @@ export class CodexRuntime implements AgentRuntime {
 				id: this.id,
 				name: this.name,
 				available: false,
-				reason: "未找到 Codex，请在「设置 → Agent 配置 → Codex」安装并登录，或设置 PIER_CODEX_PATH。",
+				reason: "未找到 Codex，请在「设置 → Agent 配置 → Codex」安装，再到「账号管理」登录，或设置 PIER_CODEX_PATH。",
 				capabilities: this.capabilities,
 			};
 		}

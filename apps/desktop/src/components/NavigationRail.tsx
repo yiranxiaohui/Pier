@@ -1,5 +1,6 @@
 import { type ComponentType, useEffect, useState } from "react";
 import { useAccountQuota } from "../lib/account-quota.ts";
+import { ACCOUNT_SECTIONS } from "../lib/settings-target.ts";
 import { LOCAL_NODE, type SettingsSection, useAppState, useStore } from "../lib/store.tsx";
 import { useStudioAttention } from "./AgentStudio.tsx";
 import { useHostStatus } from "./HostPanels.tsx";
@@ -27,8 +28,11 @@ const SHORTCUTS: Array<{
 	section: SettingsSection;
 	label: string;
 	icon: ComponentType<{ size?: number }>;
-	pages?: SettingsSection[];
-}> = [{ section: "pi", label: "Agent 配置", icon: IconBot, pages: AGENT_CONFIG_PAGES }];
+	pages?: readonly SettingsSection[];
+}> = [
+	{ section: "pi", label: "Agent 配置", icon: IconBot, pages: AGENT_CONFIG_PAGES },
+	{ section: "codexAccounts", label: "账号管理", icon: IconUser, pages: ACCOUNT_SECTIONS },
+];
 
 /** App navigation stays available even when the workspace list is collapsed or settings are open. */
 export function NavigationRail() {
@@ -53,7 +57,6 @@ export function NavigationRail() {
 	const updating = update.state === "downloading" || update.state === "installing";
 	const settingsActive =
 		!!settings &&
-		settings !== "account" &&
 		settings !== "about" &&
 		!SHORTCUTS.some((item) => (item.pages ? item.pages.includes(settings) : item.section === settings));
 
@@ -63,16 +66,6 @@ export function NavigationRail() {
 
 	const utilities = (
 		<div className="navigation-utilities">
-			<button
-				type="button"
-				className={`navigation-button${settings === "account" ? " selected" : ""}`}
-				aria-label="个人中心"
-				aria-current={settings === "account" ? "page" : undefined}
-				title="个人中心"
-				onClick={() => store.openSettings("account")}
-			>
-				<IconUser size={20} />
-			</button>
 			<div className="navigation-update" ref={updateRef}>
 				<button
 					type="button"
@@ -191,7 +184,13 @@ export function NavigationRail() {
 							aria-label={item.label}
 							aria-current={selected ? "page" : undefined}
 							title={`${item.label}${attention ? " · pi 还没有可用模型" : ""}`}
-							onClick={() => (attention ? store.openSettings("models", LOCAL_NODE) : store.openSettings(item.section))}
+							onClick={() =>
+								attention
+									? store.openSettings("models", LOCAL_NODE)
+									: store.openSettings(
+											selected && settings && item.section === "codexAccounts" ? settings : item.section,
+										)
+							}
 						>
 							<item.icon size={20} />
 							{attention ? <span className="navigation-badge warning" /> : null}

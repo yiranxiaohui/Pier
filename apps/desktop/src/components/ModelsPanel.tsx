@@ -218,11 +218,11 @@ function ConfiguredRow({ provider, onEdit }: { provider: ProviderInfo; onEdit: (
 					<button
 						type="button"
 						className="ghost"
-						title="在个人中心登录并按分组管理令牌和模型"
+						title="在账号管理登录并按分组管理令牌和模型"
 						onClick={() => store.openSettings("account")}
 					>
 						<IconUser size={13} />
-						个人中心
+						账号管理
 					</button>
 				) : null}
 				{custom ? (
@@ -402,7 +402,7 @@ function ProviderList({ onCustom }: { onCustom: (provider?: ProviderInfo) => voi
 					<div className="row-actions">
 						<button type="button" onClick={() => store.openSettings("account")}>
 							<IconUser size={14} />
-							个人中心
+							账号管理
 						</button>
 						<button type="button" className="primary" onClick={() => onCustom()}>
 							<IconPlus size={14} />
@@ -412,7 +412,7 @@ function ProviderList({ onCustom }: { onCustom: (provider?: ProviderInfo) => voi
 				}
 			>
 				<p className="muted small settings-note">
-					使用{YUNLIAN_NAME}时，在「个人中心」登录并按分组配置模型。使用其他中转站、公司网关或本地模型（Ollama、LM
+					使用{YUNLIAN_NAME}时，在「账号管理」登录并按分组配置模型。使用其他中转站、公司网关或本地模型（Ollama、LM
 					Studio、vLLM 等）时，选择「自定义接口」填写 Base URL 和 API Key。
 				</p>
 				<AddProviderList providers={others} />
@@ -941,12 +941,12 @@ export function NoModelsBanner() {
 			<div className="no-models-text">
 				<div className="no-models-title">还没有可用的模型</div>
 				<div className="muted small">
-					在个人中心登录{YUNLIAN_NAME}并按分组配置模型，或在「配置模型」中添加其他服务商。
+					在账号管理登录{YUNLIAN_NAME}并按分组配置模型，或在「配置模型」中添加其他服务商。
 				</div>
 			</div>
 			<button type="button" onClick={() => store.openSettings("account", LOCAL_NODE)}>
 				<IconUser size={13} />
-				个人中心
+				账号管理
 			</button>
 			<button type="button" className="primary" onClick={() => store.openModels(LOCAL_NODE)}>
 				配置模型

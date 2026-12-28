@@ -1,4 +1,4 @@
-/* 个人中心: the 云链API account — sign-in, registration, balance and per-group keys. */
+/* 账号管理: the 云链API account — sign-in, registration, balance and per-group keys. */
 
 .account-card {
 	display: flex;
@@ -18,7 +18,10 @@
 	width: 40px;
 	height: 40px;
 	border-radius: 10px;
-	background: var(--accent);
+	display: grid;
+	place-items: center;
+	background: var(--accent-soft);
+	color: var(--accent-text);
 	object-fit: contain;
 }
 

@@ -77,7 +77,7 @@ export function codexGroupOverrides(
 		if (previous) return {};
 		throw new PierProtocolError(
 			"CONFLICT",
-			`此会话原来的 Codex 服务商 ${original} 已移除。请在这台电脑的「个人中心」将可用的云链分组接入 Codex，再继续会话。`,
+			`此会话原来的 Codex 服务商 ${original} 已移除。请在这台电脑的「账号管理 → 云链API」将可用的云链分组接入 Codex，再继续会话。`,
 		);
 	}
 	return {

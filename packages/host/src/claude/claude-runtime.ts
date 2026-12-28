@@ -207,7 +207,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 				id: this.id,
 				name: this.name,
 				available: false,
-				reason: "未找到 Claude Code，请在「设置 → Agent 配置 → Claude Code」安装并登录，或设置 PIER_CLAUDE_PATH。",
+				reason:
+					"未找到 Claude Code，请在「设置 → Agent 配置 → Claude Code」安装，再到「账号管理」登录，或设置 PIER_CLAUDE_PATH。",
 				capabilities: this.capabilities,
 			};
 		}

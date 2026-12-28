@@ -70,13 +70,13 @@ beforeEach(() => {
 	});
 });
 
-describe("model setup uses the personal center", () => {
-	it("opens the local personal center from the home banner even if settings last managed a peer", () => {
+describe("model setup uses the cloud account page", () => {
+	it("opens the local cloud account page from the home banner even if settings last managed a peer", () => {
 		const html = renderToStaticMarkup(createElement(NoModelsBanner));
-		expect(html).toContain("在个人中心登录云链API并按分组配置模型");
+		expect(html).toContain("在账号管理登录云链API并按分组配置模型");
 		expect(html).not.toContain("授权");
 		// Icons are rendered too, so locate the button through its visible label.
-		const account = buttons.find((button) => renderToStaticMarkup(button.children).endsWith("个人中心"));
+		const account = buttons.find((button) => renderToStaticMarkup(button.children).endsWith("账号管理"));
 		expect(account).toBeDefined();
 		account?.onClick?.();
 		expect(store.openSettings).toHaveBeenCalledExactlyOnceWith("account", "local");
@@ -94,18 +94,18 @@ describe("model setup uses the personal center", () => {
 		expect(renderToStaticMarkup(createElement(NoModelsBanner))).toBe("");
 	});
 
-	it.each(["local", "peer"])("offers the personal center before configuring any provider on %s", (node) => {
+	it.each(["local", "peer"])("offers the cloud account page before configuring any provider on %s", (node) => {
 		state.settingsNode = node;
 		const html = renderToStaticMarkup(createElement(ModelsSettings));
-		expect(html).toContain("在「个人中心」登录并按分组配置模型");
-		const account = buttons.filter((button) => renderToStaticMarkup(button.children).endsWith("个人中心"));
+		expect(html).toContain("在「账号管理」登录并按分组配置模型");
+		const account = buttons.filter((button) => renderToStaticMarkup(button.children).endsWith("账号管理"));
 		expect(account).toHaveLength(1);
 		account[0]?.onClick?.();
 		// No explicit node: retain the computer the settings screen currently manages.
 		expect(store.openSettings).toHaveBeenCalledExactlyOnceWith("account");
 	});
 
-	it.each(["local", "peer"])("routes existing 云链API providers on %s to the personal center", (node) => {
+	it.each(["local", "peer"])("routes existing 云链API providers on %s to the cloud account page", (node) => {
 		state.settingsNode = node;
 		state.providers = {
 			...emptyProviders(),
@@ -114,7 +114,7 @@ describe("model setup uses the personal center", () => {
 		const html = renderToStaticMarkup(createElement(ModelsSettings));
 		expect(html).not.toContain("重新登录");
 		expect(html).not.toContain("重新授权");
-		const account = buttons.filter((button) => button.title === "在个人中心登录并按分组管理令牌和模型");
+		const account = buttons.filter((button) => button.title === "在账号管理登录并按分组管理令牌和模型");
 		expect(account).toHaveLength(3);
 		for (const button of account) button.onClick?.();
 		expect(store.openSettings.mock.calls).toEqual([["account"], ["account"], ["account"]]);

@@ -12,6 +12,8 @@ import { parseProtocolVersion } from "@pier/protocol";
  * with that computer from here since 1.84 ({@link hostPairsRemotely}).
  */
 export const HOST_SETTINGS_PAGES = {
+	codexAccounts: 32,
+	claudeAccounts: 32,
 	general: 0,
 	account: 10,
 	models: 10,
@@ -28,6 +30,18 @@ export const HOST_SETTINGS_PAGES = {
 } as const;
 
 export type HostSettingsPage = keyof typeof HOST_SETTINGS_PAGES;
+
+/** Keep the original cloud account destination for provider and balance shortcuts. */
+export const ACCOUNT_SECTIONS = ["codexAccounts", "claudeAccounts", "account"] as const;
+export type AccountSection = (typeof ACCOUNT_SECTIONS)[number];
+
+export function isAccountSection(section: string | undefined): section is AccountSection {
+	return ACCOUNT_SECTIONS.some((entry) => entry === section);
+}
+
+export function nativeAccountSection(runtime: "codex" | "claude-code") {
+	return runtime === "codex" ? "codexAccounts" : "claudeAccounts";
+}
 
 /**
  * Pages that show a paired computer's connection and version themselves (offline, too old,

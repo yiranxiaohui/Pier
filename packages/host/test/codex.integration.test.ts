@@ -1470,7 +1470,7 @@ describe("Codex runtime", () => {
 			const sessionId = session.id;
 			configure({ model_provider: "openai", model_providers: {} });
 			await expect(client.request("session.setContextWindow", { sessionId, contextWindow: 128_000 })).rejects.toThrow(
-				"个人中心",
+				"账号管理",
 			);
 			expect((await loadedConfig(sessionId)).loaded).toBe(true);
 			configure({ model_provider: next, model_providers: { [next]: group(next) } });

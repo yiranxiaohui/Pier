@@ -60,7 +60,7 @@ import {
 import { Select } from "./Select.tsx";
 import { SettingRow, SettingsCard, SettingsGroup } from "./SettingsUi.tsx";
 
-/** 个人中心: the 云链API account behind Pier — sign-in, registration, balance and per-group keys. */
+/** 账号管理: the 云链API account behind Pier — sign-in, registration, balance and per-group keys. */
 
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -97,12 +97,17 @@ function useAction() {
 function SiteHeader({ site }: { site: AccountSite }) {
 	return (
 		<div className="account-hero">
-			{site.logo ? <img src={site.logo} alt="" className="account-logo" /> : <div className="account-logo" />}
+			{site.logo ? (
+				<img src={site.logo} alt="" className="account-logo" />
+			) : (
+				<span className="account-logo">
+					<IconWallet size={21} />
+				</span>
+			)}
 			<div className="provider-main">
 				<div className="account-hero-title">{site.name}</div>
 				<div className="muted small">
-					Pier 的模型服务由{site.name}提供。登录后可以查看余额，并把各分组的令牌一键配置到 pi、Claude Code、Codex 或
-					OpenCode。
+					登录后可查看余额、管理分组与令牌，并将模型接入 pi、Claude Code、Codex 或 OpenCode。
 				</div>
 			</div>
 		</div>
@@ -1901,7 +1906,7 @@ function LineSettings({
 
 // ---- page ------------------------------------------------------------------------------
 
-/** The “个人中心” settings page. */
+/** The “账号管理” settings page. */
 export function AccountSettings() {
 	const store = useStore();
 	const [status, setStatus] = useState<AccountStatus | undefined>();

@@ -48,7 +48,7 @@ describe("Codex group bindings", () => {
 		const custom = { ...provider, base_url: "https://api.syixn.com.example/v1" };
 		expect(codexGroupOverrides(old, { ...active, model_providers: { [next]: provider, [old]: custom } })).toEqual({});
 		for (const entry of [custom, { ...provider, env_key: "KEY" }, { ...provider, experimental_bearer_token: "" }]) {
-			expect(() => codexGroupOverrides(old, { ...active, model_providers: { [next]: entry } })).toThrow("个人中心");
+			expect(() => codexGroupOverrides(old, { ...active, model_providers: { [next]: entry } })).toThrow("账号管理");
 		}
 	});
 });

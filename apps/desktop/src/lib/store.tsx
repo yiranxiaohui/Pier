@@ -95,7 +95,7 @@ import { imageFileName, parseDataUrl } from "./image-clipboard.ts";
 import { type LoginPrompt, runNativeLogin } from "./native-login.ts";
 import { newSessionDefaultsFromSettings } from "./new-session-defaults.ts";
 import { withSessionActivity } from "./session-list.ts";
-import { remotePageBlocker } from "./settings-target.ts";
+import { type AccountSection, remotePageBlocker } from "./settings-target.ts";
 import { beginWorkspacePaste, finishWorkspacePaste, renameWorkspaceClipboardPath } from "./workspace-clipboard.ts";
 import { movedToLine } from "./yunlian.ts";
 
@@ -398,7 +398,7 @@ export interface AuthFlowState {
 
 /** Pages of the settings screen. */
 export type SettingsSection =
-	| "account"
+	| AccountSection
 	| "general"
 	| "models"
 	| "workspaces"
@@ -2256,7 +2256,7 @@ export class PierStore {
 	}
 
 	/**
-	 * Call a personal-center method (`account.*`) on the computer the settings screen manages.
+	 * Call a cloud account method (`account.*`) on the computer the settings screen manages.
 	 * Throws with the host's message.
 	 */
 	account<M extends Extract<MethodName, `account.${string}`>>(

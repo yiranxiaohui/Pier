@@ -10,7 +10,18 @@ import { agentLoginCommand } from "../lib/agent-login.ts";
 import type { LoginPrompt } from "../lib/native-login.ts";
 import { hostSpeaksMinor } from "../lib/settings-target.ts";
 import { useSettingsTarget, useStore } from "../lib/store.tsx";
-import { IconChevronDown, IconExternal, IconLoader, IconPlus, IconRefresh, IconTrash, IconUser } from "./Icons.tsx";
+import {
+	IconChevronDown,
+	IconExternal,
+	IconInfo,
+	IconLoader,
+	IconMonitor,
+	IconNetwork,
+	IconPlus,
+	IconRefresh,
+	IconSliders,
+	IconTrash,
+} from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
 
 const statusLabels: Record<NativeLoginStatus, string> = {
@@ -243,10 +254,9 @@ export function NativeAccountList({
 							支持无需认证的 HTTP 或 HTTPS
 							代理，留空沿用主机网络。仅用于官方登录和新建、重开的账号会话。浏览器授权页沿用浏览器网络。
 						</p>
-						{adding ? (
+						{adding && executable ? (
 							<p>
-								{guided && executable ? "选择「添加并登录」，在浏览器中完成" : "添加后请复制登录命令，完成"} {vendor}{" "}
-								授权。
+								{guided ? "选择「添加并登录」，在浏览器中完成" : "添加后请复制登录命令，完成"} {vendor} 授权。
 							</p>
 						) : null}
 						{account?.directory ? (
@@ -329,7 +339,7 @@ export function NativeAccountList({
 	return (
 		<div className="native-profiles">
 			<div className="profile-toolbar">
-				<h3>官方账号</h3>
+				<h2>{runtime === "codex" ? "Codex" : "Claude Code"} 官方账号</h2>
 				{executable ? (
 					<button
 						type="button"
@@ -341,12 +351,27 @@ export function NativeAccountList({
 						<IconRefresh size={14} />
 					</button>
 				) : null}
+				<button
+					type="button"
+					className="ghost profile-config"
+					disabled={waiting || busy}
+					onClick={() => store.openSettings(runtime === "codex" ? "codex" : "claude")}
+				>
+					<IconSliders size={14} />
+					Agent 配置
+				</button>
 				<button type="button" disabled={disabled || !!editing} className="primary" onClick={() => edit()}>
 					<IconPlus size={14} />
 					添加账号
 				</button>
 			</div>
 			{adding ? editor() : null}
+			<div className="profile-labels" aria-hidden="true">
+				<span>账号</span>
+				<span>登录状态</span>
+				<span>网络代理</span>
+				<span>操作</span>
+			</div>
 			{accounts.map((a) => {
 				const active = editing === a.id;
 				const status = statuses[a.id];
@@ -354,25 +379,33 @@ export function NativeAccountList({
 				return (
 					<div className="profile-item" key={a.id}>
 						<div className="profile-summary">
-							<span className="profile-avatar">{a.directory ? Array.from(a.name)[0] : <IconUser size={17} />}</span>
 							<div className="profile-info">
-								<div className="profile-line">
-									<strong>{a.name}</strong>
-									{a.isDefault ? <span className="mini-tag accent">默认</span> : null}
-									{executable ? (
-										<span className="profile-status" data-status={status}>
-											{!target.online ? "离线" : status ? statusLabels[status] : "检测中…"}
-										</span>
-									) : null}
-								</div>
-								<span className="profile-network" title={a.proxy}>
-									{a.proxy ? <span className="mono">{a.proxy}</span> : "沿用主机网络"}
-									{!a.directory ? " · 共用终端登录和 API 配置" : null}
+								<span className="profile-avatar" data-managed={!!a.directory} aria-hidden="true">
+									{a.directory ? Array.from(a.name)[0] : <IconMonitor size={17} />}
 								</span>
+								<div className="profile-identity">
+									<div className="profile-line">
+										<strong>{a.name}</strong>
+										{a.isDefault ? <span className="mini-tag accent">默认</span> : null}
+									</div>
+									{!a.directory ? <span className="profile-origin">共用终端登录和 API 配置</span> : null}
+								</div>
 							</div>
+							<span className="profile-status" data-status={executable ? status : undefined}>
+								{!target.online ? "离线" : !executable ? "未安装" : status ? statusLabels[status] : "检测中…"}
+							</span>
+							<span className="profile-network" title={a.proxy}>
+								<IconNetwork size={14} />
+								{a.proxy ? <span className="mono">{a.proxy}</span> : "沿用主机网络"}
+							</span>
 							<div className="profile-actions">
 								{executable && guided ? (
-									<button type="button" disabled={disabled || !!editing} onClick={() => void signIn(a.id)}>
+									<button
+										type="button"
+										className="profile-sign-in"
+										disabled={disabled || !!editing}
+										onClick={() => void signIn(a.id)}
+									>
 										{current && waiting ? <IconLoader size={14} className="spin" /> : <IconExternal size={14} />}
 										{current && waiting ? "登录中" : status === "official" ? "重新登录" : "登录"}
 									</button>
@@ -434,25 +467,29 @@ export function NativeAccountList({
 					</div>
 				);
 			})}
-			<p className="profile-note">
-				{guided && executable ? (
-					<>
-						点击登录，在本机浏览器中授权。{target.local ? "登录状态保存在本机。" : `登录状态保存在「${target.name}」。`}
-						也可在「管理」中复制登录命令。
-					</>
-				) : executable ? (
-					<>
-						在{target.local ? "本机" : ` ${target.name} 的`}
-						{windows ? " PowerShell " : "终端"}运行命令，完成后刷新登录状态。
-						{runtime === "claude-code" && !accounts[0]?.proxy
-							? "主机配置未设代理时，进入 Claude Code 后输入 /login。"
-							: null}
-					</>
-				) : (
-					"安装后即可登录。"
-				)}
-				{guided ? null : "新增账号的登录与会话相互独立。"}
-			</p>
+			<div className="profile-note">
+				<IconInfo size={14} />
+				<span>
+					{guided && executable ? (
+						<>
+							点击登录，在本机浏览器中授权。
+							{target.local ? "登录状态保存在本机。" : `登录状态保存在「${target.name}」。`}
+							也可在「管理」中复制登录命令。
+						</>
+					) : executable ? (
+						<>
+							在{target.local ? "本机" : ` ${target.name} 的`}
+							{windows ? " PowerShell " : "终端"}运行命令，完成后刷新登录状态。
+							{runtime === "claude-code" && !accounts[0]?.proxy
+								? "主机配置未设代理时，进入 Claude Code 后输入 /login。"
+								: null}
+						</>
+					) : (
+						"安装后即可登录。"
+					)}
+					{guided ? null : "新增账号的登录与会话相互独立。"}
+				</span>
+			</div>
 		</div>
 	);
 }

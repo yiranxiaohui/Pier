@@ -219,6 +219,23 @@ describe("selected host settings UI", () => {
 });
 
 describe("settings navigation", () => {
+	it.each(["codexAccounts", "claudeAccounts", "account"] as const)(
+		"opens %s in the standalone account manager and keeps the selected offline host",
+		(section) => {
+			target.online = false;
+			const html = renderToStaticMarkup(createElement(SettingsPage, { section }));
+			expect(html).toContain('class="settings-title">账号管理</h1>');
+			expect(html).not.toContain("settings-nav-label");
+			expect(html).toContain("切换到本机");
+			expect(html).toContain("Remote machine 未连接");
+			expect(html).toContain(`aria-labelledby="account-service-${section}"`);
+			expect(html.match(/role="tab"/g)).toHaveLength(3);
+			expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
+			for (const label of ["Codex", "Claude Code", "云链API"]) expect(html).toContain(`>${label}<`);
+			expect(html).not.toContain("个人中心");
+		},
+	);
+
 	// Offline, so the pages themselves (which talk to the host) are not rendered.
 	const render = (section: "pi" | "models" | "extensions" | "claude") => {
 		target.online = false;
@@ -227,6 +244,8 @@ describe("settings navigation", () => {
 
 	it("keeps pi's models and providers under Agent 配置 → pi instead of a navigation entry of their own", () => {
 		const html = render("models");
+		expect(html).toContain('settings-nav-label">账号管理<');
+		expect(html).not.toContain('settings-nav-label">个人中心<');
 		expect(html).not.toContain('settings-nav-label">模型与服务商<');
 		expect(html).toMatch(/settings-nav-item selected"[^>]*>.*?settings-nav-label">Agent 配置</);
 		expect(html).toMatch(/aria-selected="true" id="settings-tab-pi"/);

@@ -38,14 +38,14 @@ export function accountQuota(overview: AccountOverview): AccountQuota {
 	return {
 		percent,
 		level: levelOf(percent),
-		title: `${site.name} 余额 ${quota(user.quota)} · 剩余 ${percent}%（历史消耗 ${quota(user.usedQuota)}）\n点击打开个人中心`,
+		title: `${site.name} 余额 ${quota(user.quota)} · 剩余 ${percent}%（历史消耗 ${quota(user.usedQuota)}）\n点击打开账号管理中的云链API`,
 	};
 }
 
 /**
  * The 云链API balance of the computer the settings screen manages, or undefined while signed out
  * (or unknown). Read again every few minutes, when the window comes back, and after leaving the
- * personal center, where the user may have signed in, out or topped up.
+ * cloud account page, where the user may have signed in, out or topped up.
  */
 export function useAccountQuota(): AccountQuota | undefined {
 	const store = useStore();
@@ -81,7 +81,7 @@ export function useAccountQuota(): AccountQuota | undefined {
 		setQuota(undefined);
 	}, [node]);
 
-	// The personal center reads the account itself; read it again once the user leaves it.
+	// The cloud account page reads the account itself; read it again once the user leaves it.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: also reread when the computer or its settings sync again.
 	useEffect(() => {
 		if (open && !onAccountPage) void refresh();

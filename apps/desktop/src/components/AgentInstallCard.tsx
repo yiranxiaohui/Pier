@@ -15,13 +15,11 @@ import {
 	downloadRate,
 } from "../lib/agent-install-progress.ts";
 import { agentInstallSourceInfo, readAgentInstallSource, saveAgentInstallSource } from "../lib/agent-install-source.ts";
-import { hostSpeaksMinor } from "../lib/settings-target.ts";
+import { hostSpeaksMinor, nativeAccountSection } from "../lib/settings-target.ts";
 import { useAppState, useSettingsTarget, useStore } from "../lib/store.tsx";
-import { AgentAccountSettings } from "./AgentAccountSettings.tsx";
 import { AgentIcon } from "./AgentIcons.tsx";
-import { IconAlert, IconChevronDown, IconDownload, IconExternal, IconLoader, IconRefresh } from "./Icons.tsx";
+import { IconAlert, IconChevronDown, IconDownload, IconExternal, IconLoader, IconRefresh, IconUser } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
-import { NativeAccountList } from "./NativeAccountList.tsx";
 import { Select } from "./Select.tsx";
 import { SettingRow, SettingsCard, SettingsGroup, Switch } from "./SettingsUi.tsx";
 
@@ -187,16 +185,11 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 	// Both POSIX shells and PowerShell accept single-quoted paths, with different quote escaping.
 	const windows = target.hostInfo?.platform === "win32";
 	const quoted = executable ? `'${executable.replaceAll("'", windows ? "''" : "'\\''")}'` : "";
-	const login =
-		executable && !pi
-			? `${windows ? "& " : ""}${quoted}${runtime === "codex" ? " login" : opencode ? " auth login" : ""}`
-			: opencode
-				? "opencode auth login"
-				: undefined;
+	const openCodeLogin = executable ? `${windows ? "& " : ""}${quoted} auth login` : "opencode auth login";
 	const installedVersion = pi ? data?.installedVersion : undefined;
 	const canRestart = target.local && store.bridgeKind === "tauri";
 
-	const accountSettings = (runtime === "codex" || runtime === "claude-code") && hostSpeaksMinor(target.hostInfo, 94);
+	const native = runtime === "codex" || runtime === "claude-code";
 	const available = data?.agent.available;
 	const installError = !!(error || loadError || status?.state === "error");
 	const expanded = installOpen ?? (available === false || working || installError);
@@ -225,7 +218,7 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 	const installRows = (
 		<>
 			<SettingRow
-				title={accountSettings ? (available ? "版本更新" : "安装程序") : installTitle}
+				title={native ? (available ? "版本更新" : "安装程序") : installTitle}
 				description={installDescription()}
 			>
 				<button
@@ -366,29 +359,23 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 					}
 				/>
 			) : null}
-			{!accountSettings && login ? (
+			{opencode ? (
 				<SettingRow
 					title="账号登录"
-					description={
-						opencode
-							? "在这台电脑的终端运行登录命令，选择服务商并保存凭据；也可以在下方「服务商」中填写接口地址与 API Key。"
-							: runtime === "codex"
-								? "首次使用可在这台电脑的终端运行登录命令；也可以在个人中心配置接口。"
-								: "首次使用可运行此命令，在 Claude Code 中执行 /login；也可以在个人中心配置接口。"
-					}
+					description="在这台电脑的终端运行登录命令，选择服务商并保存凭据。也可以在下方「服务商」中填写接口地址与 API Key。"
 				>
-					<CopyButton text={login} label="复制登录命令" />
+					<CopyButton text={openCodeLogin} label="复制登录命令" />
 				</SettingRow>
 			) : null}
 			{executable ? (
 				<SettingRow title="当前程序" description={<span className="mono">{executable}</span>}>
-					{accountSettings ? <CopyButton text={executable} label="复制程序路径" iconOnly /> : null}
+					{native ? <CopyButton text={executable} label="复制程序路径" iconOnly /> : null}
 				</SettingRow>
 			) : null}
 		</>
 	);
 
-	if (!accountSettings) {
+	if (!native) {
 		return (
 			<SettingsGroup title="安装与更新">
 				<SettingsCard>{installRows}</SettingsCard>
@@ -419,6 +406,9 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 							{data?.agent.version ? <span className="mono">v{data.agent.version}</span> : null}
 						</span>
 					</div>
+					<button type="button" onClick={() => store.openSettings(nativeAccountSection(runtime))}>
+						<IconUser size={14} /> 账号管理
+					</button>
 					<button
 						className="ghost native-agent-disclosure"
 						type="button"
@@ -434,31 +424,6 @@ export function AgentInstallCard({ runtime }: { runtime: AgentInstallRuntime }) 
 				<div className="native-agent-install" id={installPanelId} hidden={!expanded}>
 					{installRows}
 				</div>
-				{data?.accounts ? (
-					<NativeAccountList
-						key={identity}
-						runtime={runtime}
-						accounts={data.accounts}
-						executable={executable}
-						onSaved={(accounts) => {
-							if (identityRef.current !== identity) return;
-							setData((prev) => prev && { ...prev, accounts });
-							setRefresh((n) => n + 1);
-						}}
-					/>
-				) : data ? (
-					<AgentAccountSettings
-						key={identity}
-						runtime={runtime}
-						executable={executable}
-						proxy={data.accountProxy}
-						onSaved={(proxy) => {
-							if (identityRef.current !== identity) return;
-							setData((prev) => prev && { ...prev, accountProxy: proxy });
-							setRefresh((n) => n + 1);
-						}}
-					/>
-				) : null}
 			</SettingsCard>
 		</SettingsGroup>
 	);

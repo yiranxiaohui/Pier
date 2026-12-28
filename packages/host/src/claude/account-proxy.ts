@@ -63,10 +63,11 @@ export async function claudeAccountProxyEnv(
 				} catch {
 					// No reliable route. Do not silently run a subscription session without its proxy.
 				}
-				reject(new PierProtocolError("CONFLICT", "无法确认 Claude Code 登录方式，请在 Agent 配置中检查账号登录状态"));
+				reject(new PierProtocolError("CONFLICT", "无法确认 Claude Code 登录方式，请在「账号管理」中检查账号登录状态"));
 			},
 		);
 	});
-	if (accountEnv && !subscription) throw new PierProtocolError("CONFLICT", "请先在 Agent 配置中登录所选 Claude 账号。");
+	if (accountEnv && !subscription)
+		throw new PierProtocolError("CONFLICT", "请先在「账号管理」中登录所选 Claude 账号。");
 	return subscription && proxy ? overrides : undefined;
 }

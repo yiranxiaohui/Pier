@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
 	HOST_SETTINGS_PAGES,
 	hostSpeaksMinor,
+	isAccountSection,
+	nativeAccountSection,
 	pageDescribesHost,
 	pageFollowsHost,
 	pageIsReadOnly,
@@ -24,6 +26,8 @@ describe("settings pages of the managed computer", () => {
 		for (const page of [
 			"general",
 			"account",
+			"codexAccounts",
+			"claudeAccounts",
 			"models",
 			"workspaces",
 			"extensions",
@@ -48,6 +52,20 @@ describe("settings pages of the managed computer", () => {
 		for (const page of ["models", "pi", "workspaces", "logs", "toString"]) {
 			expect(pageDescribesHost(page)).toBe(false);
 		}
+	});
+
+	it("keeps cloud account access independent of native account support on older hosts", () => {
+		expect(nativeAccountSection("codex")).toBe("codexAccounts");
+		expect(nativeAccountSection("claude-code")).toBe("claudeAccounts");
+		for (const section of ["codexAccounts", "claudeAccounts"]) {
+			expect(isAccountSection(section)).toBe(true);
+			expect(remotePageBlocker(section, "studio", host("1.31"))).toContain("1.32");
+			expect(remotePageBlocker(section, "studio", host("1.32"))).toBeUndefined();
+		}
+		expect(isAccountSection("account")).toBe(true);
+		expect(remotePageBlocker("account", "studio", host("1.10"))).toBeUndefined();
+		expect(isAccountSection("codex")).toBe(false);
+		expect(isAccountSection("claude")).toBe(false);
 	});
 
 	it("compares protocol versions", () => {
