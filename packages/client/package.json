@@ -1,6 +1,6 @@
 {
 	"name": "@pier/client",
-	"version": "0.3.40",
+	"version": "0.3.41",
 	"private": true,
 	"type": "module",
 	"exports": {
