@@ -21,7 +21,14 @@ import {
 	type SheetAction,
 	StatusDot,
 } from "../../../src/components/ui.tsx";
-import { isBusy, RUN_STATE_LABEL, relativeTime, sessionTitle, shortPath } from "../../../src/format.ts";
+import {
+	deleteSessionMessage,
+	isBusy,
+	RUN_STATE_LABEL,
+	relativeTime,
+	sessionTitle,
+	shortPath,
+} from "../../../src/format.ts";
 import { useMobileState, useStore } from "../../../src/store.ts";
 import { MONO, PAGE, RADIUS, usePalette } from "../../../src/theme.ts";
 
@@ -198,7 +205,7 @@ function SessionMenu({ session, onClose }: { session: SessionSummary; onClose: (
 	const title = sessionTitle(session);
 	const actions: SheetAction[] = [];
 	// Older computers cannot archive.
-	if (store.canArchive()) {
+	if (store.canArchive() && !(session.runtime === "codex" && running)) {
 		actions.push(
 			session.archived
 				? {
@@ -217,19 +224,24 @@ function SessionMenu({ session, onClose }: { session: SessionSummary; onClose: (
 					},
 		);
 	}
-	actions.push({
-		label: "删除",
-		description: running ? "Agent 正在运行，会先中止" : "移到电脑上的 Pier 回收站",
-		icon: "trash-outline",
-		danger: true,
-		testID: "session-delete",
-		confirm: {
-			title: `删除“${title.length > 40 ? `${title.slice(0, 40)}…` : title}”？`,
-			message: `${running ? "Agent 正在运行，会先中止。" : ""}会话文件会移到电脑上的 Pier 回收站（~/.pier/trash/sessions）。`,
-			action: "删除",
-		},
-		onPress: () => void store.deleteSession(session, running),
-	});
+	if (session.runtime !== "codex" || !session.archived)
+		actions.push({
+			label: "删除",
+			description: running
+				? "Agent 正在运行，会先中止"
+				: session.runtime === "codex"
+					? "移到 Codex 归档"
+					: "移到电脑上的 Pier 回收站",
+			icon: "trash-outline",
+			danger: true,
+			testID: "session-delete",
+			confirm: {
+				title: `删除“${title.length > 40 ? `${title.slice(0, 40)}…` : title}”？`,
+				message: deleteSessionMessage(session.runtime, running),
+				action: "删除",
+			},
+			onPress: () => void store.deleteSession(session, running),
+		});
 	return (
 		<ActionSheet
 			title={title}

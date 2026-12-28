@@ -212,10 +212,10 @@ export class SessionPool {
 		};
 	}
 
-	sessionRuntime(session: ManagedSession) {
-		return session.accountId
-			? this.accountRuntime(session.runtimeId, session.accountId)
-			: this.runtime(session.runtimeId);
+	/** Existing sessions without an account id belong to the host, even after changing defaults. */
+	sessionRuntime(session: ManagedSession | SessionSummary) {
+		const id = "runtimeId" in session ? session.runtimeId : session.runtime;
+		return session.accountId ? this.accountRuntime(id, session.accountId) : this.runtime(id);
 	}
 
 	private accountName(runtime: AgentRuntime) {
@@ -488,7 +488,7 @@ export class SessionPool {
 				...(info.parentSessionPath ? { parentSessionPath: info.parentSessionPath } : {}),
 				active: false,
 				state: "inactive",
-				...(this.options.archive.has(info.id) ? { archived: true } : {}),
+				...((info.archived ?? this.options.archive.has(info.id)) ? { archived: true } : {}),
 				runtime: runtime.id,
 				...(runtime.accountId ? { accountId: runtime.accountId, accountName: this.accountName(runtime) } : {}),
 			});
@@ -519,11 +519,20 @@ export class SessionPool {
 			if (!active && !entry) return false;
 			file ??= entry?.stored.path;
 		}
+		// A Codex delete is a recoverable native archive. Never move a rollout to Pier's
+		// trash if the native listing failed or the thread has already been archived.
+		if (entry?.runtime.id === "codex" && entry.stored.archived) return false;
+		if (!entry && active?.runtimeId === "codex") {
+			if (active.summary().messageCount) {
+				throw new PierProtocolError("CONFLICT", "无法确认 Codex 会话的归档状态，请刷新后重试");
+			}
+			file = undefined;
+		}
 		const key = file ? resolve(file) : entry ? `${entry.runtime.id}:${sessionId}` : undefined;
 		if (key && this.deleting.has(key)) throw new PierProtocolError("CONFLICT", "Session is already being deleted");
 		const runtimeId = active?.runtimeId ?? entry?.runtime.id ?? DEFAULT_AGENT_RUNTIME;
 		const forget = () => {
-			this.options.archive.set([sessionId], false);
+			if (runtimeId !== "codex") this.options.archive.set([sessionId], false);
 			this.options.contextLimits?.set(runtimeId, sessionId, undefined);
 			this.options.contextWindows?.set(runtimeId, sessionId, undefined);
 			this.options.progress?.delete(sessionId);
@@ -566,12 +575,20 @@ export class SessionPool {
 		if (active && active.workspaceId !== workspace.id) {
 			throw new PierProtocolError("NOT_FOUND", "Session not in workspace");
 		}
-		const summary = active ? undefined : (await this.list(workspace)).find((s) => s.id === sessionId);
-		if (!active && !summary) throw new PierProtocolError("NOT_FOUND", "Session not found in this workspace");
-		this.options.archive.set([sessionId], archived);
+		const summary = active?.summary() ?? (await this.list(workspace)).find((s) => s.id === sessionId);
+		if (!summary) throw new PierProtocolError("NOT_FOUND", "Session not found in this workspace");
+		const runtime = this.sessionRuntime(summary);
+		let path = summary.path;
+		if (runtime.setArchived) {
+			if (!!summary.archived === archived) return summary;
+			path = await runtime.setArchived(workspace, sessionId, archived);
+			this.storedLists.delete(workspace.id);
+		} else {
+			this.options.archive.set([sessionId], archived);
+		}
 		if (active) return active.summary();
-		const { archived: _previous, ...rest } = summary as SessionSummary;
-		return archived ? { ...rest, archived: true } : rest;
+		const { archived: _previous, path: _oldPath, ...rest } = summary;
+		return { ...rest, ...(path ? { path } : {}), ...(archived ? { archived: true } : {}) };
 	}
 
 	/** Archive or delete the sessions of `workspace` matching `options`, skipping busy ones. */
@@ -582,37 +599,49 @@ export class SessionPool {
 		const selected = (await this.list(workspace)).filter((s) => {
 			if (scope === "archived" && !s.archived) return false;
 			if (scope === "unarchived" && s.archived) return false;
-			if (options.action === "archive" && s.archived) return false;
+			if ((options.action === "archive" || s.runtime === "codex") && s.archived) return false;
 			return cutoff === undefined || Date.parse(s.modifiedAt) < cutoff;
 		});
 		const targets: string[] = [];
+		const native = new Map<string, AgentRuntime>();
 		for (const summary of selected) {
 			const active = this.sessions.get(summary.id);
-			// Archiving does not touch the session, so only deleting skips running ones.
-			if (options.action === "delete" && active?.busy) {
+			const runtime = this.sessionRuntime(summary);
+			// A native archive unloads the thread. Pier's local markers can still be set mid-turn.
+			if ((options.action === "delete" || runtime.setArchived) && active?.busy) {
 				result.skipped.push({ sessionId: summary.id, reason: "running" });
 			} else {
 				targets.push(summary.id);
+				if (runtime.setArchived) native.set(summary.id, runtime);
 			}
 		}
 		if (options.dryRun) return { ...result, sessionIds: targets };
 		const total = targets.length;
 		options.onProgress?.(0, total);
 		if (options.action === "archive") {
-			this.options.archive.set(targets, true);
-			options.onProgress?.(total, total);
-			return { ...result, sessionIds: targets };
+			this.options.archive.set(
+				targets.filter((id) => !native.has(id)),
+				true,
+			);
+			if (!native.size) {
+				options.onProgress?.(total, total);
+				return { ...result, sessionIds: targets };
+			}
+			this.storedLists.delete(workspace.id);
 		}
 		for (const [index, id] of targets.entries()) {
 			if (index > 0) options.onProgress?.(index, total);
 			try {
-				if (await this.delete(workspace, id)) result.sessionIds.push(id);
+				if (options.action === "archive") {
+					await native.get(id)?.setArchived?.(workspace, id, true);
+					result.sessionIds.push(id);
+				} else if (await this.delete(workspace, id)) result.sessionIds.push(id);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				const conflict = error instanceof PierProtocolError && error.code === "CONFLICT";
 				result.skipped.push({
 					sessionId: id,
-					reason: conflict ? (/another Pier host/.test(message) ? "locked" : "running") : "error",
+					reason: conflict ? (/another Pier host|其他 Codex 客户端/.test(message) ? "locked" : "running") : "error",
 					message,
 				});
 			}

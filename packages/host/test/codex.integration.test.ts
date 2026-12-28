@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import type { PierClient } from "@pier/client";
 import type { AccountLine, SessionSummary, WorkspaceInfo } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexRuntime } from "../src/codex/codex-runtime.ts";
+import { SessionArchiveStore } from "../src/session-archive.ts";
 import { messageText, samplePiSession } from "./handoff-fixtures.ts";
 import { deferred, fauxAssistantMessage, Recorder, startTestHost, type TestHost } from "./helpers.ts";
 
@@ -456,6 +457,103 @@ describe("Codex runtime", () => {
 		await client.request("session.close", { sessionId: session.id });
 		return session;
 	}
+
+	it("follows native archive changes on refresh, even for open chats with legacy Pier markers", async () => {
+		const { id: sessionId, path } = await storedThread();
+		const ref = { workspaceId: workspace.id, sessionId };
+		const server = runtime().server();
+		const listed = async () => (await client.request("session.list", { workspaceId: workspace.id })).sessions[0];
+		const marker = vi.spyOn(SessionArchiveStore.prototype, "has").mockImplementation((id) => id === sessionId);
+		try {
+			expect((await listed())?.archived).toBeUndefined();
+			await server.request("thread/archive", { threadId: sessionId });
+			const archived = await listed();
+			expect(archived).toMatchObject({ id: sessionId, archived: true, active: false });
+			expect(archived?.path).toContain("archived_sessions");
+			expect((await client.request("session.open", ref)).session.archived).toBe(true);
+			expect((await loadedConfig(sessionId)).loaded).toBe(false);
+			const snapshot = await client.request("session.snapshot", { sessionId });
+			expect(snapshot.session.archived).toBe(true);
+			expect(snapshot.messages).toHaveLength(2);
+			await expect(client.request("session.prompt", { sessionId, text: "blocked" })).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			await server.request("thread/unarchive", { threadId: sessionId });
+			expect((await listed())?.archived).toBeUndefined();
+			const restored = await client.request("session.snapshot", { sessionId });
+			expect(restored.session.archived).toBeUndefined();
+			expect(restored.session.path).toBe(path);
+			expect(restored.messages).toEqual(snapshot.messages);
+			await server.request("thread/archive", { threadId: sessionId });
+			expect(await listed()).toMatchObject({ archived: true, active: true, path: archived?.path });
+			expect((await client.request("session.snapshot", { sessionId })).session.archived).toBe(true);
+		} finally {
+			marker.mockRestore();
+		}
+	});
+
+	it("moves Codex threads both ways in the native store and resumes a restored chat on its next prompt", async () => {
+		const session = await storedThread();
+		const sessionId = session.id;
+		const ref = { workspaceId: workspace.id, sessionId };
+		const change = async (archived: boolean) => (await client.request("session.archive", { ...ref, archived })).session;
+		const archived = await change(true);
+		expect(archived).toMatchObject({ archived: true, active: false });
+		expect(archived.path).toContain("archived_sessions");
+		expect((await change(true)).path).toBe(archived.path);
+		const { rec } = await open(archived);
+		expect((await loadedConfig(sessionId)).loaded).toBe(false);
+		const restored = await change(false);
+		expect(restored.archived).toBeUndefined();
+		expect(restored.path).toBe(session.path);
+		await client.request("session.prompt", { sessionId, text: "after restore" });
+		await rec.waitForType("agent_settled");
+		expect(rec.text()).toContain("Reply to after restore");
+		expect(await change(true)).toMatchObject({ archived: true, active: true, path: archived.path });
+		expect((await loadedConfig(sessionId)).loaded).toBe(false);
+		await client.request("session.close", { sessionId });
+		expect((await change(false)).archived).toBeUndefined();
+		expect((await change(false)).path).toBe(session.path);
+		expect(existsSync(join(t.root, "pier", "archived-sessions.json"))).toBe(false);
+	});
+
+	it("paginates each native list and isolates failed and running Codex threads during mixed cleanup", async () => {
+		const workspaceId = workspace.id;
+		const first = await storedThread();
+		const second = await storedThread();
+		const accepted = await storedThread();
+		const rejected = await storedThread();
+		const server = runtime().server();
+		for (const thread of [first, second]) await server.request("thread/archive", { threadId: thread.id });
+		writeFileSync(join(codexDir, "config.json"), JSON.stringify({ pageSize: 1, rejectArchive: rejected.id }));
+		const { session: pi } = await client.request("session.create", { workspaceId, runtime: "pi" });
+		const { session: busy } = await client.request("session.create", { workspaceId, runtime: "codex" });
+		const { rec, state } = await open(busy);
+		await client.request("session.prompt", { sessionId: busy.id, text: "wait" });
+		await expect.poll(() => state().runState).toBe("streaming");
+		const archive = (sessionId: string) =>
+			client.request("session.archive", { workspaceId, sessionId, archived: true });
+		await expect(archive(busy.id)).rejects.toMatchObject({ code: "CONFLICT" });
+		await expect(archive(rejected.id)).rejects.toThrow("archive rejected");
+		const cleanup = (dryRun: boolean) => client.request("session.cleanup", { workspaceId, action: "archive", dryRun });
+		const preview = await cleanup(true);
+		expect(preview.sessionIds.sort()).toEqual([accepted.id, rejected.id, pi.id].sort());
+		expect(preview.skipped).toEqual([{ sessionId: busy.id, reason: "running" }]);
+		const archivedIds = async () =>
+			(await client.request("session.list", { workspaceId })).sessions
+				.filter((s) => s.archived)
+				.map((s) => s.id)
+				.sort();
+		expect(await archivedIds()).toEqual([first.id, second.id].sort());
+		const result = await cleanup(false);
+		expect(result.sessionIds.sort()).toEqual([accepted.id, pi.id].sort());
+		expect(result.skipped).toContainEqual(expect.objectContaining({ sessionId: rejected.id, reason: "error" }));
+		expect(await archivedIds()).toEqual([first.id, second.id, accepted.id, pi.id].sort());
+		const local = JSON.parse(readFileSync(join(t.root, "pier", "archived-sessions.json"), "utf8"));
+		expect(Object.keys(local.sessions)).toEqual([pi.id]);
+		await client.request("session.abort", { sessionId: busy.id });
+		await rec.waitForType("agent_settled");
+	});
 
 	it("previews only recent text before resume, then replaces it with a pageable snapshot", async () => {
 		const session = await storedThread(4);
@@ -904,7 +1002,7 @@ describe("Codex runtime", () => {
 			deleted: true,
 		});
 		const after = await client.request("session.list", { workspaceId: workspace.id });
-		expect(after.sessions.some((s) => s.id === session.id)).toBe(false);
+		expect(after.sessions.find((s) => s.id === session.id)).toMatchObject({ archived: true, active: false });
 	});
 
 	it("keeps a noisy command's previews small and catches up with one complete result", async () => {

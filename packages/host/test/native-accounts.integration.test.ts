@@ -121,6 +121,12 @@ describe("native account selection", () => {
 			await client.request("session.close", { sessionId: work.id });
 			const listed = await client.request("session.list", { workspaceId });
 			expect(listed.sessions.find((s) => s.id === work.id)?.accountId).toBe(a.id);
+			const ref = { workspaceId, sessionId: work.id };
+			expect((await client.request("session.archive", { ...ref, archived: true })).session).toMatchObject({
+				accountId: a.id,
+				archived: true,
+			});
+			expect((await client.request("session.archive", { ...ref, archived: false })).session.archived).toBeUndefined();
 			const reopened = await client.request("session.open", { workspaceId, sessionId: work.id });
 			expect(reopened.session.accountId).toBe(a.id);
 			await client.request("session.close", { sessionId: personal.id });

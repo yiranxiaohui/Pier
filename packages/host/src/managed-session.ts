@@ -123,6 +123,8 @@ export const MIN_PROGRESS_STEPS_AT_RUN_END = 3;
 
 /** Summary fields a runtime reports about its session; the base class adds the live state. */
 export interface SessionDescription {
+	/** Native archive state takes precedence over legacy Pier markers. */
+	archived?: boolean;
 	path?: string;
 	name?: string;
 	cwd: string;
@@ -605,7 +607,7 @@ export abstract class ManagedSession {
 			active: true,
 			state: this.runState,
 			pendingUi: this.bridge.pendingRequests.length,
-			...(this.options.isArchived?.(this.id) ? { archived: true } : {}),
+			...((d.archived ?? this.options.isArchived?.(this.id)) ? { archived: true } : {}),
 			runtime: this.runtimeId,
 			...(this.accountId ? { accountId: this.accountId, accountName: this.options.accountName?.() } : {}),
 			...(this.handoff ? { pendingHandoff: this.handoff.source } : {}),

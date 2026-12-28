@@ -282,19 +282,48 @@ export class CodexRuntime implements AgentRuntime {
 		}
 	}
 
+	/** Local history must also work while an account is signed out. */
+	private async historyServer(workspace: WorkspaceInfo): Promise<CodexAppServer> {
+		return this.options.officialAccount ? this.server(this.options.accountProxy?.()) : this.serverFor(workspace.path);
+	}
+
 	async listSessions(workspace: WorkspaceInfo): Promise<StoredSession[]> {
 		if (!this.executable()) return [];
-		if (this.options.officialAccount && !this.options.args && !existsSync(join(this.configDir(), "sessions")))
+		if (
+			this.options.officialAccount &&
+			!this.options.args &&
+			!existsSync(join(this.configDir(), "sessions")) &&
+			!existsSync(join(this.configDir(), "archived_sessions"))
+		)
 			return [];
-		// Reading local history must also work while an account is signed out.
-		const server = this.options.officialAccount
-			? this.server(this.options.accountProxy?.())
-			: await this.serverFor(workspace.path);
+		const server = await this.historyServer(workspace);
+		// Codex has two independent cursors. Older servers may ignore or reject the archive filter.
+		const [current, archived] = await Promise.all([
+			this.listThreads(server, workspace, false),
+			this.listThreads(server, workspace, true).catch((error) => {
+				this.log(`listing archived Codex threads failed: ${errorText(error)}`);
+				return [];
+			}),
+		]);
+		const sessions = new Map(current.map((s) => [s.id, s]));
+		for (const entry of archived) if (!sessions.has(entry.id)) sessions.set(entry.id, entry);
+		for (const entry of sessions.values()) {
+			this.sessions.get(entry.id)?.syncArchive(!!entry.archived, entry.path);
+		}
+		return [...sessions.values()];
+	}
+
+	private async listThreads(
+		server: CodexAppServer,
+		workspace: WorkspaceInfo,
+		archived: boolean,
+	): Promise<StoredSession[]> {
 		const sessions: StoredSession[] = [];
 		let cursor: string | null | undefined;
 		do {
 			const page = await server.request<{ data?: Json[]; nextCursor?: string | null }>("thread/list", {
 				cwd: workspace.path,
+				...(archived ? { archived: true } : {}),
 				limit: LIST_LIMIT,
 				sortKey: "updated_at",
 				sortDirection: "desc",
@@ -309,6 +338,7 @@ export class CodexRuntime implements AgentRuntime {
 				const name = typeof thread.name === "string" && thread.name ? thread.name : undefined;
 				sessions.push({
 					id: String(thread.id),
+					archived,
 					...(typeof thread.modelProvider === "string" ? { modelProvider: thread.modelProvider } : {}),
 					...(path ? { path } : {}),
 					...(name ? { name } : {}),
@@ -388,7 +418,9 @@ export class CodexRuntime implements AgentRuntime {
 	async open(options: ManagedSessionOptions, stored: StoredSession, preview?: SessionPreview): Promise<ManagedSession> {
 		const workspace = options.workspace();
 		const policy = codexPolicy(workspace.policy);
-		const server = await this.serverFor(workspace.path, stored.modelProvider);
+		const server = stored.archived
+			? await this.historyServer(workspace)
+			: await this.serverFor(workspace.path, stored.modelProvider);
 		const usage = this.captureTokenUsage(server);
 		let opening = true;
 		try {
@@ -413,20 +445,27 @@ export class CodexRuntime implements AgentRuntime {
 			// for the model picker and must not hold up a stored conversation.
 			void this.listModels(workspace.path).catch(() => {});
 			const generation = this.modelsGeneration;
-			const overrides = await this.groupOverrides(server, workspace.path, stored.modelProvider);
-			const response = await server.request<Json>("thread/resume", {
-				threadId: stored.id,
-				cwd: workspace.path,
-				approvalPolicy: policy.approvalPolicy,
-				sandbox: policy.sandbox,
-				excludeTurns: true,
-				...codexContextConfig(options.contextLimit, options.contextWindow, overrides),
-			});
+			// History is readable without loading a writer. Codex refuses to resume an archived thread.
+			const response = stored.archived
+				? await server.request<Json>("thread/read", { threadId: stored.id, includeTurns: false })
+				: await server.request<Json>("thread/resume", {
+						threadId: stored.id,
+						cwd: workspace.path,
+						approvalPolicy: policy.approvalPolicy,
+						sandbox: policy.sandbox,
+						excludeTurns: true,
+						...codexContextConfig(
+							options.contextLimit,
+							options.contextWindow,
+							await this.groupOverrides(server, workspace.path, stored.modelProvider),
+						),
+					});
 			const thread = (response.thread ?? {}) as Json;
 			const turns = await this.readTurns(server, stored.id);
 			const tokenUsage = usage.of(stored.id);
 			return CodexSession.start(options, this.sessionHost(workspace.path, server), {
 				generation,
+				archived: stored.archived,
 				thread: { ...thread, name: thread.name ?? stored.name },
 				...(typeof response.model === "string" ? { model: response.model } : {}),
 				effort: (response.reasoningEffort as string | null | undefined) ?? null,
@@ -544,10 +583,34 @@ export class CodexRuntime implements AgentRuntime {
 		return position === "before" ? { session, selectedText: point.text } : { session };
 	}
 
-	/** Codex archives threads (it keeps them under `archived_sessions`) instead of Pier's trash. */
+	async setArchived(workspace: WorkspaceInfo, threadId: string, archived: boolean): Promise<string | undefined> {
+		const session = this.sessions.get(threadId);
+		const server = (session && this.sessionServers.get(session)) ?? (await this.historyServer(workspace));
+		const change = async () => {
+			const response = await server
+				.request<{ thread?: Json }>(archived ? "thread/archive" : "thread/unarchive", { threadId })
+				.catch((error) => {
+					if (/already has an active writer/i.test(errorText(error))) {
+						throw new PierProtocolError("CONFLICT", "其他 Codex 客户端正在使用此会话，请先关闭该会话再重试");
+					}
+					throw error;
+				});
+			// Archive returns no metadata. A failed path lookup must not undo a successful move.
+			const thread =
+				response.thread ??
+				(
+					await server
+						.request<{ thread: Json }>("thread/read", { threadId, includeTurns: false })
+						.catch(() => undefined)
+				)?.thread;
+			return typeof thread?.path === "string" ? thread.path : undefined;
+		};
+		return session ? session.changeArchive(archived, change) : change();
+	}
+
+	/** Deletion remains recoverable in Codex, including in Pier's archived list. */
 	async deleteStored(workspace: WorkspaceInfo, stored: StoredSession): Promise<boolean> {
-		const server = await this.serverFor(workspace.path, stored.modelProvider);
-		await server.request("thread/archive", { threadId: stored.id });
+		if (!stored.archived) await this.setArchived(workspace, stored.id, true);
 		return true;
 	}
 

@@ -176,8 +176,9 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 	const canArchive = useCanArchiveSessions(session?.workspaceId);
 	// The sidebar list knows the current archive state; the chat's copy is from its snapshot.
 	const archived = useAppState((s) =>
-		session ? (s.sessions[session.workspaceId]?.find((x) => x.id === session.id)?.archived ?? session.archived) : false,
+		session ? (s.sessions[session.workspaceId]?.find((x) => x.id === session.id) ?? session).archived : false,
 	);
+	const archivedCodex = session?.runtime === "codex" && archived;
 	return (
 		<>
 			<div className="dropdown" ref={ref}>
@@ -186,7 +187,7 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 				</button>
 				{open ? (
 					<div className="dropdown-menu right">
-						{chat.capabilities?.compact === false ? null : (
+						{chat.capabilities?.compact === false || archivedCodex ? null : (
 							<button
 								type="button"
 								className="dropdown-item"
@@ -263,7 +264,7 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 							<button
 								type="button"
 								className="dropdown-item"
-								disabled={!session}
+								disabled={!session || (session.runtime === "codex" && !idle && chat.runState !== "inactive")}
 								onClick={() => {
 									if (!session) return;
 									setOpen(false);
@@ -279,7 +280,8 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 						<button
 							type="button"
 							className="dropdown-item danger"
-							disabled={!session}
+							disabled={!session || archivedCodex}
+							title={session?.runtime === "codex" ? "删除会将会话移到 Codex 归档" : undefined}
 							onClick={() => {
 								if (!session) return;
 								if (!confirmDelete) {

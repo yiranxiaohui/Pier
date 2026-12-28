@@ -217,7 +217,7 @@ export class UsageStatsCollector {
 				workspaceId: item.workspace.id,
 				runtime: item.runtime.id,
 				...(title ? { title } : {}),
-				...(this.source.isArchived(item.stored.id) ? { archived: true } : {}),
+				...((item.stored.archived ?? this.source.isArchived(item.stored.id)) ? { archived: true } : {}),
 				modifiedAt: item.stored.modified.toISOString(),
 				usage,
 			});

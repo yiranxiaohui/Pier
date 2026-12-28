@@ -629,14 +629,14 @@ export const MethodParamsSchemas = {
 	/** Close the session and move its file to Pier's trash (1.6). Running sessions need `force`. */
 	"session.delete": z.object({ workspaceId: Id, sessionId: Id, force: z.boolean().optional() }),
 	/**
-	 * Archive or unarchive a session (1.14). Archiving only marks it on the host; the session
-	 * file stays and the session keeps working.
+	 * Archive or unarchive a session (1.14). Codex uses its native archive and requires an idle
+	 * thread. Other runtimes keep using the host marker and can continue working.
 	 */
 	"session.archive": z.object({ workspaceId: Id, sessionId: Id, archived: z.boolean() }),
 	/**
-	 * Archive or delete (to Pier's trash) many sessions of a workspace at once (1.14). Selects
+	 * Archive or delete many sessions of a workspace at once (1.14). Selects
 	 * sessions last modified before `modifiedBefore` (all when omitted) in `scope` (default
-	 * `all`). Running sessions and ones waiting for an answer are skipped. `dryRun` only reports.
+	 * `all`). Deletion and native archiving skip busy sessions. `dryRun` only reports.
 	 * With `operationId` (1.52) the host reports `session.cleanupProgress` to this connection.
 	 */
 	"session.cleanup": z.object({

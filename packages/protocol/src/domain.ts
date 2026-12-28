@@ -579,7 +579,7 @@ export interface SessionSummary {
 	state: SessionRunState;
 	/** Dialogs / approvals waiting for an answer (active sessions only). Added in 1.1. */
 	pendingUi?: number;
-	/** Set when the session was archived with `session.archive` (1.14); absent otherwise. */
+	/** Set for archived sessions (1.14), including threads archived outside Pier in Codex. */
 	archived?: boolean;
 	/** Agent runtime of the session (1.22). Absent from older hosts, which only run `pi`. */
 	runtime?: AgentRuntimeId;

@@ -347,7 +347,7 @@ function SessionItem({
 					<button
 						type="button"
 						className="session-action"
-						disabled={busy}
+						disabled={busy || (runtime === "codex" && live)}
 						title={archived ? "取消归档" : "归档会话"}
 						aria-label={archived ? "取消归档" : "归档会话"}
 						onClick={async () => {
@@ -362,8 +362,8 @@ function SessionItem({
 				<button
 					type="button"
 					className={`session-action delete${confirm ? " confirm" : ""}`}
-					disabled={busy}
-					title={confirm ? undefined : "删除会话"}
+					disabled={busy || (runtime === "codex" && archived)}
+					title={confirm ? undefined : runtime === "codex" ? "删除会将会话移到 Codex 归档" : "删除会话"}
 					aria-label={confirm ? "确认删除会话" : "删除会话"}
 					onBlur={() => setConfirm(false)}
 					onMouseLeave={() => setConfirm(false)}
@@ -455,6 +455,14 @@ function WorkspaceGroup({
 	const archivedIndex = archived.findIndex((s) => s.id === selectedSessionId);
 	const selectedArchive = archived[archivedIndex]?.id;
 	const archivedList = sessionWindow(archived.length, archivedLimit, archivedIndex);
+	// A separate Codex Desktop process cannot broadcast Pier list changes.
+	const refreshOnFocus = online && expanded && sessions?.some((s) => s.runtime === "codex");
+	useEffect(() => {
+		if (!refreshOnFocus) return;
+		const refresh = () => void store.refreshSessions(workspace.id);
+		window.addEventListener("focus", refresh);
+		return () => window.removeEventListener("focus", refresh);
+	}, [store, workspace.id, refreshOnFocus]);
 	useEffect(() => {
 		setShowArchived(!!selectedArchive);
 	}, [selectedArchive]);

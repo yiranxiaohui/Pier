@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, CodexSpeed, SessionRunState } from "@pier/protocol";
+import type { AgentRuntimeId, ApprovalPolicy, CodexSpeed, SessionRunState } from "@pier/protocol";
 
 export { sessionTitle } from "@pier/chat-state";
 
@@ -7,6 +7,12 @@ const CODEX_SPEEDS: readonly CodexSpeed[] = ["standard", "fast", "ultrafast"];
 /** Codex speeds offered for a model: Ultrafast only where the model provides it (or it is already on). */
 export function codexSpeedOptions(supportsUltrafast: boolean | undefined, current?: CodexSpeed): CodexSpeed[] {
 	return CODEX_SPEEDS.filter((speed) => speed !== "ultrafast" || supportsUltrafast || current === "ultrafast");
+}
+
+export function deleteSessionMessage(runtime: AgentRuntimeId | undefined, running: boolean): string {
+	const effect =
+		runtime === "codex" ? "会话会移到 Codex 归档。" : "会话文件会移到电脑上的 Pier 回收站（~/.pier/trash/sessions）。";
+	return running ? `Agent 正在运行，会先中止。${effect}` : effect;
 }
 
 export function relativeTime(iso: string | number | undefined): string {

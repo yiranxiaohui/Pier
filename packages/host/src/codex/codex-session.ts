@@ -145,6 +145,8 @@ export interface CodexSessionHost {
 
 export interface CodexThreadStart {
 	thread: Json;
+	/** History opened without loading the archived thread for writing. */
+	archived?: boolean;
 	generation: number;
 	/** Model and effort the app server reported for the thread. */
 	model?: string;
@@ -236,6 +238,7 @@ export class CodexSession extends ManagedSession {
 	private loadedGeneration: number;
 	private readonly transcript: LiveTranscript;
 	private path: string | undefined;
+	private archiveState: "loaded" | "archived" | "restored";
 	private name: string | undefined;
 	private readonly createdAt: string;
 	private readonly forkedFrom: string | undefined;
@@ -301,6 +304,7 @@ export class CodexSession extends ManagedSession {
 		this.groupProvider = isYunlianGroup(thread.modelProvider) ? thread.modelProvider : undefined;
 		this.loadedGeneration = start.generation;
 		this.path = typeof thread.path === "string" ? thread.path : undefined;
+		this.archiveState = start.archived ? "archived" : "loaded";
 		this.name = typeof thread.name === "string" && thread.name ? thread.name : undefined;
 		this.createdAt = new Date(
 			typeof thread.createdAt === "number" ? thread.createdAt * 1000 : Date.now(),
@@ -321,7 +325,8 @@ export class CodexSession extends ManagedSession {
 
 	static start(options: ManagedSessionOptions, host: CodexSessionHost, start: CodexThreadStart): CodexSession {
 		const session = new CodexSession(options, host, start);
-		session.acquireLock(session.path ?? `codex-thread:${session.threadId}`);
+		// Archiving moves the rollout between directories without changing the thread id.
+		session.acquireLock(`codex-thread:${session.threadId}`);
 		session.unregister = host.register(session);
 		const server = host.server();
 		session.offNotifications = server.onNotification((method, params) => {
@@ -344,6 +349,31 @@ export class CodexSession extends ManagedSession {
 
 	get sessionFile(): string | undefined {
 		return this.path;
+	}
+
+	/** Called on list refresh as well as after Pier's own archive requests. */
+	syncArchive(archived: boolean, path: string | undefined): void {
+		if (archived !== (this.archiveState === "archived")) {
+			this.archiveState = archived ? "archived" : "restored";
+			this.path = path;
+			if (archived) this.clearSuggestion();
+		} else if (path) this.path = path;
+	}
+
+	changeArchive(archived: boolean, change: () => Promise<string | undefined>): Promise<string | undefined> {
+		return this.changeSettings(async () => {
+			if (archived === (this.archiveState === "archived")) return this.path;
+			if (this.busy) throw new PierProtocolError("CONFLICT", "请等待 Codex 运行结束后再归档");
+			const path = await change();
+			this.syncArchive(archived, path);
+			return path;
+		});
+	}
+
+	private requireUnarchived(): void {
+		if (this.archiveState === "archived") {
+			throw new PierProtocolError("CONFLICT", "此 Codex 会话已归档，请先取消归档再继续");
+		}
 	}
 
 	private get running(): boolean {
@@ -1320,6 +1350,7 @@ export class CodexSession extends ManagedSession {
 	protected describe(): SessionDescription {
 		const messages = this.transcript.messages.filter((m) => m.role === "user" || m.role === "assistant");
 		return {
+			archived: this.archiveState === "archived",
 			...(this.path ? { path: this.path } : {}),
 			...(this.name ? { name: this.name } : {}),
 			cwd: this.workspacePath,
@@ -1398,6 +1429,8 @@ export class CodexSession extends ManagedSession {
 	}
 
 	async prompt(text: string, images?: ImageInput[], streamingBehavior?: StreamingBehavior): Promise<void> {
+		await this.settingsChange;
+		this.requireUnarchived();
 		this.lastActivity = Date.now();
 		if (this.running) {
 			if (!streamingBehavior) {
@@ -1559,6 +1592,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	async rename(name: string): Promise<SessionSummary> {
+		this.requireUnarchived();
 		await this.host.server().request("thread/name/set", { threadId: this.threadId, name });
 		this.name = name;
 		this.emit({ type: "session_info_changed", name });
@@ -1620,6 +1654,8 @@ export class CodexSession extends ManagedSession {
 	}
 
 	private async writeSpeed(speed: CodexSpeed): Promise<CodexSpeed> {
+		this.requireUnarchived();
+		if (this.archiveState === "restored") await this.resumeWithConfig();
 		const serviceTier = speed === "standard" ? null : speed === "fast" ? "priority" : "ultrafast";
 		await this.host.server().request("thread/settings/update", { threadId: this.threadId, serviceTier });
 		this.updateServiceTier(serviceTier);
@@ -1663,7 +1699,9 @@ export class CodexSession extends ManagedSession {
 
 	private async ensureThreadConfig(): Promise<void> {
 		await this.settingsChange;
+		this.requireUnarchived();
 		if (
+			this.archiveState === "restored" ||
 			this.loadedLimit !== this.contextLimit ||
 			this.loadedWindow !== this.requestedWindow ||
 			(this.groupProvider && this.loadedGeneration !== this.host.configGeneration())
@@ -1672,6 +1710,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	private async resumeWithConfig(): Promise<void> {
+		this.requireUnarchived();
 		const server = this.host.server();
 		const threadId = this.threadId;
 		const generation = this.host.configGeneration();
@@ -1693,21 +1732,34 @@ export class CodexSession extends ManagedSession {
 		};
 		const limit = this.contextLimit;
 		const window = this.requestedWindow;
+		// thread/unarchive moves the file back but leaves the thread unloaded.
+		const restored = this.archiveState === "restored";
 		try {
-			const left = await server.request<Json>("thread/unsubscribe", { threadId });
-			if (left?.status !== "notLoaded") {
-				// The connection that just unsubscribed may receive no thread/closed notification.
-				const deadline = Date.now() + UNLOAD_TIMEOUT_MS;
-				while (await this.threadIsLoaded(server)) {
-					if (Date.now() >= deadline) throw new Error("Codex 线程仍被占用，未能重新加载窗口");
-					await delay(50);
+			if (!restored) {
+				const left = await server.request<Json>("thread/unsubscribe", { threadId });
+				if (left?.status !== "notLoaded") {
+					// The connection that just unsubscribed may receive no thread/closed notification.
+					const deadline = Date.now() + UNLOAD_TIMEOUT_MS;
+					while (await this.threadIsLoaded(server)) {
+						if (Date.now() >= deadline) throw new Error("Codex 线程仍被占用，未能重新加载窗口");
+						await delay(50);
+					}
 				}
 			}
-			await server.request("thread/resume", { ...params, ...codexContextConfig(limit, window, overrides) });
+			const response = await server.request<Json>("thread/resume", {
+				...params,
+				...codexContextConfig(limit, window, overrides),
+			});
+			if (restored) {
+				this.archiveState = "loaded";
+				const tier = response.serviceTier;
+				if (tier === null || typeof tier === "string") this.updateServiceTier(tier);
+			}
 			this.loadedGeneration = generation;
 			this.loadedLimit = limit;
 			this.loadedWindow = window;
 		} catch (error) {
+			if (restored) throw error;
 			// A failed override must leave the original conversation usable with its last accepted settings.
 			await server.request("thread/resume", {
 				...params,
@@ -1747,6 +1799,7 @@ export class CodexSession extends ManagedSession {
 	 * Files the dropped turns changed stay as they are.
 	 */
 	protected override async rewindTo(entryId: string): Promise<void> {
+		await this.ensureThreadConfig();
 		if (!this.turnIds().includes(entryId)) {
 			throw new PierProtocolError("BAD_REQUEST", "Invalid entry ID for rewinding");
 		}

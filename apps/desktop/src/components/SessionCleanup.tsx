@@ -95,7 +95,7 @@ export function SessionCleanupDialog({ workspace, onClose }: { workspace: Worksp
 					/>
 					<div>
 						<div className="policy-title">归档</div>
-						<div className="muted">归档会保留会话文件。可从工作区菜单的「已归档会话」中查看和恢复。</div>
+						<div className="muted">可从「已归档会话」中查看和恢复。Codex 会同步归档，运行中的 Codex 会话会被跳过。</div>
 					</div>
 				</label>
 				<label className={`policy-option${action === "delete" ? " selected" : ""}`}>
@@ -108,7 +108,10 @@ export function SessionCleanupDialog({ workspace, onClose }: { workspace: Worksp
 					/>
 					<div>
 						<div className="policy-title">删除</div>
-						<div className="muted">会话文件移到 Pier 的回收目录（~/.pier/trash/sessions），运行中的会话会被跳过</div>
+						<div className="muted">
+							会话文件移到 Pier 回收目录（~/.pier/trash/sessions）。Codex 会话移到原生归档。跳过运行中的会话和已归档的
+							Codex 会话。
+						</div>
 					</div>
 				</label>
 			</div>

@@ -1,11 +1,12 @@
 // A small stand-in for `codex app-server` (newline-delimited JSON-RPC over stdio) used by the
 // Codex runtime tests. State lives in memory; rollout files are created in FAKE_CODEX_DIR.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const dir = process.env.FAKE_CODEX_DIR ?? process.cwd();
 const threads = new Map();
+const originalPaths = new Map();
 const usageByTurn = new Map();
 const pendingServer = new Map();
 let nextServerId = 1;
@@ -605,17 +606,20 @@ const handlers = {
 	},
 	"thread/list": (params) => {
 		const providers = params.modelProviders ?? [config().model_provider ?? "openai"];
-		return {
-			data: [...threads.values()]
-				.filter((t) => !t.archived && !t.parentThreadId && t.cwd === params.cwd && t.turns.length > 0)
-				.filter((t) => !providers.length || providers.includes(t.modelProvider))
-				.map((t) => threadView(t)),
-			nextCursor: null,
-		};
+		const data = [...threads.values()]
+			.filter(
+				(t) => t.archived === !!params.archived && !t.parentThreadId && t.cwd === params.cwd && t.turns.length > 0,
+			)
+			.filter((t) => !providers.length || providers.includes(t.modelProvider))
+			.map((t) => threadView(t));
+		const start = Number(params.cursor ?? 0);
+		const end = start + (config().pageSize ?? params.limit ?? data.length);
+		return { data: data.slice(start, end), nextCursor: end < data.length ? String(end) : null };
 	},
 	"thread/resume": (params) => {
 		const thread = threads.get(params.threadId) ?? adoptRollout(params.threadId);
 		if (!thread) throw new Error("no such thread");
+		if (thread.archived) throw new Error("session is archived");
 		const provider = thread.modelProvider;
 		if (params.modelProvider && params.modelProvider !== provider) throw new Error("Cannot change provider on resume");
 		if (
@@ -710,8 +714,27 @@ const handlers = {
 		return {};
 	},
 	"thread/archive": (params) => {
-		threads.get(params.threadId).archived = true;
+		const thread = threads.get(params.threadId);
+		if (!thread || thread.archived) throw new Error("no rollout found");
+		if (config().rejectArchive === thread.id) throw new Error("archive rejected");
+		const archive = join(dir, "archived_sessions");
+		mkdirSync(archive, { recursive: true });
+		const path = join(archive, basename(thread.path));
+		renameSync(thread.path, path);
+		originalPaths.set(thread.id, thread.path);
+		thread.path = path;
+		thread.archived = true;
+		loaded.delete(thread.id);
 		return {};
+	},
+	"thread/unarchive": (params) => {
+		const thread = threads.get(params.threadId);
+		if (!thread?.archived) throw new Error("no archived rollout found");
+		const path = originalPaths.get(thread.id);
+		renameSync(thread.path, path);
+		thread.path = path;
+		thread.archived = false;
+		return { thread: threadView(thread) };
 	},
 	"thread/loaded/list": () => ({ data: [...loaded], nextCursor: null }),
 	"thread/unsubscribe": (params) => {

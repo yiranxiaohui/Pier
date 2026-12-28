@@ -12,6 +12,8 @@ import type { ImportConversation } from "../native-handoff/conversation.ts";
 /** A session a runtime stored for a workspace, as shown in `session.list`. */
 export interface StoredSession {
 	id: string;
+	/** Native archive state, including false. Undefined uses Pier's local marker. */
+	archived?: boolean;
 	/** Provider pinned in the stored thread, when the runtime requires it on resume. */
 	modelProvider?: string;
 	/** Session file, when the runtime stores sessions in files. */
@@ -95,6 +97,8 @@ export interface AgentRuntime {
 	 * the pool moves the session file to Pier's trash.
 	 */
 	deleteStored?(workspace: WorkspaceInfo, stored: StoredSession): Promise<boolean>;
+	/** Change the native archive state and return the new file path, if known. */
+	setArchived?(workspace: WorkspaceInfo, sessionId: string, archived: boolean): Promise<string | undefined>;
 	/**
 	 * Every model request of a stored session (1.68), including its subagents' where the runtime
 	 * stores them. Runtimes that cannot read usage leave it out.

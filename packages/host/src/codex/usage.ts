@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import type { UsageRecord } from "../runtimes/types.ts";
 import { FileCache, fileLines, parseLine, timeOf, tokens } from "../runtimes/usage-files.ts";
 
@@ -141,8 +141,9 @@ export class CodexUsageReader {
 	private readonly files = new FileCache<CodexRollout>(() => ({ records: [], children: [], subagent: false }));
 	private readonly indexes = new Map<string, { at: number; index: Promise<Map<string, string>> }>();
 
-	/** `~/.codex/sessions` (or `archived_sessions`) of a rollout path, when it lies in one. */
+	/** A native archive is flat. Sub-agents may still be in the dated sessions tree. */
 	private static root(path: string): string | undefined {
+		if (basename(dirname(path)) === "archived_sessions") return dirname(path);
 		const match = new RegExp(`^(.*\\${sep}(?:sessions|archived_sessions))\\${sep}\\d{4}\\${sep}`).exec(path);
 		return match?.[1];
 	}
@@ -175,7 +176,11 @@ export class CodexUsageReader {
 			records.push(...rollout.records);
 			if (!root) continue;
 			for (const child of rollout.children) {
-				const childPath = await this.locate(root, child);
+				const childPath =
+					(await this.locate(root, child)) ??
+					(basename(root) === "archived_sessions"
+						? await this.locate(join(dirname(root), "sessions"), child)
+						: undefined);
 				if (childPath && !seen.has(childPath)) {
 					seen.add(childPath);
 					queue.push(childPath);

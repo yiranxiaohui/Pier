@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceInfo } from "@pier/protocol";
@@ -293,6 +293,10 @@ describe("Codex usage", () => {
 			["gpt-5", 150, 20],
 			["gpt-5-mini", 40, 4],
 		]);
+		mkdirSync(join(dir, "archived_sessions"));
+		const archived = join(dir, "archived_sessions", `rollout-2026-11-24T23-30-00-${ID}.jsonl`);
+		renameSync(parent, archived);
+		expect(await new CodexUsageReader().usage(archived)).toEqual(records);
 	});
 });
 
@@ -590,6 +594,20 @@ describe("usage statistics", () => {
 
 		const later = await collector.stats({ timeZone: "UTC", since: "2026-11-25" });
 		expect(later.sessions).toEqual([]);
+	});
+
+	it("uses the native archive state instead of conflicting Pier markers for Codex usage", async () => {
+		const codex = runtime("codex", { a: [record(T0, 1)], b: [record(T0, 2)] });
+		const collector = new UsageStatsCollector({
+			workspaces: () => [workspace("w")],
+			storedSessions: async () => [
+				{ runtime: codex, stored: { ...stored("a", T0), archived: false } },
+				{ runtime: codex, stored: { ...stored("b", T0), archived: true } },
+			],
+			isArchived: (id) => id === "a",
+		});
+		const stats = await collector.stats({ timeZone: "UTC" });
+		expect(stats.sessions.filter((s) => s.archived).map((s) => s.sessionId)).toEqual(["b"]);
 	});
 
 	it("prices requests with the source's prices, and without them when they cannot be read", async () => {

@@ -78,6 +78,8 @@ function Title({ chat, fallback }: { chat: ChatState; fallback: SessionSummary }
 		name: session.name ?? fallback.name,
 		firstMessage: session.firstMessage || firstUserText(chat) || fallback.firstMessage,
 	};
+	if (fallback.runtime === "codex" && fallback.archived)
+		return <span className="session-title">{sessionTitle(titleSource)}</span>;
 	return (
 		<button
 			type="button"
@@ -442,6 +444,7 @@ export function SessionView({ session }: { session: SessionSummary }) {
 		);
 	}
 	const { chat, error } = view;
+	const archivedCodex = session.runtime === "codex" && session.archived;
 	// Editing goes back in the session (`rewind`, 1.72), or forks it on older hosts; offered while
 	// the session is idle, so the conversation it changes has settled.
 	const editInPlace = chat.capabilities?.rewind === true;
@@ -475,7 +478,7 @@ export function SessionView({ session }: { session: SessionSummary }) {
 				loadFailed={!!error}
 				workspaceId={session.workspaceId}
 				scope={scope}
-				onEdit={chat.loaded && canEdit ? editMessage : undefined}
+				onEdit={chat.loaded && canEdit && !archivedCodex ? editMessage : undefined}
 				editInPlace={editInPlace}
 				onLoadEarlier={loadEarlier}
 				loadingEarlier={view.loadingEarlier === true}
@@ -486,7 +489,18 @@ export function SessionView({ session }: { session: SessionSummary }) {
 				<PendingRequests requests={chat.pendingUi} respond={(id, r) => void controller.respond(id, r)} />
 				<Widgets chat={chat} placement="aboveEditor" />
 				<Queue chat={chat} workspaceId={session.workspaceId} />
-				<Composer key={chat.sessionId} chat={chat} controller={controller} workspace={workspace} />
+				{archivedCodex ? (
+					<div className="banner info">
+						<span>此会话已在 Codex 中归档。取消归档后可继续对话。</span>
+						<div className="banner-actions">
+							<button type="button" disabled={!nodeOnline} onClick={() => void store.archiveSession(session, false)}>
+								取消归档
+							</button>
+						</div>
+					</div>
+				) : (
+					<Composer key={chat.sessionId} chat={chat} controller={controller} workspace={workspace} />
+				)}
 				<Widgets chat={chat} placement="belowEditor" />
 				<StatusBar chat={chat} controller={controller} />
 			</div>
