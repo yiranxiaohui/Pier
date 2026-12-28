@@ -192,7 +192,9 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","email":"ignored@example.test"}'
 	);
 
 	it("reads real Claude SDK transcripts concurrently from separate profile directories", async () => {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "pier-sdk-")));
+		// Match the SDK's fs.promises.realpath before deriving the project key. On Windows
+		// tmpdir() can contain an 8.3 alias that plain realpathSync leaves unexpanded.
+		const root = realpathSync.native(mkdtempSync(join(tmpdir(), "pier-sdk-")));
 		const previous = process.env.CLAUDE_CONFIG_DIR;
 		try {
 			const read = async (key: string) => {
