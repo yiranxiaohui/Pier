@@ -1,5 +1,5 @@
 import {
-	AccountProxySchema,
+	AccountProxySettingSchema,
 	type MethodParams,
 	type NativeAccount,
 	type NativeAgentRuntime,
@@ -23,6 +23,16 @@ import {
 	IconTrash,
 } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
+import { ProxyNodePanel } from "./ProxyNodePanel.tsx";
+import { Select } from "./Select.tsx";
+
+function proxySetting(account?: NativeAccount) {
+	return account?.proxyNode ? `xray:${account.proxyNode.id}` : (account?.proxy ?? "");
+}
+
+function proxyLabel(account: NativeAccount) {
+	return account.proxyNode ? `${account.proxyNode.name} · ${account.proxyNode.protocol}` : account.proxy;
+}
 
 const statusLabels: Record<NativeLoginStatus, string> = {
 	official: "已登录",
@@ -50,6 +60,9 @@ export function NativeAccountList({
 	const [confirmation, setConfirmation] = useState(false);
 	const [name, setName] = useState("");
 	const [proxy, setProxy] = useState("");
+	const [showSources, setShowSources] = useState(false);
+	const xray = hostSpeaksMinor(target.hostInfo, 98);
+	const picking = xray && proxy.startsWith("xray:");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [refresh, setRefresh] = useState(0);
@@ -126,7 +139,8 @@ export function NativeAccountList({
 		setConfirmation(false);
 		setError("");
 		setName(account?.name ?? "");
-		setProxy(account?.proxy ?? "");
+		setShowSources(false);
+		setProxy(proxySetting(account));
 	}
 	function close() {
 		setEditing(undefined);
@@ -138,8 +152,14 @@ export function NativeAccountList({
 		if (disabled) return;
 		setError("");
 		const value = proxy.trim();
-		if (!change && value && !AccountProxySchema.safeParse(value).success) {
-			setError("请输入 HTTP 或 HTTPS 代理地址，不能包含账号、密码、路径或参数。");
+		if (!change && value && !AccountProxySettingSchema.safeParse(value).success) {
+			setError(
+				picking
+					? "请先选择代理节点。"
+					: xray
+						? "请输入无需认证的 HTTP(S) 代理地址。SOCKS5、带认证的代理和订阅请在「Xray 节点」中导入。"
+						: "请输入 HTTP 或 HTTPS 代理地址，不能包含账号、密码、路径或参数。",
+			);
 			return;
 		}
 		if (!change && !host && !name.trim()) {
@@ -150,7 +170,11 @@ export function NativeAccountList({
 		try {
 			if (!change && host) {
 				const result = await store.setAgentAccountProxy(runtime, value || null);
-				onSaved(accounts.map((a) => (a.id === "host" ? { ...a, proxy: result ?? undefined } : a)));
+				onSaved(
+					accounts.map((a) =>
+						a.id === "host" ? { ...a, proxy: result.proxy ?? undefined, proxyNode: result.proxyNode } : a,
+					),
+				);
 			} else {
 				if (!change && editing)
 					change = adding
@@ -173,7 +197,7 @@ export function NativeAccountList({
 	}
 
 	function editor(account?: NativeAccount) {
-		const dirty = adding || name.trim() !== account?.name || proxy.trim() !== (account?.proxy ?? "");
+		const dirty = adding || name.trim() !== account?.name || proxy.trim() !== proxySetting(account);
 		return (
 			<form
 				className="agent-proxy-editor profile-editor"
@@ -234,25 +258,63 @@ export function NativeAccountList({
 									/>
 								</label>
 							) : null}
-							<label>
-								代理地址（选填）
-								<input
-									className="mono"
-									value={proxy}
-									placeholder="http://127.0.0.1:7890"
-									disabled={busy}
-									autoComplete="off"
-									spellCheck={false}
-									onChange={(e) => {
-										setProxy(e.target.value);
-										setError("");
-									}}
-								/>
-							</label>
+							{xray && (
+								<div className="proxy-mode">
+									网络代理
+									<Select
+										ariaLabel="网络代理"
+										value={picking ? "xray" : "http"}
+										disabled={busy}
+										options={[
+											{ value: "http", label: "HTTP(S) 或主机网络" },
+											{ value: "xray", label: "Xray 节点 · 订阅 / SOCKS5" },
+										]}
+										onChange={(mode) => {
+											setError("");
+											setProxy(
+												mode === "xray"
+													? `xray:${account?.proxyNode?.id ?? ""}`
+													: account?.proxyNode
+														? ""
+														: (account?.proxy ?? ""),
+											);
+										}}
+									/>
+								</div>
+							)}
+							{!picking && (
+								<label>
+									代理地址（选填）
+									<input
+										className="mono"
+										value={proxy}
+										placeholder="http://127.0.0.1:7890"
+										disabled={busy}
+										autoComplete="off"
+										spellCheck={false}
+										onChange={(e) => {
+											setProxy(e.target.value);
+											setError("");
+										}}
+									/>
+								</label>
+							)}
 						</div>
+						{picking && (
+							<ProxyNodePanel
+								disabled={disabled}
+								selected={proxy.slice(5)}
+								onPick={(id) => {
+									setProxy(`xray:${id}`);
+									setError("");
+								}}
+							/>
+						)}
 						<p>
-							支持无需认证的 HTTP 或 HTTPS
-							代理，留空沿用主机网络。仅用于官方登录和新建、重开的账号会话。浏览器授权页沿用浏览器网络。
+							{picking
+								? "登录命令需要这台主机上的 Pier 保持运行。"
+								: "支持无需认证的 HTTP 或 HTTPS 代理，留空沿用主机网络。"}
+							仅用于官方登录和新建、重开的账号会话。浏览器授权页沿用浏览器网络。
 						</p>
 						{adding && executable ? (
 							<p>
@@ -277,14 +339,14 @@ export function NativeAccountList({
 							) : null}
 							{account && executable && guided ? (
 								<CopyButton
-									disabled={disabled || dirty}
+									disabled={disabled || dirty || (!!account.proxyNode && !account.proxy)}
 									label="复制登录命令"
 									text={agentLoginCommand(runtime, executable, windows, account.proxy, account.directory)}
 								/>
 							) : null}
 							{account && executable ? (
 								<CopyButton
-									disabled={disabled || dirty}
+									disabled={disabled || dirty || (!!account.proxyNode && !account.proxy)}
 									label="复制退出命令"
 									text={agentLoginCommand(runtime, executable, windows, account.proxy, account.directory, "logout")}
 								/>
@@ -360,11 +422,26 @@ export function NativeAccountList({
 					<IconSliders size={14} />
 					Agent 配置
 				</button>
+				{xray && !editing && (
+					<button
+						type="button"
+						disabled={disabled}
+						aria-expanded={showSources}
+						onClick={() => setShowSources(!showSources)}
+					>
+						<IconNetwork size={14} /> {showSources ? "收起节点" : "代理节点"}
+					</button>
+				)}
 				<button type="button" disabled={disabled || !!editing} className="primary" onClick={() => edit()}>
 					<IconPlus size={14} />
 					添加账号
 				</button>
 			</div>
+			{xray && showSources && (
+				<div className="agent-proxy-editor profile-editor">
+					<ProxyNodePanel disabled={disabled} />
+				</div>
+			)}
 			{adding ? editor() : null}
 			<div className="profile-labels" aria-hidden="true">
 				<span>账号</span>
@@ -394,9 +471,9 @@ export function NativeAccountList({
 							<span className="profile-status" data-status={executable ? status : undefined}>
 								{!target.online ? "离线" : !executable ? "未安装" : status ? statusLabels[status] : "检测中…"}
 							</span>
-							<span className="profile-network" title={a.proxy}>
+							<span className="profile-network" title={proxyLabel(a)}>
 								<IconNetwork size={14} />
-								{a.proxy ? <span className="mono">{a.proxy}</span> : "沿用主机网络"}
+								{proxyLabel(a) ? <span className="mono">{proxyLabel(a)}</span> : "沿用主机网络"}
 							</span>
 							<div className="profile-actions">
 								{executable && guided ? (

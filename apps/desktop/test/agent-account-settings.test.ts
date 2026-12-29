@@ -4,13 +4,15 @@ import { describe, expect, it, vi } from "vitest";
 import { AgentAccountSettings } from "../src/components/AgentAccountSettings.tsx";
 import { NativeAccountList } from "../src/components/NativeAccountList.tsx";
 
+const host = vi.hoisted(() => ({ platform: "win32", protocolVersion: "1.96" }));
+
 vi.mock("../src/lib/store.tsx", () => ({
 	useStore: () => ({}),
 	useSettingsTarget: () => ({
 		local: false,
 		name: "Workstation",
 		online: true,
-		hostInfo: { platform: "win32", protocolVersion: "1.96" },
+		hostInfo: host,
 	}),
 }));
 
@@ -40,8 +42,35 @@ describe("native agent account settings", () => {
 			expect(html).toMatch(/主机配置.*沿用主机网络.*工作账号.*默认.*127\.0\.0\.1:7890.*个人账号.*proxy\.example/);
 			expect(html).toContain("添加账号");
 			expect(html).toContain("Agent 配置");
+			expect(html).not.toContain("代理节点");
 		},
 	);
+
+	it("shows the node on a 1.98 Host without displaying its temporary loopback address", () => {
+		host.protocolVersion = "1.98";
+		try {
+			const html = renderToStaticMarkup(
+				createElement(NativeAccountList, {
+					runtime: "codex",
+					accounts: [
+						{
+							id: "host",
+							name: "主机配置",
+							isDefault: true,
+							proxy: "http://127.0.0.1:34567",
+							proxyNode: { id: "internal-node", name: "工作网络", protocol: "SOCKS5" },
+						},
+					],
+					onSaved: vi.fn(),
+				}),
+			);
+			expect(html).toContain("代理节点");
+			expect(html).toContain("工作网络 · SOCKS5");
+			expect(html).not.toMatch(/127\.0\.0\.1|internal-node/);
+		} finally {
+			host.protocolVersion = "1.96";
+		}
+	});
 
 	it("offers proxy setup before installation without offering a login command", () => {
 		const html = render("codex");

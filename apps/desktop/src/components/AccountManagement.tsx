@@ -26,14 +26,14 @@ export const ACCOUNT_SERVICES: Array<{
 		id: "codexAccounts",
 		label: "Codex",
 		icon: IconCodex,
-		keywords: "Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy 自动切换 备用 API",
+		keywords: "Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy Xray 订阅 节点 SOCKS5 自动切换 备用 API",
 	},
 	{
 		online: true,
 		id: "claudeAccounts",
 		label: "Claude Code",
 		icon: IconClaudeCode,
-		keywords: "Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy 自动切换 备用 API",
+		keywords: "Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy Xray 订阅 节点 SOCKS5 自动切换 备用 API",
 	},
 	{
 		online: true,

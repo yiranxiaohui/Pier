@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { AccountProxySchema } from "./account-proxy.ts";
+import {
+	AccountProxySettingSchema,
+	type ProxyNode,
+	ProxySourceChangeSchema,
+	type ProxySources,
+} from "./account-proxy.ts";
 import { PEER_ADDRESS } from "./addresses.ts";
 import {
 	BrowserCommandSchema,
@@ -571,12 +576,20 @@ export const MethodParamsSchemas = {
 	"runtime.install": z.object({ runtime: AgentInstallRuntimeSchema, source: AgentInstallSourceSchema.optional() }),
 	/** Turns background updates of one agent on or off (1.56; `pi` and `opencode` 1.73). */
 	"runtime.setAutoUpdate": z.object({ runtime: AgentInstallRuntimeSchema, enabled: z.boolean() }),
+	/** Host-local Xray sources shared by both native runtimes (1.98). */
+	"runtime.proxySources": z.object({}).optional(),
+	"runtime.updateProxySources": ProxySourceChangeSchema,
 	/** One native account per isolated configuration and session directory (1.95). */
 	"runtime.updateAccount": z.object({
 		runtime: NativeAgentRuntimeSchema,
 		change: z.discriminatedUnion("action", [
-			z.object({ action: z.literal("create"), name: AccountName, proxy: AccountProxySchema.optional() }),
-			z.object({ action: z.literal("edit"), id: z.uuid(), name: AccountName, proxy: AccountProxySchema.nullable() }),
+			z.object({ action: z.literal("create"), name: AccountName, proxy: AccountProxySettingSchema.optional() }),
+			z.object({
+				action: z.literal("edit"),
+				id: z.uuid(),
+				name: AccountName,
+				proxy: AccountProxySettingSchema.nullable(),
+			}),
 			z.object({ action: z.literal("default"), id: NativeAccountId }),
 			z.object({ action: z.literal("remove"), id: z.uuid() }),
 		]),
@@ -587,7 +600,10 @@ export const MethodParamsSchemas = {
 	"runtime.loginCancel": z.object({ flowId: z.uuid() }),
 	"runtime.accountStatus": z.object({ runtime: NativeAgentRuntimeSchema, id: NativeAccountId }),
 	/** Per-host proxy for native subscription sessions. Null removes the override (1.94). */
-	"runtime.setAccountProxy": z.object({ runtime: NativeAgentRuntimeSchema, proxy: AccountProxySchema.nullable() }),
+	"runtime.setAccountProxy": z.object({
+		runtime: NativeAgentRuntimeSchema,
+		proxy: AccountProxySettingSchema.nullable(),
+	}),
 	/**
 	 * Whether sessions on this computer predict the user's next prompt after each reply (1.76,
 	 * `session.suggestion`). Off by default: each prediction is one more model request.
@@ -1319,7 +1335,9 @@ export interface MethodResults {
 	"runtime.loginCallback": LoopbackCallbackPage;
 	"runtime.loginCancel": { cancelled: boolean };
 	"runtime.accountStatus": { status: NativeLoginStatus };
-	"runtime.setAccountProxy": { proxy: string | null };
+	"runtime.setAccountProxy": { proxy: string | null; proxyNode?: ProxyNode };
+	"runtime.proxySources": ProxySources;
+	"runtime.updateProxySources": ProxySources;
 	"suggestions.get": { enabled: boolean };
 	"suggestions.set": { enabled: boolean };
 	"progress.get": ProgressSettings;

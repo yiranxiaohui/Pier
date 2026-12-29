@@ -533,3 +533,73 @@ button.profile-sign-in {
 		flex-wrap: wrap;
 	}
 }
+
+.profile-fields .proxy-mode {
+	min-width: 0;
+	font-size: 13px;
+	font-weight: 500;
+}
+.proxy-mode button.select {
+	width: 100%;
+	margin-top: 6px;
+}
+.proxy-nodes {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	font-size: 13px;
+}
+.profile-fields + .proxy-nodes {
+	border-top: 1px solid var(--border);
+	margin: 10px 0;
+	padding-top: 14px;
+}
+.proxy-node-bar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.proxy-nodes .proxy-node-bar input,
+.proxy-nodes .proxy-node-bar p {
+	flex: 1 1 230px;
+	min-width: 0;
+}
+.proxy-node-add {
+	margin-left: auto;
+}
+.proxy-nodes textarea {
+	resize: vertical;
+	min-height: 72px;
+}
+.proxy-node-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(235px, 100%), 1fr));
+	max-height: 200px;
+	overflow: auto;
+	gap: 6px;
+}
+.proxy-node-list > :is(button, div) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 11px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	border-radius: var(--radius);
+	font-size: 13px;
+}
+.proxy-node-list > button[aria-pressed="true"] {
+	color: var(--accent-text);
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+.proxy-node-list span {
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.proxy-node-list small {
+	margin-left: auto;
+	color: var(--text-muted);
+}

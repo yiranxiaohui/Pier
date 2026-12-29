@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ProxyNode } from "./account-proxy.ts";
 
 /** Workspace approval policy for the built-in `pier-approval` extension. */
 export const ApprovalPolicySchema = z.enum(["ask", "smart", "auto"]);
@@ -1647,7 +1648,9 @@ export interface NativeAccountChoice {
 export interface NativeAccount extends NativeAccountChoice {
 	/** Only present for Pier-managed profiles. The original host uses its normal CLI environment. */
 	directory?: string;
+	/** Direct HTTP(S) origin, or the Host's private loopback origin for the selected node. */
 	proxy?: string;
+	proxyNode?: ProxyNode;
 }
 
 export type NativeLoginStatus = "official" | "other" | "signed-out" | "unknown";

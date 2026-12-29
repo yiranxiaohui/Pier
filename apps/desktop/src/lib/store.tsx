@@ -2489,10 +2489,24 @@ export class PierStore {
 		return (await client.request("runtime.accountStatus", { runtime, id })).status;
 	}
 
+	async proxySources() {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		return client.request("runtime.proxySources");
+	}
+
+	async updateProxySources(change: MethodParams<"runtime.updateProxySources">) {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		return client.request("runtime.updateProxySources", change, {
+			timeoutMs: change.action === "install" ? 200_000 : 30_000,
+		});
+	}
+
 	async setAgentAccountProxy(runtime: MethodParams<"runtime.setAccountProxy">["runtime"], proxy: string | null) {
 		const client = this.settingsClient;
 		if (!client) throw this.settingsOffline();
-		return (await client.request("runtime.setAccountProxy", { runtime, proxy })).proxy;
+		return client.request("runtime.setAccountProxy", { runtime, proxy });
 	}
 
 	/** Whether the managed computer predicts the next prompt after each reply (protocol 1.76). */

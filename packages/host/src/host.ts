@@ -137,6 +137,7 @@ import {
 } from "./workspace-files.ts";
 import { transferWorkspacePath } from "./workspace-path-transfers.ts";
 import { WorkspaceUploads } from "./workspace-uploads.ts";
+import { XraySources } from "./xray/sources.ts";
 
 export const PIER_HOST_VERSION = "0.3.43";
 
@@ -394,6 +395,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"runtime.install",
 	"runtime.setAutoUpdate",
 	"runtime.setAccountProxy",
+	"runtime.updateProxySources",
 	"runtime.updateAccount",
 	"runtime.loginStart",
 	"suggestions.set",
@@ -480,6 +482,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 			return { runtime: params.runtime };
 		case "runtime.updateAccount":
 			return { runtime: params.runtime, action: (params.change as { action: string }).action };
+		case "runtime.updateProxySources":
+			return { action: params.action };
 		case "runtime.setAccountProxy":
 			return { runtime: params.runtime, enabled: params.proxy !== null };
 		case "runtime.setAutoUpdate":
@@ -742,6 +746,7 @@ export class PierHost implements RequestHandler {
 	readonly packageCatalog: PackageCatalog;
 	readonly settings: PiSettingsFiles;
 	private readonly accounts: NativeAccounts;
+	private readonly proxies: XraySources;
 	readonly agentConfig: AgentConfigFiles;
 	readonly claudePlugins: ClaudePlugins;
 	readonly skills: SkillManager;
@@ -778,6 +783,7 @@ export class PierHost implements RequestHandler {
 		this.pierDir = options.pierDir ?? defaultPierDir();
 		mkdirSync(this.pierDir, { recursive: true, mode: 0o700 });
 		this.config = new ConfigStore(configPath(this.pierDir));
+		this.proxies = new XraySources(this.pierDir, this.config, () => this.pool.all());
 		this.imageStudio = new ImageStudioService(join(this.pierDir, "image-studio.json"));
 		this.speech = new SpeechService(join(this.pierDir, "speech.json"));
 		this.env = env;
@@ -805,7 +811,7 @@ export class PierHost implements RequestHandler {
 							log,
 							managedDirectory,
 							installationHome,
-							accountProxy: () => this.config.accountProxy("claude-code"),
+							accountProxy: () => this.proxies.resolve(this.config.accountProxy("claude-code")),
 							...agents.claudeCode,
 						}),
 			codex:
@@ -816,13 +822,13 @@ export class PierHost implements RequestHandler {
 							managedDirectory,
 							installationHome,
 							accountLines,
-							accountProxy: () => this.config.accountProxy("codex"),
+							accountProxy: () => this.proxies.resolve(this.config.accountProxy("codex")),
 							...agents.codex,
 						}),
 		};
 		const opencode =
 			agents.opencode === false ? undefined : new OpenCodeRuntime({ installationHome, ...agents.opencode });
-		this.accounts = new NativeAccounts(this.config, (id, directory, accountProxy) => {
+		this.accounts = new NativeAccounts(this.config, this.proxies, (id, directory, accountProxy) => {
 			if (id === "codex") {
 				const options = agents.codex || {};
 				return new CodexRuntime({
@@ -882,6 +888,7 @@ export class PierHost implements RequestHandler {
 			},
 			onSessionClosed: (session) => {
 				this.tasks?.sessionClosed(session);
+				this.proxies.sessionClosed(session);
 				for (const connection of this.connections) connection.subscriptions.delete(session);
 				this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId });
 			},
@@ -1072,6 +1079,7 @@ export class PierHost implements RequestHandler {
 		// A pi loaded later fills them in when it loads (`env.onLoaded`).
 		if (env.loaded) await host.providers.fillCapabilities().catch(() => 0);
 		if (options.deferPiLoad) host.loadPiSoon();
+		await host.proxies.restore();
 		host.pool.startSweeper();
 		await host.remote.apply();
 		host.tasks.start();
@@ -2056,21 +2064,32 @@ export class PierHost implements RequestHandler {
 						...(nativeRuntime(params.runtime) ? { accountApi: accountApi(this.agentConfig, params.runtime) } : {}),
 					},
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
-					accountProxy: this.config.accountProxy(params.runtime),
+					accountProxy: this.proxies.describe(this.config.accountProxy(params.runtime)).proxy,
 					...(nativeRuntime(params.runtime) ? { accounts: this.accounts.list(params.runtime) } : {}),
 				};
 			},
-			"runtime.updateAccount": (_ctx, params) => {
-				this.pool.runtime(params.runtime);
-				if (params.change.action === "remove" || params.change.action === "edit")
-					this.logins.ensureIdle(params.runtime, params.change.id);
-				const accounts = this.accounts.update(params, (id) => this.pool.all().some((s) => s.accountId === id));
-				this.pool.clearStoredLists();
-				this.broadcast({ type: "runtime.changed", runtime: params.runtime });
-				if (params.change.action === "edit" || params.change.action === "remove")
-					for (const ws of this.config.listWorkspaces())
-						this.broadcast({ type: "session.listChanged", workspaceId: ws.id });
-				return { accounts };
+			"runtime.proxySources": () => this.proxies.list(),
+			"runtime.updateProxySources": async (_ctx, params) => {
+				const result = await this.proxies.change(params);
+				for (const runtime of ["codex", "claude-code"] as const) this.broadcast({ type: "runtime.changed", runtime });
+				return result;
+			},
+			"runtime.updateAccount": (_ctx, { runtime, change }) => {
+				this.pool.runtime(runtime);
+				return this.proxies.bind("proxy" in change ? change.proxy : null, (proxy) => {
+					if (change.action === "remove" || change.action === "edit") this.logins.ensureIdle(runtime, change.id);
+					if (change.action === "create") change.proxy = proxy ?? undefined;
+					if (change.action === "edit") change.proxy = proxy;
+					const accounts = this.accounts.update({ runtime, change }, (id) =>
+						this.pool.all().some((s) => s.accountId === id),
+					);
+					this.pool.clearStoredLists();
+					this.broadcast({ type: "runtime.changed", runtime });
+					if (change.action === "edit" || change.action === "remove")
+						for (const ws of this.config.listWorkspaces())
+							this.broadcast({ type: "session.listChanged", workspaceId: ws.id });
+					return { accounts };
+				});
 			},
 			"runtime.loginStart": async ({ connection }, { runtime, id }) => {
 				const { executable } = await this.pool.runtime(runtime).info();
@@ -2080,7 +2099,7 @@ export class PierHost implements RequestHandler {
 					connection.connectionId,
 					connection.kind !== "local",
 					runtime,
-					this.accounts.get(runtime, id),
+					this.accounts.forLogin(runtime, id),
 					executable,
 				);
 			},
@@ -2097,18 +2116,22 @@ export class PierHost implements RequestHandler {
 				this.logins.callback(connection.connectionId, flowId, query),
 			"runtime.accountStatus": async (_ctx, { runtime, id }) => {
 				const { executable } = await this.pool.runtime(runtime).info();
-				const account = this.accounts.get(runtime, id);
+				const account = this.accounts.forLogin(runtime, id);
 				return { status: executable ? await loginStatus(runtime, executable, account) : ("unknown" as const) };
 			},
-			"runtime.setAccountProxy": (_ctx, { runtime, proxy }) => {
+			"runtime.setAccountProxy": (_ctx, params) => {
+				const { runtime } = params;
 				const agent = this.pool.runtime(runtime);
-				if (this.config.accountProxy(runtime) !== (proxy ?? undefined)) {
-					this.logins.ensureIdle(runtime, "host");
-					this.config.setAccountProxy(runtime, proxy);
-					agent.configChanged?.();
-					this.broadcast({ type: "runtime.changed", runtime });
-				}
-				return { proxy };
+				return this.proxies.bind(params.proxy, (proxy) => {
+					if (this.config.accountProxy(runtime) !== (proxy ?? undefined)) {
+						this.logins.ensureIdle(runtime, "host");
+						this.config.setAccountProxy(runtime, proxy);
+						agent.configChanged?.();
+						this.broadcast({ type: "runtime.changed", runtime });
+					}
+					const result = this.proxies.describe(proxy ?? undefined);
+					return { ...result, proxy: result.proxy ?? null };
+				});
 			},
 			"runtime.setAutoUpdate": (_ctx, { runtime, enabled }) => {
 				this.pool.runtime(runtime);
@@ -2176,7 +2199,7 @@ export class PierHost implements RequestHandler {
 					agent: await agent.info(),
 					...(nativeRuntime(params.runtime) ? { accounts: this.accounts.list(params.runtime) } : {}),
 					autoUpdate: this.config.agentUpdate(params.runtime).enabled,
-					accountProxy: this.config.accountProxy(params.runtime),
+					accountProxy: this.proxies.describe(this.config.accountProxy(params.runtime)).proxy,
 				};
 			},
 			"session.create": async (_ctx, params) => {
@@ -2730,6 +2753,7 @@ export class PierHost implements RequestHandler {
 		await this.uploads.shutdown();
 		await this.remote.shutdown();
 		await this.pool.disposeAll();
+		this.proxies.shutdown();
 		for (const connection of [...this.connections]) connection.close(1001, "Host shutting down");
 	}
 }

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { hostname } from "node:os";
 import { dirname, resolve } from "node:path";
 import {
-	AccountProxySchema,
+	AccountProxySettingSchema,
 	type AgentInstallRuntime,
 	AgentInstallSourceSchema,
 	type ApprovalPolicy,
@@ -73,12 +73,12 @@ export const PierConfigSchema = z.object({
 				id: z.uuid(),
 				runtime: NativeAgentRuntimeSchema,
 				name: z.string().trim().min(1).max(48),
-				proxy: AccountProxySchema.optional(),
+				proxy: AccountProxySettingSchema.optional(),
 				isDefault: z.boolean(),
 			}),
 		)
 		.optional(),
-	accountProxies: z.partialRecord(NativeAgentRuntimeSchema, AccountProxySchema).optional(),
+	accountProxies: z.partialRecord(NativeAgentRuntimeSchema, AccountProxySettingSchema).optional(),
 	agentUpdates: z.partialRecord(NativeAgentRuntimeSchema, AgentUpdateSchema).optional(),
 	/**
 	 * pi and OpenCode (0.3.13). Hosts before it reject other keys in `agentUpdates` and would not
@@ -223,7 +223,7 @@ export class ConfigStore {
 	setAccountProxy(runtime: NativeAgentRuntime, proxy: string | null): void {
 		const accountProxies = { ...this.config.accountProxies };
 		if (proxy === null) delete accountProxies[runtime];
-		else accountProxies[runtime] = AccountProxySchema.parse(proxy);
+		else accountProxies[runtime] = AccountProxySettingSchema.parse(proxy);
 		this.save({ ...this.config, accountProxies });
 	}
 

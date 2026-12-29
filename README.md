@@ -202,7 +202,7 @@ bunx expo run:ios --device
 ## 快速上手
 
 1. **打开 Pier**：Windows 从开始菜单打开，macOS 从 Finder 的应用目录打开，Linux 从应用菜单或 `pier` 打开；Linux 服务器用一键脚本安装后，在终端运行 `pier` 打开 CLI。需要登录后自动运行时，在桌面端「设置 → 常规 → 开机自启」开启。
-2. **准备 Agent**：在「设置 → Agent 配置」中一键安装 pi、Claude Code、Codex 或 OpenCode，下载慢时可以换国内镜像或 GitHub 加速线路。Claude Code、Codex、OpenCode 安装官方原生程序，不需要 Node.js；pi 运行官方安装程序，需要 Node.js 22.19+ 和 npm，缺少时 Pier 会说明缺什么并给出安装命令，装好后直接再点「安装」，无需重启 Pier。也可以自己安装（例如 `curl -fsSL https://pi.dev/install.sh | sh`），Pier 会自动找到。之后 pi 在「设置 → Agent 配置 → pi → 模型与服务商」中登录服务商或填写 API Key，Claude Code 和 Codex 在主导航「账号管理」中登录官方账号并配置独立代理。原「个人中心」的余额、分组与令牌已整合到「账号管理 → 云链API」。
+2. **准备 Agent**：在「设置 → Agent 配置」中一键安装 pi、Claude Code、Codex 或 OpenCode，下载慢时可以换国内镜像或 GitHub 加速线路。Claude Code、Codex、OpenCode 安装官方原生程序，不需要 Node.js；pi 运行官方安装程序，需要 Node.js 22.19+ 和 npm，缺少时 Pier 会说明缺什么并给出安装命令，装好后直接再点「安装」，无需重启 Pier。也可以自己安装（例如 `curl -fsSL https://pi.dev/install.sh | sh`），Pier 会自动找到。之后 pi 在「设置 → Agent 配置 → pi → 模型与服务商」中登录服务商或填写 API Key，Claude Code 和 Codex 在主导航「账号管理」中登录官方账号并配置独立代理。可用「代理节点」安装 Xray，导入 Clash YAML、Base64 或明文订阅，按账号选择 SOCKS5、VLESS、VMess、Trojan 等节点，详见[使用指南](docs/guide.md)。原「个人中心」的余额、分组与令牌已整合到「账号管理 → 云链API」。
    使用 OpenCode 时，用 `opencode auth login` 登录，或在「设置 → Agent 配置 → OpenCode」中配置模型与服务商。详见[使用指南](docs/guide.md#opencode)。
    使用 Hermes Agent 时，在运行 Host 的电脑上安装 `hermes` 并用 `hermes setup` 配置模型（例如 DeepSeek）。详见[使用指南](docs/guide.md#hermes-agent)。
 3. **开始会话**：添加工作区（项目目录），新建会话时在输入框下方选择 pi、Claude Code、Codex、OpenCode 或 Hermes。长任务可以点会话底部状态栏的上下文用量（例如 `103k / 500k`）调整[模型上下文窗口](docs/guide.md#上下文上限)。

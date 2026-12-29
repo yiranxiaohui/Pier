@@ -56,7 +56,7 @@ export function AgentAccountSettings({
 		setError(undefined);
 		setSaving(true);
 		try {
-			const saved = await store.setAgentAccountProxy(runtime, parsed?.data ?? null);
+			const { proxy: saved } = await store.setAgentAccountProxy(runtime, parsed?.data ?? null);
 			onSaved(saved ?? undefined);
 			closeEditor();
 		} catch (e) {

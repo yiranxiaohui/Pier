@@ -12,6 +12,7 @@ import {
 } from "@pier/protocol";
 import type { ConfigStore } from "./config.ts";
 import type { AgentRuntime } from "./runtimes/types.ts";
+import type { XraySources } from "./xray/sources.ts";
 
 export function nativeRuntime(id: AgentRuntimeId): id is NativeAgentRuntime {
 	return id === "codex" || id === "claude-code";
@@ -76,17 +77,25 @@ export class NativeAccounts {
 	private readonly opening = new Map<string, number>();
 	constructor(
 		private readonly config: ConfigStore,
+		private readonly proxies: XraySources,
 		private readonly make: (id: NativeAgentRuntime, directory: string, proxy: () => string | undefined) => AgentRuntime,
 	) {}
 
 	list(id: NativeAgentRuntime): NativeAccount[] {
-		return this.config.nativeAccounts(id);
+		return this.config.nativeAccounts(id).map((a) => ({ ...a, ...this.proxies.describe(a.proxy) }));
 	}
 
 	get(id: NativeAgentRuntime, accountId?: string) {
-		const account = this.list(id).find((a) => (accountId === undefined ? a.isDefault : a.id === accountId));
+		const account = this.config
+			.nativeAccounts(id)
+			.find((a) => (accountId === undefined ? a.isDefault : a.id === accountId));
 		if (!account) throw new PierProtocolError("NOT_FOUND", "该账号已移除，请重新选择");
 		return account;
+	}
+
+	forLogin(id: NativeAgentRuntime, accountId: string) {
+		const account = this.get(id, accountId);
+		return { ...account, proxy: this.proxies.resolve(account.proxy) };
 	}
 
 	runtime(base: AgentRuntime, accountId?: string): AgentRuntime {
@@ -100,7 +109,7 @@ export class NativeAccounts {
 		let instance = this.instances.get(account.id);
 		if (!instance) {
 			instance = Object.assign(
-				this.make(runtime, account.directory, () => this.get(runtime, account.id).proxy),
+				this.make(runtime, account.directory, () => this.proxies.resolve(this.get(runtime, account.id).proxy)),
 				{ accountId: account.id },
 			);
 			this.instances.set(account.id, instance);

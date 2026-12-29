@@ -49,3 +49,41 @@ export function accountEnvKeys(runtime: "codex" | "claude-code"): string[] {
 				"CLAUDE_CODE_USE_GATEWAY",
 			];
 }
+
+/** Only a reference crosses the account APIs. Never accept it in accountProxyEnv or a shell command. */
+export const AccountProxySettingSchema = z.union([AccountProxySchema, z.templateLiteral(["xray:", z.uuid()])]);
+
+export interface ProxyNode {
+	id: string;
+	name: string;
+	protocol: string;
+}
+
+export interface ProxySources {
+	installed: boolean;
+	installable: boolean;
+	sources: {
+		id: string;
+		name: string;
+		refreshable: boolean;
+		updatedAt: string;
+		skipped: number;
+		nodes: ProxyNode[];
+	}[];
+}
+
+export const ProxySourceChangeSchema = z.discriminatedUnion("action", [
+	z.object({ action: z.literal("install") }),
+	z.object({
+		action: z.literal("import"),
+		kind: z.enum(["subscription", "nodes"]),
+		name: z.string().trim().min(1).max(48),
+		input: z
+			.string()
+			.trim()
+			.min(1)
+			.max(1024 * 1024),
+	}),
+	z.object({ action: z.literal("refresh"), id: z.uuid() }),
+	z.object({ action: z.literal("remove"), id: z.uuid() }),
+]);
