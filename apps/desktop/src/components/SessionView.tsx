@@ -78,7 +78,7 @@ function Title({ chat, fallback }: { chat: ChatState; fallback: SessionSummary }
 		name: session.name ?? fallback.name,
 		firstMessage: session.firstMessage || firstUserText(chat) || fallback.firstMessage,
 	};
-	if (fallback.runtime === "codex" && fallback.archived)
+	if (session.externalWriter || (fallback.runtime === "codex" && fallback.archived))
 		return <span className="session-title">{sessionTitle(titleSource)}</span>;
 	return (
 		<button
@@ -363,7 +363,7 @@ function StatusBar({ chat, controller }: { chat: ChatState; controller: ChatCont
 		<div className="status-bar">
 			<span className={`run-state ${chat.runState}`}>
 				<span className="run-dot" />
-				{RUN_STATE_LABEL[chat.runState]}
+				{chat.session?.externalWriter ? "只读" : RUN_STATE_LABEL[chat.runState]}
 			</span>
 			{Object.entries(chat.statuses).map(([key, text]) => (
 				<span key={key} className="ext-status">
@@ -409,6 +409,31 @@ function StatusBar({ chat, controller }: { chat: ChatState; controller: ChatCont
 	);
 }
 
+function CodexReaderNotice({ controller, online }: { controller: ChatController; online: boolean }) {
+	const store = useStore();
+	const [retrying, setRetrying] = useState(false);
+	const retry = async () => {
+		setRetrying(true);
+		try {
+			if ((await controller.reload()) && controller.chat.session?.externalWriter)
+				store.toast("info", "已刷新记录，其他 Codex 客户端仍在使用此会话。");
+		} finally {
+			setRetrying(false);
+		}
+	};
+	return (
+		<div className="banner info">
+			<IconInfo size={15} />
+			<span>只读查看中，已保存的消息会自动更新。要继续对话，请先在其他 Codex 客户端关闭此会话。</span>
+			<div className="banner-actions">
+				<button type="button" disabled={!online || retrying} onClick={() => void retry()}>
+					{retrying ? "正在重试…" : "重试"}
+				</button>
+			</div>
+		</div>
+	);
+}
+
 export function SessionView({ session }: { session: SessionSummary }) {
 	const store = useStore();
 	useAppState((s) => s.connection);
@@ -445,6 +470,7 @@ export function SessionView({ session }: { session: SessionSummary }) {
 	}
 	const { chat, error } = view;
 	const archivedCodex = session.runtime === "codex" && session.archived;
+	const externalWriter = chat.session?.externalWriter;
 	// Editing goes back in the session (`rewind`, 1.72), or forks it on older hosts; offered while
 	// the session is idle, so the conversation it changes has settled.
 	const editInPlace = chat.capabilities?.rewind === true;
@@ -478,7 +504,7 @@ export function SessionView({ session }: { session: SessionSummary }) {
 				loadFailed={!!error}
 				workspaceId={session.workspaceId}
 				scope={scope}
-				onEdit={chat.loaded && canEdit && !archivedCodex ? editMessage : undefined}
+				onEdit={chat.loaded && canEdit && !archivedCodex && !externalWriter ? editMessage : undefined}
 				editInPlace={editInPlace}
 				onLoadEarlier={loadEarlier}
 				loadingEarlier={view.loadingEarlier === true}
@@ -489,7 +515,9 @@ export function SessionView({ session }: { session: SessionSummary }) {
 				<PendingRequests requests={chat.pendingUi} respond={(id, r) => void controller.respond(id, r)} />
 				<Widgets chat={chat} placement="aboveEditor" />
 				<Queue chat={chat} workspaceId={session.workspaceId} />
-				{archivedCodex ? (
+				{externalWriter ? (
+					<CodexReaderNotice controller={controller} online={nodeOnline} />
+				) : archivedCodex ? (
 					<div className="banner info">
 						<span>此会话已在 Codex 中归档。取消归档后可继续对话。</span>
 						<div className="banner-actions">

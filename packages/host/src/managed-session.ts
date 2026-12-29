@@ -61,6 +61,8 @@ const MAX_REPLAY_BYTES = 4 * 1024 * 1024;
 
 /** How a client gets a session's transcript (1.85). */
 export interface TranscriptView {
+	/** Prefix already delivered on this subscription and verified unchanged on refresh. */
+	unchangedPrefix?: number;
 	/** Recent messages a snapshot needs at least; the ones before are left out (`omittedMessages`). */
 	tail?: number;
 	/** Larger images as references (`ImageRef`). */
@@ -257,6 +259,11 @@ export abstract class ManagedSession {
 		return this.subscribers.size;
 	}
 
+	/** The native runtime lets Pier read the session, but another client holds its writer. */
+	get externalWriter(): boolean {
+		return false;
+	}
+
 	/** Whether the session must stay loaded (running work or waiting for a UI answer). */
 	get busy(): boolean {
 		return this.runState !== "idle" || this.bridge.pendingRequests.length > 0;
@@ -305,9 +312,12 @@ export abstract class ManagedSession {
 	}
 
 	/** Send a fresh snapshot to every subscriber (after the runtime replaced the session). */
-	protected sendSnapshotToAll(): void {
+	protected sendSnapshotToAll(unchangedPrefix = 0): void {
 		for (const entry of this.subscribers.values()) {
-			const snapshot = this.snapshot(undefined, this.viewOf(entry));
+			const view = this.viewOf(entry);
+			// A paged client may have scrolled up. Keep the pages it has already read.
+			if (entry.ready && entry.tail && unchangedPrefix) view.unchangedPrefix = unchangedPrefix;
+			const snapshot = this.snapshot(undefined, view);
 			this.deliver(entry, { type: "evt", sessionId: this.id, event: { type: "session.snapshot", snapshot } });
 		}
 	}
@@ -608,6 +618,7 @@ export abstract class ManagedSession {
 			state: this.runState,
 			pendingUi: this.bridge.pendingRequests.length,
 			...((d.archived ?? this.options.isArchived?.(this.id)) ? { archived: true } : {}),
+			...(this.externalWriter ? { externalWriter: true } : {}),
 			runtime: this.runtimeId,
 			...(this.accountId ? { accountId: this.accountId, accountName: this.options.accountName?.() } : {}),
 			...(this.handoff ? { pendingHandoff: this.handoff.source } : {}),
@@ -627,7 +638,9 @@ export abstract class ManagedSession {
 		const form = (message: unknown) => (view.imageRefs ? this.images.value(message) : message);
 		// The prefix the client has (1.27), as `knownPrefix` checks it.
 		const last = known && known.count >= 1 && known.count <= messages.length ? messages[known.count - 1] : undefined;
-		const from = known && last !== undefined && messageFingerprint(form(last)) === known.fingerprint ? known.count : 0;
+		const from =
+			view.unchangedPrefix ??
+			(known && last !== undefined && messageFingerprint(form(last)) === known.fingerprint ? known.count : 0);
 		// A client far behind gets the tail rather than everything it missed.
 		const start = view.tail ? transcriptTailStart(messages, view.tail) : 0;
 		const omitted = start > from ? start : 0;

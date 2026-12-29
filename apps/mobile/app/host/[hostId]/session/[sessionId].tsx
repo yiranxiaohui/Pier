@@ -792,7 +792,7 @@ function ActionsSheet({
 			},
 		});
 	}
-	if (session && store.canArchive()) {
+	if (session && !session.externalWriter && store.canArchive()) {
 		items.push({
 			key: "archive",
 			label: archived ? "取消归档" : "归档会话",
@@ -830,7 +830,7 @@ function ActionsSheet({
 		items.push({
 			key: "delete",
 			label: "删除会话",
-			disabled: archivedCodex,
+			disabled: archivedCodex || session.externalWriter,
 			icon: "trash-outline",
 			danger: true,
 			onPress: () =>
@@ -892,6 +892,7 @@ export default function SessionScreen() {
 	const revoked = useMobileState((s) => s.host.hostId === hostId && s.host.revoked);
 	useMobileState((s) => s.chatsVersion);
 	const [sheet, setSheet] = useState<"policy" | "model" | "actions" | SubSheet>();
+	const [retrying, setRetrying] = useState(false);
 	const scroller = useRef<ScrollView>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each session starts by following its latest message.
 	const transcriptScroll = useMemo(
@@ -962,7 +963,9 @@ export default function SessionScreen() {
 							? "这台设备已被电脑移除，请返回重新配对"
 							: connection === "open"
 								? state
-									? RUN_STATE_LABEL[state.runState]
+									? state.session?.externalWriter
+										? "只读"
+										: RUN_STATE_LABEL[state.runState]
 									: "加载中"
 								: "未连接，正在重连…"}
 					</Text>
@@ -1042,7 +1045,27 @@ export default function SessionScreen() {
 						</View>
 					) : null}
 					<View style={{ paddingBottom: insets.bottom }}>
-						{session?.runtime === "codex" && session.archived ? (
+						{state.session?.externalWriter ? (
+							<Pressable
+								accessibilityRole="button"
+								disabled={connection !== "open" || retrying}
+								onPress={async () => {
+									setRetrying(true);
+									try {
+										if ((await chat.reload()) && chat.chat.session?.externalWriter)
+											store.toast("info", "已刷新记录，其他 Codex 客户端仍在使用此会话。");
+									} finally {
+										setRetrying(false);
+									}
+								}}
+								style={[styles.queue, { backgroundColor: p.accentSoft }]}
+							>
+								<Icon name="refresh-outline" size={16} color={p.accentText} />
+								<Text style={[styles.queueText, { color: p.accentText }]}>
+									{retrying ? "正在重试…" : "只读查看中。请在其他 Codex 客户端关闭此会话后，点按重试。"}
+								</Text>
+							</Pressable>
+						) : session?.runtime === "codex" && session.archived ? (
 							<Pressable
 								accessibilityRole="button"
 								disabled={connection !== "open"}

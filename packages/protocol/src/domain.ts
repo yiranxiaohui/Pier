@@ -582,6 +582,8 @@ export interface SessionSummary {
 	pendingUi?: number;
 	/** Set for archived sessions (1.14), including threads archived outside Pier in Codex. */
 	archived?: boolean;
+	/** Another client owns the Codex writer (1.100). View saved messages and retry with session.reload. */
+	externalWriter?: boolean;
 	/** Agent runtime of the session (1.22). Absent from older hosts, which only run `pi`. */
 	runtime?: AgentRuntimeId;
 	/**

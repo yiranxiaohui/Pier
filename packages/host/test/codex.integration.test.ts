@@ -458,6 +458,172 @@ describe("Codex runtime", () => {
 		return session;
 	}
 
+	it("opens a Codex Desktop thread read-only and protects the original even from older clients", async () => {
+		const session = await storedThread(2);
+		const sessionId = session.id;
+		const ref = { workspaceId: workspace.id, sessionId };
+		writeFileSync(join(codexDir, "config.json"), JSON.stringify({ activeWriter: sessionId }));
+		const calls = vi.spyOn(runtime().server(), "request");
+		const { state } = await open(session);
+		expect(state()).toMatchObject({
+			loaded: true,
+			session: { id: sessionId, externalWriter: true, messageCount: 4 },
+			capabilities: { reload: true, compact: false, rename: false, setModel: false, thinking: false },
+		});
+		expect(state().session?.archived).toBeUndefined();
+		expect(JSON.stringify(state().messages)).toContain("Reply to question 2");
+		expect(JSON.stringify(state().messages)).toContain("YWJj");
+		expect((await client.request("session.list", { workspaceId: workspace.id })).sessions[0]).toMatchObject({
+			id: sessionId,
+			externalWriter: true,
+		});
+		for (const method of ["session.prompt", "session.steer", "session.followUp"] as const) {
+			await expect(client.request(method, { sessionId, text: "blocked" })).rejects.toThrow("只读");
+		}
+		await expect(client.request("session.rename", { sessionId, name: "blocked" })).rejects.toThrow("只读");
+		await expect(client.request("session.abort", { sessionId })).rejects.toThrow("只读");
+		await expect(client.request("session.compact", { sessionId })).rejects.toThrow("只读");
+		await expect(client.request("thinking.set", { sessionId, level: "high" })).rejects.toThrow("只读");
+		await expect(client.request("model.set", { sessionId, provider: "codex", modelId: "gpt-mini" })).rejects.toThrow(
+			"只读",
+		);
+		await expect(client.request("speed.set", { sessionId, speed: "fast" })).rejects.toThrow("只读");
+		await expect(client.request("contextLimit.set", { sessionId, limit: 90_000 })).rejects.toMatchObject({
+			code: "UNSUPPORTED",
+		});
+		await expect(client.request("session.rewind", { sessionId, entryId: "turn" })).rejects.toMatchObject({
+			code: "UNSUPPORTED",
+		});
+		await expect(client.request("session.archive", { ...ref, archived: true })).rejects.toThrow("只读");
+		await expect(client.request("session.delete", { ...ref, force: true })).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(await client.request("session.cleanup", { workspaceId: workspace.id, action: "archive" })).toMatchObject({
+			sessionIds: [],
+			skipped: [{ sessionId, reason: "locked" }],
+		});
+		expect((await loadedConfig(sessionId)).loaded).toBe(false);
+		expect((await client.request("session.snapshot", { sessionId })).messages).toEqual(state().messages);
+		await client.request("session.close", { sessionId });
+		expect(calls.mock.calls.map(([method]) => method).filter((m) => /^(thread|turn)\//.test(m))).toEqual(
+			expect.arrayContaining(["thread/resume", "thread/read", "thread/turns/list"]),
+		);
+		expect(
+			calls.mock.calls.some(([m]) => /^(turn\/|thread\/(unsubscribe|name|archive|revert|compact|settings))/.test(m)),
+		).toBe(false);
+	});
+
+	it("follows saved turns without retrying the writer, then retries in place for all subscribers", async () => {
+		const session = await storedThread(2);
+		const sessionId = session.id;
+		const config = join(codexDir, "config.json");
+		writeFileSync(config, JSON.stringify({ activeWriter: sessionId }));
+		const server = runtime().server();
+		const calls = vi.spyOn(server, "request");
+		const desktop = new ChatController(
+			await t.connect(),
+			session,
+			{
+				onChange() {},
+				onReplaced() {},
+				onSettled() {},
+				onError: (message) => {
+					throw new Error(message);
+				},
+			},
+			undefined,
+			{ preview: true, tail: 2 },
+		);
+		await desktop.start();
+		await expect.poll(() => desktop.chat.loaded).toBe(true);
+		expect(desktop.chat.omittedMessages).toBe(2);
+		expect(await desktop.loadEarlier()).toBe(true);
+		const { rec, state } = await open(session);
+		const before = state().epoch;
+		const from = rec.mark();
+		await server.request("fake/externalTurn", { threadId: sessionId, text: "from Desktop" });
+		await rec.waitForType("session.snapshot", from, 8000);
+		expect(state().epoch).not.toBe(before);
+		expect(state().messages).toHaveLength(6);
+		expect(JSON.stringify(state().messages)).toContain("External reply to from Desktop");
+		await expect.poll(() => desktop.chat.messages).toEqual(state().messages);
+		expect(desktop.hasEarlier).toBe(false);
+		expect(calls.mock.calls.filter(([m]) => m === "thread/resume")).toHaveLength(1);
+		await desktop.reload();
+		expect(desktop.chat.session?.externalWriter).toBe(true);
+		expect((await loadedConfig(sessionId)).loaded).toBe(false);
+		await server.request("fake/externalTurn", { threadId: sessionId, text: "before release" });
+		writeFileSync(config, "{}");
+		await desktop.reload();
+		expect(desktop.chat.session?.externalWriter).toBeUndefined();
+		expect(desktop.chat.capabilities).toMatchObject({ compact: true, reload: false, setModel: true });
+		expect(JSON.stringify(desktop.chat.messages)).toContain("External reply to before release");
+		await expect.poll(() => state().session?.externalWriter).toBeUndefined();
+		expect(state().messages).toHaveLength(8);
+		expect(desktop.chat.messages).toEqual(state().messages);
+		expect(state().contextInfo?.contextTokens).toBe(30);
+		expect((await loadedConfig(sessionId)).loaded).toBe(true);
+		await client.request("session.prompt", { sessionId, text: "back in Pier" });
+		await rec.waitForType("agent_settled");
+		expect(rec.text()).toContain("Reply to back in Pier");
+		desktop.dispose();
+	});
+
+	it("switches a read-only view to native archive controls when Desktop archives the thread", async () => {
+		const session = await storedThread();
+		const sessionId = session.id;
+		const config = join(codexDir, "config.json");
+		writeFileSync(config, JSON.stringify({ activeWriter: sessionId }));
+		const { state, rec } = await open(session);
+		expect(state().session?.externalWriter).toBe(true);
+		writeFileSync(config, "{}");
+		await runtime().server().request("thread/archive", { threadId: sessionId });
+		const workspaceId = workspace.id;
+		await client.request("session.list", { workspaceId });
+		await expect.poll(() => state().session?.archived).toBe(true);
+		expect(state().session?.externalWriter).toBeUndefined();
+		await expect(client.request("session.prompt", { sessionId, text: "blocked" })).rejects.toThrow("已归档");
+		await client.request("session.archive", { workspaceId, sessionId, archived: false });
+		await client.request("session.prompt", { sessionId, text: "restored" });
+		await rec.waitForType("agent_settled");
+		expect(rec.text()).toContain("Reply to restored");
+	});
+
+	it("keeps the read-only view and releases a newly obtained writer when the retry cannot read history", async () => {
+		const session = await storedThread();
+		const sessionId = session.id;
+		const config = join(codexDir, "config.json");
+		writeFileSync(config, JSON.stringify({ activeWriter: sessionId }));
+		const { state } = await open(session);
+		const server = runtime().server();
+		const request = server.request.bind(server);
+		let fail = true;
+		vi.spyOn(server, "request").mockImplementation(async (method, params) => {
+			if (method === "thread/turns/list" && fail) throw new Error("history unavailable");
+			return request(method, params);
+		});
+		writeFileSync(config, "{}");
+		await expect(client.request("session.reload", { sessionId })).rejects.toThrow("history unavailable");
+		expect((await loadedConfig(sessionId)).loaded).toBe(false);
+		expect(state().session?.externalWriter).toBe(true);
+		expect(state().messages).toHaveLength(2);
+		fail = false;
+		await client.request("session.reload", { sessionId });
+		await expect.poll(() => state().session?.externalWriter).toBeUndefined();
+	});
+
+	it("preserves unrelated resume failures instead of opening read-only", async () => {
+		const { id: sessionId } = await storedThread();
+		const server = runtime().server();
+		const request = server.request.bind(server);
+		const calls = vi.spyOn(server, "request").mockImplementation(async (method, params) => {
+			if (method === "thread/resume") throw new Error("provider unavailable");
+			return request(method, params);
+		});
+		await expect(client.request("session.open", { workspaceId: workspace.id, sessionId })).rejects.toThrow(
+			"provider unavailable",
+		);
+		expect(calls.mock.calls.some(([method]) => method === "thread/read")).toBe(false);
+	});
+
 	it("follows native archive changes on refresh, even for open chats with legacy Pier markers", async () => {
 		const { id: sessionId, path } = await storedThread();
 		const ref = { workspaceId: workspace.id, sessionId };

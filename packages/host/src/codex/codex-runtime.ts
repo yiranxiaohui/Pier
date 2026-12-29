@@ -17,8 +17,15 @@ import type { ImportConversation } from "../native-handoff/conversation.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import { AgentInstaller } from "../runtimes/installation.ts";
 import type { AgentRuntime, ForkResult, SessionPreview, StoredSession, UsageRecord } from "../runtimes/types.ts";
+import { ExternalChangeGuard } from "../session-lock.ts";
 import { CodexAppServer } from "./app-server.ts";
-import { CODEX_CAPABILITIES, CodexSession, type CodexSessionHost, codexContextConfig } from "./codex-session.ts";
+import {
+	CODEX_CAPABILITIES,
+	CodexSession,
+	type CodexSessionHost,
+	type CodexThreadStart,
+	codexContextConfig,
+} from "./codex-session.ts";
 import { codexPolicy, convertTurns, previewTurns, storedSubagents, toModelInfo } from "./convert.ts";
 import {
 	type CodexModelConfig,
@@ -78,6 +85,10 @@ interface ModelsEntry {
 
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+function hasActiveWriter(error: unknown): boolean {
+	return /already has an active writer/i.test(errorText(error));
 }
 
 /** Codex, driven through `codex app-server` with the user's own Codex install and login. */
@@ -417,11 +428,9 @@ export class CodexRuntime implements AgentRuntime {
 
 	async open(options: ManagedSessionOptions, stored: StoredSession, preview?: SessionPreview): Promise<ManagedSession> {
 		const workspace = options.workspace();
-		const policy = codexPolicy(workspace.policy);
 		const server = stored.archived
 			? await this.historyServer(workspace)
 			: await this.serverFor(workspace.path, stored.modelProvider);
-		const usage = this.captureTokenUsage(server);
 		let opening = true;
 		try {
 			// Codex can read the recent text of indexed threads before it resumes them.
@@ -444,38 +453,69 @@ export class CodexRuntime implements AgentRuntime {
 			// Resume already reports the thread's model. Provider discovery is only needed
 			// for the model picker and must not hold up a stored conversation.
 			void this.listModels(workspace.path).catch(() => {});
+			const start = await this.loadStored(server, options, stored);
+			return CodexSession.start(options, this.sessionHost(workspace.path, server), start);
+		} finally {
+			opening = false;
+		}
+	}
+
+	/** Read the same saved history whether we obtained the writer or another Codex client owns it. */
+	private async loadStored(
+		server: CodexAppServer,
+		options: ManagedSessionOptions,
+		stored: StoredSession,
+	): Promise<CodexThreadStart> {
+		const workspace = options.workspace();
+		const usage = this.captureTokenUsage(server);
+		let resumed = false;
+		try {
 			const generation = this.modelsGeneration;
-			// History is readable without loading a writer. Codex refuses to resume an archived thread.
-			const response = stored.archived
-				? await server.request<Json>("thread/read", { threadId: stored.id, includeTurns: false })
-				: await server.request<Json>("thread/resume", {
+			let response: Json | undefined;
+			if (!stored.archived) {
+				const policy = codexPolicy(workspace.policy);
+				const overrides = await this.groupOverrides(server, workspace.path, stored.modelProvider);
+				try {
+					response = await server.request<Json>("thread/resume", {
 						threadId: stored.id,
 						cwd: workspace.path,
 						approvalPolicy: policy.approvalPolicy,
 						sandbox: policy.sandbox,
 						excludeTurns: true,
-						...codexContextConfig(
-							options.contextLimit,
-							options.contextWindow,
-							await this.groupOverrides(server, workspace.path, stored.modelProvider),
-						),
+						...codexContextConfig(options.contextLimit, options.contextWindow, overrides),
 					});
+					resumed = true;
+				} catch (error) {
+					if (!hasActiveWriter(error)) throw error;
+				}
+			}
+			response ??= await server.request<Json>("thread/read", { threadId: stored.id, includeTurns: false });
 			const thread = (response.thread ?? {}) as Json;
+			const path = typeof thread.path === "string" ? thread.path : stored.path;
+			// Take the stamp before paging so a write during the read triggers another refresh.
+			const reader =
+				!stored.archived && !resumed
+					? { changes: new ExternalChangeGuard(path), retry: () => this.loadStored(server, options, stored) }
+					: undefined;
 			const turns = await this.readTurns(server, stored.id);
 			const tokenUsage = usage.of(stored.id);
-			return CodexSession.start(options, this.sessionHost(workspace.path, server), {
+			return {
 				generation,
 				archived: stored.archived,
-				thread: { ...thread, name: thread.name ?? stored.name },
+				reader,
+				thread: { ...thread, path, name: thread.name ?? stored.name },
 				...(typeof response.model === "string" ? { model: response.model } : {}),
 				effort: (response.reasoningEffort as string | null | undefined) ?? null,
 				serviceTier: response.serviceTier as string | null | undefined,
 				messages: convertTurns(turns),
 				subagents: storedSubagents(turns),
 				...(tokenUsage ? { tokenUsage } : {}),
-			});
+			};
+		} catch (error) {
+			// A failed history read after a successful retry must not strand the writer in Pier.
+			if (resumed) await server.request("thread/unsubscribe", { threadId: stored.id }).catch(() => {});
+			throw error;
 		} finally {
-			opening = false;
 			usage.stop();
 		}
 	}
@@ -590,7 +630,7 @@ export class CodexRuntime implements AgentRuntime {
 			const response = await server
 				.request<{ thread?: Json }>(archived ? "thread/archive" : "thread/unarchive", { threadId })
 				.catch((error) => {
-					if (/already has an active writer/i.test(errorText(error))) {
+					if (hasActiveWriter(error)) {
 						throw new PierProtocolError("CONFLICT", "其他 Codex 客户端正在使用此会话，请先关闭该会话再重试");
 					}
 					throw error;

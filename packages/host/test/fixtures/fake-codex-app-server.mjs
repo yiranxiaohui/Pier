@@ -620,6 +620,7 @@ const handlers = {
 		const thread = threads.get(params.threadId) ?? adoptRollout(params.threadId);
 		if (!thread) throw new Error("no such thread");
 		if (thread.archived) throw new Error("session is archived");
+		if (config().activeWriter === thread.id) throw new Error(`thread ${thread.id} already has an active writer`);
 		const provider = thread.modelProvider;
 		if (params.modelProvider && params.modelProvider !== provider) throw new Error("Cannot change provider on resume");
 		if (
@@ -848,6 +849,21 @@ const handlers = {
 	// Test helper: what the last turn/start asked for.
 	"fake/lastTurn": (params) => threads.get(params.threadId)?.lastTurnParams ?? null,
 	"fake/history": (params) => threads.get(params.threadId)?.history ?? null,
+	// Another app-server wrote the rollout. This one receives no turn notifications.
+	"fake/externalTurn": ({ threadId, text }) => {
+		const thread = threads.get(threadId);
+		thread.turns.push({
+			id: id("turn"),
+			startedAt: now(),
+			status: "completed",
+			items: [
+				{ type: "userMessage", id: id("user"), content: [{ type: "text", text }] },
+				{ type: "agentMessage", id: id("msg"), text: `External reply to ${text}` },
+			],
+		});
+		writeFileSync(thread.path, `${text}\n`, { flag: "a" });
+		return {};
+	},
 	"fake/rejectRollouts": () => {
 		rejectRollouts = true;
 		return {};

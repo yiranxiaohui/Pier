@@ -260,7 +260,7 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 								{confirmClose ? "Agent 仍在运行：再次点击以中止并关闭" : "关闭会话"}
 							</span>
 						</button>
-						{canArchive ? (
+						{canArchive && !session?.externalWriter ? (
 							<button
 								type="button"
 								className="dropdown-item"
@@ -280,7 +280,7 @@ export function SessionMenu({ chat, controller }: { chat: ChatState; controller:
 						<button
 							type="button"
 							className="dropdown-item danger"
-							disabled={!session || archivedCodex}
+							disabled={!session || archivedCodex || session.externalWriter}
 							title={session?.runtime === "codex" ? "删除会将会话移到 Codex 归档" : undefined}
 							onClick={() => {
 								if (!session) return;

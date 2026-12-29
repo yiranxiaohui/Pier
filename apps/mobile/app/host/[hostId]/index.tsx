@@ -287,7 +287,7 @@ function SessionRow({
 					params: { hostId, sessionId: session.id, workspaceId: session.workspaceId },
 				})
 			}
-			onLongPress={() => onMenu(session)}
+			onLongPress={session.externalWriter ? undefined : () => onMenu(session)}
 		>
 			<View style={[styles.separator, first && styles.separatorFull, { backgroundColor: p.border }]} />
 			<View style={styles.indicator}>
@@ -298,8 +298,10 @@ function SessionRow({
 					{sessionTitle(session)}
 				</Text>
 				<View style={styles.metaRow}>
-					{session.archived ? (
-						<Text style={[styles.badge, { color: p.muted, backgroundColor: p.elevated }]}>已归档</Text>
+					{session.archived || session.externalWriter ? (
+						<Text style={[styles.badge, { color: p.muted, backgroundColor: p.elevated }]}>
+							{session.archived ? "已归档" : "只读"}
+						</Text>
 					) : null}
 					<Text style={[styles.badge, { color: p.accentText, backgroundColor: p.accentSoft }]}>{runtime}</Text>
 					{pending ? (

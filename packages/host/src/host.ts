@@ -874,7 +874,8 @@ export class PierHost implements RequestHandler {
 			...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
 			...(options.eventLogCapacity === undefined ? {} : { eventLogCapacity: options.eventLogCapacity }),
 			...(options.sweepIntervalMs === undefined ? {} : { sweepIntervalMs: options.sweepIntervalMs }),
-			onSessionReplaced: (session) => this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId }),
+			onSessionListChanged: (session) =>
+				this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId }),
 			onSessionActivity: (session) => {
 				this.tasks?.activity(session);
 				const summary = session.summary();
@@ -1512,7 +1513,7 @@ export class PierHost implements RequestHandler {
 		for (const session of this.pool.all()) {
 			if (workspaceId && session.workspaceId !== workspaceId) continue;
 			// pi settings and extensions only apply to pi sessions.
-			if (!session.capabilities.reload) continue;
+			if (!session.capabilities.piExtensions || !session.capabilities.reload) continue;
 			if (session.busy) {
 				summary.pending++;
 				continue;
@@ -2368,7 +2369,11 @@ export class PierHost implements RequestHandler {
 				commands: await this.pool.require(params.sessionId).commands(),
 			}),
 			"session.reload": async (_ctx, params) => {
-				await this.pool.require(params.sessionId).reload();
+				const session = this.pool.require(params.sessionId);
+				const wasExternal = session.externalWriter;
+				await session.reload();
+				if (wasExternal && !session.externalWriter)
+					this.broadcast({ type: "session.listChanged", workspaceId: session.workspaceId });
 				return { reloaded: true as const };
 			},
 

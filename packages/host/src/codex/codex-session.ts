@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AgentRuntimeCapabilities,
 	type CodexSpeed,
@@ -40,6 +41,7 @@ import {
 import type { ProgressRequest } from "../runtimes/progress.ts";
 import { SUGGESTION_INSTRUCTION } from "../runtimes/prompt-suggestion.ts";
 import { clip, type SubagentPatch, type SubagentRuntimeHooks } from "../runtimes/subagents.ts";
+import { ExternalChangeGuard } from "../session-lock.ts";
 import type { CodexAppServer } from "./app-server.ts";
 import { CommandOutput } from "./command-output.ts";
 import {
@@ -77,6 +79,23 @@ export const CODEX_CAPABILITIES: AgentRuntimeCapabilities = {
 	sessionContextWindow: true,
 	progress: true,
 };
+
+/** Fork and handoff create separate conversations. Only an explicit reload retries the writer. */
+const READER_CAPABILITIES: AgentRuntimeCapabilities = {
+	steer: false,
+	followUp: false,
+	compact: false,
+	fork: true,
+	handoff: true,
+	rename: false,
+	setModel: false,
+	thinking: false,
+	reload: true,
+	images: false,
+	piExtensions: false,
+};
+
+const READER_REFRESH_MS = 3000;
 
 type Json = Record<string, unknown>;
 
@@ -147,6 +166,8 @@ export interface CodexThreadStart {
 	thread: Json;
 	/** History opened without loading the archived thread for writing. */
 	archived?: boolean;
+	/** Another Codex owns this thread. Retry uses the original account, server and thread id. */
+	reader?: { changes: ExternalChangeGuard; retry(): Promise<CodexThreadStart> };
 	generation: number;
 	/** Model and effort the app server reported for the thread. */
 	model?: string;
@@ -232,10 +253,11 @@ function threadUsage(total: Json | undefined): SessionContextInfo["totalUsage"] 
 /** A Codex thread driven through `codex app-server`. */
 export class CodexSession extends ManagedSession {
 	readonly runtimeId = "codex";
-	readonly capabilities = CODEX_CAPABILITIES;
+	private reader: CodexThreadStart["reader"];
+	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly threadId: string;
 	private readonly groupProvider: string | undefined;
-	private loadedGeneration: number;
+	private loadedGeneration = 0;
 	private readonly transcript: LiveTranscript;
 	private path: string | undefined;
 	private archiveState: "loaded" | "archived" | "restored";
@@ -302,40 +324,50 @@ export class CodexSession extends ManagedSession {
 		const thread = start.thread;
 		this.threadId = String(thread.id);
 		this.groupProvider = isYunlianGroup(thread.modelProvider) ? thread.modelProvider : undefined;
-		this.loadedGeneration = start.generation;
-		this.path = typeof thread.path === "string" ? thread.path : undefined;
 		this.archiveState = start.archived ? "archived" : "loaded";
-		this.name = typeof thread.name === "string" && thread.name ? thread.name : undefined;
 		this.createdAt = new Date(
 			typeof thread.createdAt === "number" ? thread.createdAt * 1000 : Date.now(),
 		).toISOString();
 		this.forkedFrom = typeof thread.forkedFromId === "string" ? thread.forkedFromId : undefined;
-		this.modelId = start.model ?? (typeof thread.model === "string" ? thread.model : undefined);
-		this.serviceTier = start.serviceTier;
-		this.effort = effortToLevel(start.effort ?? thread.reasoningEffort) ?? this.defaultEffort();
 		this.transcript = new LiveTranscript(
 			(event) => this.emit(event),
 			() => ({ provider: CODEX_PROVIDER, api: "openai-responses", ...(this.modelId ? { model: this.modelId } : {}) }),
 		);
-		if (start.messages) this.transcript.load(start.messages);
 		this.subagents.provider = CODEX_PROVIDER;
+		this.loadSettings(start);
+		if (start.messages) this.transcript.load(start.messages);
 		if (start.subagents) this.subagents.load(start.subagents);
+	}
+
+	private loadSettings(start: CodexThreadStart): void {
+		const { thread } = start;
+		this.reader = start.reader;
+		this.loadedGeneration = start.generation;
+		this.path = typeof thread.path === "string" ? thread.path : undefined;
+		this.name = typeof thread.name === "string" && thread.name ? thread.name : undefined;
+		this.modelId = start.model ?? (typeof thread.model === "string" ? thread.model : undefined);
+		this.serviceTier = start.serviceTier;
+		this.effort = effortToLevel(start.effort ?? thread.reasoningEffort) ?? this.defaultEffort();
 		if (start.tokenUsage) this.recordTokenUsage(start.tokenUsage);
 	}
 
 	static start(options: ManagedSessionOptions, host: CodexSessionHost, start: CodexThreadStart): CodexSession {
 		const session = new CodexSession(options, host, start);
 		// Archiving moves the rollout between directories without changing the thread id.
-		session.acquireLock(`codex-thread:${session.threadId}`);
+		if (!session.reader) session.acquireLock(`codex-thread:${session.threadId}`);
 		session.unregister = host.register(session);
 		const server = host.server();
 		session.offNotifications = server.onNotification((method, params) => {
+			if (session.reader) return;
 			const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
 			if (threadId === session.threadId) session.onNotification(method, params);
 			else if (threadId) session.onOtherThread(threadId, method, params);
 		});
-		for (const subagent of start.subagents ?? []) session.trackChild(subagent.id);
+		if (!session.reader) {
+			for (const subagent of start.subagents ?? []) session.trackChild(subagent.id);
+		}
 		void session.describeChildren(start.subagents ?? [], true);
+		session.scheduleRefresh();
 		session.offExit = server.onExit((reason) => {
 			if (session.transcript.isRunning) session.finishTurn(reason);
 			for (const subagent of session.subagents.running()) session.finishChild(subagent.id, "stopped");
@@ -351,17 +383,117 @@ export class CodexSession extends ManagedSession {
 		return this.path;
 	}
 
+	override get externalWriter(): boolean {
+		return !!this.reader;
+	}
+
+	get capabilities(): AgentRuntimeCapabilities {
+		return this.reader ? READER_CAPABILITIES : CODEX_CAPABILITIES;
+	}
+
+	/** An independent app-server cannot stream the other writer's events. Check the saved rollout
+	 * only while subscribed, and never try to take the writer as a side effect of watching. */
+	private scheduleRefresh(): void {
+		if (!this.reader || !this.path || this.disposed) return;
+		this.refreshTimer = setTimeout(async () => {
+			try {
+				const reader = this.reader;
+				if (!this.subscriberCount || !reader?.changes.changedExternally()) return;
+				const changes = new ExternalChangeGuard(this.path);
+				const turns = await this.host.turns(this.id);
+				// A manual retry or an archive may have replaced this view during the read.
+				if (this.disposed || this.reader !== reader) return;
+				this.publishHistory(convertTurns(turns), storedSubagents(turns));
+				reader.changes = changes;
+			} catch (error) {
+				this.host.log(`refreshing Codex history failed: ${errorMessage(error)}`);
+			} finally {
+				this.scheduleRefresh();
+			}
+		}, READER_REFRESH_MS);
+		this.refreshTimer.unref?.();
+	}
+
+	private publishHistory(messages: TranscriptMessage[], agents: SubagentInfo[], force = false): void {
+		const previous = this.transcript.messages;
+		let prefix = 0;
+		while (
+			prefix < previous.length &&
+			prefix < messages.length &&
+			isDeepStrictEqual(previous[prefix], messages[prefix])
+		)
+			prefix++;
+		// Reading a stored child's steps requires its own full history. Reuse descriptions
+		// for unchanged children instead of fetching every child for each new parent message.
+		const changed = agents.filter((agent) => this.subagents.get(agent.id)?.status !== agent.status);
+		if (
+			!force &&
+			prefix === messages.length &&
+			prefix === previous.length &&
+			!changed.length &&
+			this.subagents.size === agents.length
+		)
+			return;
+		this.transcript.load(messages);
+		this.subagents.load(
+			agents.map((agent) => {
+				const current = this.subagents.get(agent.id);
+				return current?.status === agent.status ? current : agent;
+			}),
+		);
+		if (!this.reader) {
+			for (const agent of agents) this.trackChild(agent.id);
+		}
+		this.resetLog();
+		this.sendSnapshotToAll(prefix);
+		void this.describeChildren(changed, true);
+	}
+
+	override reload(): Promise<void> {
+		if (!this.reader) return super.reload();
+		return this.changeSettings(async () => {
+			const reader = this.reader;
+			if (!reader || this.disposed) return;
+			this.acquireLock(`codex-thread:${this.threadId}`);
+			try {
+				const start = await reader.retry();
+				if (this.reader !== reader) {
+					if (!start.reader)
+						await this.host
+							.server()
+							.request("thread/unsubscribe", { threadId: this.id })
+							.catch(() => {});
+					return;
+				}
+				this.loadSettings(start);
+				if (this.disposed) return;
+				if (!this.reader) clearTimeout(this.refreshTimer);
+				this.lastActivity = Date.now();
+				this.publishHistory(start.messages ?? [], start.subagents ?? [], true);
+			} finally {
+				if (this.reader) this.releaseLock();
+			}
+		});
+	}
+
 	/** Called on list refresh as well as after Pier's own archive requests. */
 	syncArchive(archived: boolean, path: string | undefined): void {
 		if (archived !== (this.archiveState === "archived")) {
 			this.archiveState = archived ? "archived" : "restored";
 			this.path = path;
 			if (archived) this.clearSuggestion();
+			if (archived && this.reader) {
+				clearTimeout(this.refreshTimer);
+				this.reader = undefined;
+				this.resetLog();
+				this.sendSnapshotToAll(this.transcript.messages.length);
+			}
 		} else if (path) this.path = path;
 	}
 
 	changeArchive(archived: boolean, change: () => Promise<string | undefined>): Promise<string | undefined> {
 		return this.changeSettings(async () => {
+			this.requireNoExternalWriter();
 			if (archived === (this.archiveState === "archived")) return this.path;
 			if (this.busy) throw new PierProtocolError("CONFLICT", "请等待 Codex 运行结束后再归档");
 			const path = await change();
@@ -370,7 +502,17 @@ export class CodexSession extends ManagedSession {
 		});
 	}
 
-	private requireUnarchived(): void {
+	private requireNoExternalWriter(): void {
+		if (this.reader) {
+			throw new PierProtocolError(
+				"CONFLICT",
+				"其他 Codex 客户端正在使用此会话。当前为只读，请先在其他客户端关闭此会话，再重试。",
+			);
+		}
+	}
+
+	private requireWritable(): void {
+		this.requireNoExternalWriter();
 		if (this.archiveState === "archived") {
 			throw new PierProtocolError("CONFLICT", "此 Codex 会话已归档，请先取消归档再继续");
 		}
@@ -493,6 +635,7 @@ export class CodexSession extends ManagedSession {
 
 	/** Answer an approval or question the app server asked for this thread. */
 	async handleServerRequest(method: string, params: Json): Promise<unknown> {
+		this.requireNoExternalWriter();
 		this.lastActivity = Date.now();
 		switch (method) {
 			case "item/commandExecution/requestApproval": {
@@ -1020,6 +1163,7 @@ export class CodexSession extends ManagedSession {
 	 */
 	private async describeChildren(subagents: SubagentInfo[], stored = false): Promise<void> {
 		for (const subagent of subagents.slice(0, 32)) {
+			if (this.disposed) return;
 			try {
 				const response = await this.host
 					.server()
@@ -1430,7 +1574,7 @@ export class CodexSession extends ManagedSession {
 
 	async prompt(text: string, images?: ImageInput[], streamingBehavior?: StreamingBehavior): Promise<void> {
 		await this.settingsChange;
-		this.requireUnarchived();
+		this.requireWritable();
 		this.lastActivity = Date.now();
 		if (this.running) {
 			if (!streamingBehavior) {
@@ -1503,6 +1647,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	async abort(): Promise<void> {
+		this.requireNoExternalWriter();
 		this.lastActivity = Date.now();
 		if (!this.running) {
 			// Shown running without a run (nothing Codex runs would end it): clear it.
@@ -1592,7 +1737,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	async rename(name: string): Promise<SessionSummary> {
-		this.requireUnarchived();
+		this.requireWritable();
 		await this.host.server().request("thread/name/set", { threadId: this.threadId, name });
 		this.name = name;
 		this.emit({ type: "session_info_changed", name });
@@ -1600,6 +1745,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	async setModel(provider: string, modelId: string, _persist: boolean): Promise<ModelInfo> {
+		this.requireNoExternalWriter();
 		if (provider !== CODEX_PROVIDER)
 			throw new PierProtocolError("BAD_REQUEST", "Codex sessions can only use Codex models");
 		return this.changeSettings(async () => {
@@ -1622,6 +1768,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	setThinking(level: ThinkingLevel, _persist: boolean): string {
+		this.requireNoExternalWriter();
 		const levels = this.currentModel()?.thinkingLevels ?? ["off", "minimal", "low", "medium", "high", "xhigh"];
 		let next = level;
 		if (!levels.includes(next)) {
@@ -1654,7 +1801,7 @@ export class CodexSession extends ManagedSession {
 	}
 
 	private async writeSpeed(speed: CodexSpeed): Promise<CodexSpeed> {
-		this.requireUnarchived();
+		this.requireWritable();
 		if (this.archiveState === "restored") await this.resumeWithConfig();
 		const serviceTier = speed === "standard" ? null : speed === "fast" ? "priority" : "ultrafast";
 		await this.host.server().request("thread/settings/update", { threadId: this.threadId, serviceTier });
@@ -1699,7 +1846,7 @@ export class CodexSession extends ManagedSession {
 
 	private async ensureThreadConfig(): Promise<void> {
 		await this.settingsChange;
-		this.requireUnarchived();
+		this.requireWritable();
 		if (
 			this.archiveState === "restored" ||
 			this.loadedLimit !== this.contextLimit ||
@@ -1710,7 +1857,9 @@ export class CodexSession extends ManagedSession {
 	}
 
 	private async resumeWithConfig(): Promise<void> {
-		this.requireUnarchived();
+		this.requireWritable();
+		// The thread may have been archived outside Pier while this was a read-only view.
+		if (!this.lock) this.acquireLock(`codex-thread:${this.threadId}`);
 		const server = this.host.server();
 		const threadId = this.threadId;
 		const generation = this.host.configGeneration();
@@ -1829,6 +1978,8 @@ export class CodexSession extends ManagedSession {
 	}
 
 	protected async disposeRuntime(): Promise<void> {
+		clearTimeout(this.refreshTimer);
+		if (this.reader) await this.settingsChange;
 		this.cancelIdleCheck();
 		this.commandOutput.clear();
 		this.releaseTurnEndWaiters();
@@ -1844,7 +1995,7 @@ export class CodexSession extends ManagedSession {
 		if (this.running && this.turnId) {
 			await server.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId }).catch(() => undefined);
 		}
-		if (server.running) {
+		if (server.running && !this.reader) {
 			await server.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => undefined);
 		}
 	}

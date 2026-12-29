@@ -56,7 +56,7 @@ export interface SessionPoolOptions {
 	eventLogCapacity?: number;
 	/** Interval of the idle sweeper. */
 	sweepIntervalMs?: number;
-	onSessionReplaced?: (session: ManagedSession, previousId: string) => void;
+	onSessionListChanged?: (session: ManagedSession) => void;
 	onSessionClosed?: (session: ManagedSession) => void;
 	onSessionActivity?: (session: ManagedSession) => void;
 	log?: (message: string) => void;
@@ -245,7 +245,7 @@ export class SessionPool {
 				this.sessions.set(session.id, session);
 				// The new session (pi's `/new`, `/fork`, ...) keeps the limit the old one had.
 				this.rememberLimit(session);
-				this.options.onSessionReplaced?.(session, previousId);
+				this.options.onSessionListChanged?.(session);
 			},
 			onActivity: (session) => this.options.onSessionActivity?.(session),
 			isArchived: (sessionId) => this.options.archive.has(sessionId),
@@ -271,6 +271,8 @@ export class SessionPool {
 
 	private add(session: ManagedSession): ManagedSession {
 		this.sessions.set(session.id, session);
+		// The initial stored listing cannot identify another client's writer.
+		if (session.externalWriter) this.options.onSessionListChanged?.(session);
 		return session;
 	}
 
@@ -543,6 +545,9 @@ export class SessionPool {
 			const opening = key ? this.opening.get(key) : undefined;
 			if (opening) await opening.catch(() => undefined);
 			active = this.sessions.get(sessionId) ?? (file ? this.findActiveByPath(file) : undefined);
+			// A failed native archive must not close the read-only view for every subscriber.
+			if (active?.externalWriter)
+				throw new PierProtocolError("CONFLICT", "其他 Codex 客户端正在使用此会话，暂时无法删除");
 			if (active) await this.close(active.id, force, "deleted");
 			if (entry?.runtime.deleteStored && (await entry.runtime.deleteStored(workspace, entry.stored))) {
 				forget();
@@ -608,7 +613,9 @@ export class SessionPool {
 			const active = this.sessions.get(summary.id);
 			const runtime = this.sessionRuntime(summary);
 			// A native archive unloads the thread. Pier's local markers can still be set mid-turn.
-			if ((options.action === "delete" || runtime.setArchived) && active?.busy) {
+			if (active?.externalWriter) {
+				result.skipped.push({ sessionId: summary.id, reason: "locked" });
+			} else if ((options.action === "delete" || runtime.setArchived) && active?.busy) {
 				result.skipped.push({ sessionId: summary.id, reason: "running" });
 			} else {
 				targets.push(summary.id);

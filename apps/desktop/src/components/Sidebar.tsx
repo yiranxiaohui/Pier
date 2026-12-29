@@ -307,6 +307,7 @@ function SessionItem({
 	const { active, pending } = sessionActivity(store, session);
 	const live = online && active;
 	const archived = !!session.archived;
+	const externalWriter = (store.liveChat(session.id)?.chat.session ?? session).externalWriter;
 	const row = useRef<HTMLButtonElement>(null);
 	useEffect(() => {
 		if (selected && archived) row.current?.scrollIntoView({ block: "nearest" });
@@ -347,7 +348,7 @@ function SessionItem({
 					<button
 						type="button"
 						className="session-action"
-						disabled={busy || (runtime === "codex" && live)}
+						disabled={busy || externalWriter || (runtime === "codex" && live)}
 						title={archived ? "取消归档" : "归档会话"}
 						aria-label={archived ? "取消归档" : "归档会话"}
 						onClick={async () => {
@@ -362,7 +363,7 @@ function SessionItem({
 				<button
 					type="button"
 					className={`session-action delete${confirm ? " confirm" : ""}`}
-					disabled={busy || (runtime === "codex" && archived)}
+					disabled={busy || externalWriter || (runtime === "codex" && archived)}
 					title={confirm ? undefined : runtime === "codex" ? "删除会将会话移到 Codex 归档" : "删除会话"}
 					aria-label={confirm ? "确认删除会话" : "删除会话"}
 					onBlur={() => setConfirm(false)}
