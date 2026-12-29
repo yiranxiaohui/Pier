@@ -83,6 +83,7 @@ describe("official account proxies", () => {
 			};
 			await client.request("runtime.setAccountProxy", { runtime: "codex", proxy: codexProxy });
 			const account = await create({});
+			const unrecognized = await create({ accountType: "unknown" });
 			const api = await create({ accountType: "apiKey" });
 			const custom = await create({ model_provider: "other" });
 			const direct = runtime.server();
@@ -96,7 +97,7 @@ describe("official account proxies", () => {
 				(await runtime.server(proxy).request<Array<{ threadId: string }>>("fake/threadStarts", {})).map(
 					(s) => s.threadId,
 				);
-			expect(await threads(codexProxy)).toEqual([account]);
+			expect(await threads(codexProxy)).toEqual([account, unrecognized]);
 			expect(await threads("")).toEqual([api, custom]);
 			await client.request("runtime.setAccountProxy", { runtime: "codex", proxy: claudeProxy });
 			const next = await create({});
@@ -137,6 +138,11 @@ describe("official account proxies", () => {
 				writeFileSync(executable, `#!/bin/sh\necho '{"loggedIn":true,"authMethod":"${authMethod}"}'\n`, {
 					mode: 0o700,
 				});
+			writeFileSync(executable, `#!/bin/sh\necho '{"loggedIn":false}'\n`, { mode: 0o700 });
+			expect(await claudeAccountProxyEnv(executable, claudeProxy, root)).toMatchObject({ HTTPS_PROXY: claudeProxy });
+			await expect(claudeAccountProxyEnv(executable, claudeProxy, root, undefined, {})).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
 			auth("api_key");
 			expect(await claudeAccountProxyEnv(executable, claudeProxy, root)).toBeUndefined();
 			auth("claude.ai");

@@ -4,6 +4,7 @@ import {
 	type AgentRuntimeId,
 	accountEnvKeys,
 	accountProxyEnv,
+	claudeProxyArgs,
 	type NativeAccount,
 	type NativeAgentRuntime,
 	type NativeLoginStatus,
@@ -41,13 +42,16 @@ export function loginStatus(
 	account: NativeAccount,
 ): Promise<NativeLoginStatus> {
 	return new Promise((resolveStatus) => {
+		const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
 		execFile(
 			executable,
-			runtime === "codex" ? ["login", "status"] : ["auth", "status", "--json"],
+			runtime === "codex"
+				? ["login", "status"]
+				: [...claudeProxyArgs(account.proxy, shell), "auth", "status", "--json"],
 			{
 				...loginOptions(runtime, account),
 				timeout: 10000,
-				shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
+				shell,
 			},
 			(error, stdout, stderr) => {
 				if (runtime === "codex") {

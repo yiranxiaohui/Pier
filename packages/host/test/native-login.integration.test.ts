@@ -32,7 +32,13 @@ function fixture(dir: string) {
 		exe,
 		`#!/usr/bin/env node
 const fs=require("node:fs");
-const args=process.argv.slice(2).join(" ");
+const flags=process.argv.slice(2);
+if(flags[0]==="--settings"){
+	const {env}=JSON.parse(flags[1]);
+	if(env.HTTPS_PROXY!==process.env.HTTPS_PROXY || env.NO_PROXY==="*") process.exit(1);
+	flags.splice(0,2);
+}else if(flags[0]==="auth" && process.env.HTTPS_PROXY) process.exit(1);
+const args=flags.join(" ");
 if(args==="--version"){console.log("1.0.0");process.exit(0);}
 if(args==="login status"){console.log("Logged in using ChatGPT");process.exit(0);}
 if(args==="auth status --json"){console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai"}));process.exit(0);}

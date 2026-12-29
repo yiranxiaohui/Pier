@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	claudeLoginQuery,
+	claudeProxyArgs,
 	type LoopbackCallbackPage,
 	type MethodResult,
 	type NativeAccount,
@@ -70,10 +71,12 @@ printf '%s' "$1" > "$PIER_CLAUDE_BROWSER_DIR/link.tmp" && mv "$PIER_CLAUDE_BROWS
 			);
 			options.env.BROWSER = launcher;
 		}
-		const child = spawn(executable, ["auth", "login", "--claudeai"], {
+		const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
+		const args = [...claudeProxyArgs(flow.account.proxy, shell), "auth", "login", "--claudeai"];
+		const child = spawn(executable, args, {
 			...options,
 			stdio: ["pipe", "ignore", "ignore"],
-			shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
+			shell,
 		});
 		child.stdin.on("error", () => {});
 		child.once("error", () => done(false));

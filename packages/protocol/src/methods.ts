@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
 	AccountProxySettingSchema,
 	type ProxyNode,
+	type ProxyNodeTest,
 	ProxySourceChangeSchema,
 	type ProxySources,
 } from "./account-proxy.ts";
@@ -578,6 +579,8 @@ export const MethodParamsSchemas = {
 	"runtime.setAutoUpdate": z.object({ runtime: AgentInstallRuntimeSchema, enabled: z.boolean() }),
 	/** Host-local Xray sources shared by both native runtimes (1.98). */
 	"runtime.proxySources": z.object({}).optional(),
+	/** Only a stored node can be tested. The host owns the HTTPS destination (1.101). */
+	"runtime.testProxyNode": z.strictObject({ id: z.uuid() }),
 	"runtime.updateProxySources": ProxySourceChangeSchema,
 	/** One native account per isolated configuration and session directory (1.95). */
 	"runtime.updateAccount": z.object({
@@ -1337,6 +1340,7 @@ export interface MethodResults {
 	"runtime.accountStatus": { status: NativeLoginStatus };
 	"runtime.setAccountProxy": { proxy: string | null; proxyNode?: ProxyNode };
 	"runtime.proxySources": ProxySources;
+	"runtime.testProxyNode": ProxyNodeTest;
 	"runtime.updateProxySources": ProxySources;
 	"suggestions.get": { enabled: boolean };
 	"suggestions.set": { enabled: boolean };

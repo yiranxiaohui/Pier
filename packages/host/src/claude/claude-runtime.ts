@@ -426,6 +426,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 				cwd: homedir(),
 				pathToClaudeCodeExecutable: executable,
 				persistSession: false,
+				...(proxyEnv ? { settings: { env: proxyEnv } } : {}),
 				...(proxyEnv || accountEnv ? { env: { ...(accountEnv ?? process.env), ...proxyEnv } } : {}),
 			},
 		});

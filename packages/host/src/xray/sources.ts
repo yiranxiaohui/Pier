@@ -6,6 +6,7 @@ import {
 	type ParsedMethodParams,
 	PierProtocolError,
 	type ProxyNode,
+	type ProxyNodeTest,
 	type ProxySources,
 } from "@pier/protocol";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import { nativeRuntime } from "../native-accounts.ts";
 import { embeddedXray } from "./embedded.ts";
 import { canInstallXray, installXray, readLimited, xrayExecutable } from "./install.ts";
 import { parseNodes, type StoredNode, StoredNodeSchema } from "./nodes.ts";
+import { probeProxy } from "./probe.ts";
 import { checkNodes, ProxyRoute } from "./route.ts";
 
 const SourcesSchema = z.array(
@@ -105,6 +107,7 @@ export class XraySources {
 	private readonly dir: string;
 	private readonly embedded;
 	private readonly routes = new Map<string, ProxyRoute>();
+	private readonly tests = new Map<string, Promise<ProxyNodeTest>>();
 	private readonly retained = new Map<ManagedSession, string>();
 	private readonly abort = new AbortController();
 	private sources: z.infer<typeof SourcesSchema> = [];
@@ -269,6 +272,40 @@ export class XraySources {
 		await route.open();
 		if (this.abort.signal.aborted || this.routes.has(node.id) || this.find(node.id) !== node) route.close();
 		else this.routes.set(node.id, route);
+	}
+
+	/** Share in-flight checks across clients but never cache an exit IP or bind a test node. */
+	async test(id: string): Promise<ProxyNodeTest> {
+		const node = this.find(id);
+		if (!node) throw new PierProtocolError("NOT_FOUND", "节点已移除，请重新选择。");
+		const pending = this.tests.get(id);
+		if (pending) return pending;
+		if (this.tests.size >= 4) throw new PierProtocolError("CONFLICT", "正在测试其他节点，请稍后重试。");
+		if (!this.bundled) this.externalBinary();
+		const test = this.probe(node).finally(() => this.tests.delete(id));
+		this.tests.set(id, test);
+		return test;
+	}
+
+	private async probe(node: StoredNode) {
+		const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(12_000)]);
+		const active = this.routes.get(node.id);
+		if (!active && this.bound().has(node.id))
+			throw new PierProtocolError("CONFLICT", "账号代理入口不可用，请重新保存该节点。");
+		const route = active ?? new ProxyRoute(node, () => this.binary());
+		try {
+			if (!active) await route.open();
+			signal.throwIfAborted();
+			const result = await probeProxy(route.url, signal);
+			if (this.find(node.id) !== node) throw new PierProtocolError("CONFLICT", "节点已更新，请重新测试。");
+			return result;
+		} catch (e) {
+			if (signal.aborted) throw new PierProtocolError("TIMEOUT", "节点测试超时或已中止。");
+			if (e instanceof PierProtocolError) throw e;
+			throw new PierProtocolError("CONFLICT", "无法通过节点连接检测服务，请检查节点和网络。");
+		} finally {
+			if (!active) route.close();
+		}
 	}
 
 	async restore() {

@@ -3,11 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AgentAccountSettings } from "../src/components/AgentAccountSettings.tsx";
 import { NativeAccountList } from "../src/components/NativeAccountList.tsx";
+import { ProxyNodeCheck } from "../src/components/ProxyNodeCheck.tsx";
 
 const host = vi.hoisted(() => ({ platform: "win32", protocolVersion: "1.96" }));
 
 vi.mock("../src/lib/store.tsx", () => ({
 	useStore: () => ({}),
+	useAppState: () => 0,
 	useSettingsTarget: () => ({
 		local: false,
 		name: "Workstation",
@@ -46,8 +48,8 @@ describe("native agent account settings", () => {
 		},
 	);
 
-	it("shows the node on a 1.98 Host without displaying its temporary loopback address", () => {
-		host.protocolVersion = "1.98";
+	it.each(["1.98", "1.99", "1.100", "1.101"])("shows a safe node label and gates testing on Host %s", (version) => {
+		host.protocolVersion = version;
 		try {
 			const html = renderToStaticMarkup(
 				createElement(NativeAccountList, {
@@ -66,10 +68,29 @@ describe("native agent account settings", () => {
 			);
 			expect(html).toContain("代理节点");
 			expect(html).toContain("工作网络 · SOCKS5");
+			expect(html.includes("测试节点")).toBe(version === "1.101");
+			expect(html).toContain("浏览器授权和自定义 API");
 			expect(html).not.toMatch(/127\.0\.0\.1|internal-node/);
 		} finally {
 			host.protocolVersion = "1.96";
 		}
+	});
+
+	it("shows exit details and a separate non-submit retest button", () => {
+		const html = renderToStaticMarkup(
+			createElement(ProxyNodeCheck, {
+				node: { id: "work", name: "Office", protocol: "VLESS" },
+				tests: {
+					supported: true,
+					results: { work: { ip: "2001:db8::1", countryCode: "JP", latencyMs: 80, testedAt: "2026-12-29T03:00:00Z" } },
+					batch: undefined,
+					run: vi.fn(),
+					stop: vi.fn(),
+				},
+				disabled: false,
+			}),
+		);
+		expect(html).toMatch(/type="button".*重测.*80 ms.*日本.*JP.*2001:db8::1/);
 	});
 
 	it("offers proxy setup before installation without offering a login command", () => {

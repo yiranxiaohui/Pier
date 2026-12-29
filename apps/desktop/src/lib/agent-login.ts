@@ -1,4 +1,4 @@
-import { accountEnvKeys, accountProxyEnv, type NativeAgentRuntime } from "@pier/protocol";
+import { accountEnvKeys, accountProxyEnv, claudeProxyArgs, type NativeAgentRuntime } from "@pier/protocol";
 
 /** Run the vendor's login CLI with a process-local proxy, keeping the caller's shell unchanged. */
 export function agentLoginCommand(
@@ -21,7 +21,18 @@ export function agentLoginCommand(
 				: directory || proxy
 					? " auth login --claudeai"
 					: "";
-	const command = `${windows ? "& " : ""}${quote(executable)}${args}`;
+	let options = "";
+	if (runtime === "claude-code" && proxy) {
+		// Windows PowerShell and .cmd shims need escaped quotes in native JSON arguments.
+		const legacy = windows && /\.(cmd|bat)$/i.test(executable);
+		const json = quote(claudeProxyArgs(proxy, legacy)[1]);
+		const settings =
+			windows && !legacy
+				? `$(if ($PSVersionTable.PSVersion -ge [version]'7.3' -and $PSNativeCommandArgumentPassing -ne 'Legacy') { ${json} } else { ${json}.Replace('"','\\"') })`
+				: json;
+		options = ` --settings ${settings}`;
+	}
+	const command = `${windows ? "& " : ""}${quote(executable)}${options}${args}`;
 	if (!proxy && !directory) return command;
 	const vars = Object.entries(proxy ? accountProxyEnv(proxy) : {});
 	const unset = directory ? accountEnvKeys(runtime) : [];

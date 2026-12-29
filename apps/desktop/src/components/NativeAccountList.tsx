@@ -23,6 +23,7 @@ import {
 	IconTrash,
 } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
+import { ProxyNodeCheck, useProxyNodeTests } from "./ProxyNodeCheck.tsx";
 import { ProxyNodePanel } from "./ProxyNodePanel.tsx";
 import { Select } from "./Select.tsx";
 
@@ -62,6 +63,7 @@ export function NativeAccountList({
 	const [proxy, setProxy] = useState("");
 	const [showSources, setShowSources] = useState(false);
 	const xray = hostSpeaksMinor(target.hostInfo, 98);
+	const tests = useProxyNodeTests();
 	const picking = xray && proxy.startsWith("xray:");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -134,6 +136,7 @@ export function NativeAccountList({
 	}, [accounts, editing]);
 
 	function edit(account?: NativeAccount) {
+		tests.stop();
 		setLogin(undefined);
 		setEditing(account?.id ?? "new");
 		setConfirmation(false);
@@ -143,6 +146,7 @@ export function NativeAccountList({
 		setProxy(proxySetting(account));
 	}
 	function close() {
+		tests.stop();
 		setEditing(undefined);
 		setConfirmation(false);
 		setError("");
@@ -270,6 +274,7 @@ export function NativeAccountList({
 											{ value: "xray", label: "Xray 节点 · 订阅 / SOCKS5" },
 										]}
 										onChange={(mode) => {
+											tests.stop();
 											setError("");
 											setProxy(
 												mode === "xray"
@@ -302,6 +307,7 @@ export function NativeAccountList({
 						</div>
 						{picking && (
 							<ProxyNodePanel
+								tests={tests}
 								disabled={disabled}
 								selected={proxy.slice(5)}
 								onPick={(id) => {
@@ -427,7 +433,10 @@ export function NativeAccountList({
 						type="button"
 						disabled={disabled}
 						aria-expanded={showSources}
-						onClick={() => setShowSources(!showSources)}
+						onClick={() => {
+							if (showSources) tests.stop();
+							setShowSources(!showSources);
+						}}
 					>
 						<IconNetwork size={14} /> {showSources ? "收起节点" : "代理节点"}
 					</button>
@@ -439,7 +448,7 @@ export function NativeAccountList({
 			</div>
 			{xray && showSources && (
 				<div className="agent-proxy-editor profile-editor">
-					<ProxyNodePanel disabled={disabled} />
+					<ProxyNodePanel disabled={disabled} tests={tests} />
 				</div>
 			)}
 			{adding ? editor() : null}
@@ -471,16 +480,21 @@ export function NativeAccountList({
 							<span className="profile-status" data-status={executable ? status : undefined}>
 								{!target.online ? "离线" : !executable ? "未安装" : status ? statusLabels[status] : "检测中…"}
 							</span>
-							<span className="profile-network" title={proxyLabel(a)}>
+							<div className="profile-network">
 								<IconNetwork size={14} />
-								{proxyLabel(a) ? <span className="mono">{proxyLabel(a)}</span> : "沿用主机网络"}
-							</span>
+								<div>
+									{proxyLabel(a) ? <span className="mono">{proxyLabel(a)}</span> : "沿用主机网络"}
+									{tests.supported && a.proxyNode && (
+										<ProxyNodeCheck node={a.proxyNode} tests={tests} disabled={disabled || !a.proxy} />
+									)}
+								</div>
+							</div>
 							<div className="profile-actions">
 								{executable && guided ? (
 									<button
 										type="button"
 										className="profile-sign-in"
-										disabled={disabled || !!editing}
+										disabled={disabled || !!editing || (!!a.proxyNode && !a.proxy)}
 										onClick={() => void signIn(a.id)}
 									>
 										{current && waiting ? <IconLoader size={14} className="spin" /> : <IconExternal size={14} />}
@@ -491,7 +505,7 @@ export function NativeAccountList({
 										key={a.proxy}
 										text={agentLoginCommand(runtime, executable, windows, a.proxy, a.directory)}
 										label="复制登录命令"
-										disabled={disabled || active}
+										disabled={disabled || active || (!!a.proxyNode && !a.proxy)}
 									/>
 								) : null}
 								<button
@@ -565,6 +579,11 @@ export function NativeAccountList({
 						"安装后即可登录。"
 					)}
 					{guided ? null : "新增账号的登录与会话相互独立。"}
+					{accounts.some((a) => a.proxy || a.proxyNode) && (
+						<span className="profile-proxy-note">
+							账号代理用于官方 CLI 登录和订阅会话。浏览器授权和自定义 API 沿用各自的网络。更换节点后请关闭并重开会话。
+						</span>
+					)}
 				</span>
 			</div>
 		</div>

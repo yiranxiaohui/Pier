@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { accountProxyEnv, PierProtocolError } from "@pier/protocol";
+import { accountProxyEnv, claudeProxyArgs, PierProtocolError } from "@pier/protocol";
 import { type ClaudeUserSettings, readClaudeUserSettings } from "./one-shot.ts";
 
 /** Explicit API configuration takes priority, even with a cached Claude subscription login. */
@@ -42,23 +42,26 @@ export async function claudeAccountProxyEnv(
 		return undefined;
 	}
 	const overrides = proxy ? accountProxyEnv(proxy) : {};
-	const subscription = await new Promise<boolean>((resolve, reject) => {
+	const login = await new Promise<"subscription" | "signed-out" | "other">((resolve, reject) => {
+		const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
 		execFile(
 			executable,
-			["auth", "status", "--json"],
+			[...claudeProxyArgs(proxy, shell), "auth", "status", "--json"],
 			{
 				cwd: cwd ?? homedir(),
 				env: { ...env, CLAUDE_CONFIG_DIR: configDir, ...overrides },
 				timeout: 10_000,
 				windowsHide: true,
-				shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
+				shell,
 			},
 			(error, stdout) => {
 				try {
 					const status = JSON.parse(stdout);
-					if (status.loggedIn === false) return resolve(false);
+					if (status.loggedIn === false) return resolve("signed-out");
 					if (!error && status.loggedIn === true && typeof status.authMethod === "string") {
-						return resolve(status.authMethod === "claude.ai" || status.authMethod === "oauth_token");
+						return resolve(
+							status.authMethod === "claude.ai" || status.authMethod === "oauth_token" ? "subscription" : "other",
+						);
 					}
 				} catch {
 					// No reliable route. Do not silently run a subscription session without its proxy.
@@ -67,7 +70,8 @@ export async function claudeAccountProxyEnv(
 			},
 		);
 	});
-	if (accountEnv && !subscription)
+	if (accountEnv && login !== "subscription")
 		throw new PierProtocolError("CONFLICT", "请先在「账号管理」中登录所选 Claude 账号。");
-	return subscription && proxy ? overrides : undefined;
+	// Keep the configured route if a host session signs in after this check.
+	return login !== "other" && proxy ? overrides : undefined;
 }

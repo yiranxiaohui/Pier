@@ -168,6 +168,7 @@
         "@pier/protocol": "workspace:*",
         "bonjour-service": "^1.4.4",
         "croner": "9.1.0",
+        "https-proxy-agent": "9.1.0",
         "jsonc-parser": "3.3.1",
         "proper-lockfile": "4.1.2",
         "reflect-metadata": "0.2.2",

@@ -22,7 +22,21 @@ export const AccountProxySchema = z
 export function accountProxyEnv(proxy: string): Record<string, string> {
 	const url = AccountProxySchema.parse(proxy);
 	const local = "localhost,127.0.0.1,::1,[::1],.local";
-	return { HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NO_PROXY: local, no_proxy: local };
+	const env: Record<string, string> = { NO_PROXY: local, no_proxy: local };
+	for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "WS_PROXY", "WSS_PROXY"]) {
+		env[key] = url;
+		env[key.toLowerCase()] = url;
+	}
+	return env;
+}
+
+/** Claude applies settings.json after reading the environment. Global options must precede "auth". */
+export function claudeProxyArgs(proxy: string, windowsShell?: boolean): ["--settings", string];
+export function claudeProxyArgs(proxy?: string, windowsShell?: boolean): string[];
+export function claudeProxyArgs(proxy?: string, windowsShell = false): string[] {
+	if (!proxy) return [];
+	const settings = JSON.stringify({ env: accountProxyEnv(proxy) });
+	return ["--settings", windowsShell ? settings.replaceAll('"', '\\"') : settings];
 }
 
 /** Strip inherited providers only inside an explicitly selected official account. */
@@ -57,6 +71,14 @@ export interface ProxyNode {
 	id: string;
 	name: string;
 	protocol: string;
+}
+
+/** A single HTTPS request through one node. Never copied into the account or subscription. */
+export interface ProxyNodeTest {
+	latencyMs: number;
+	ip: string;
+	countryCode: string;
+	testedAt: string;
 }
 
 export interface ProxySources {

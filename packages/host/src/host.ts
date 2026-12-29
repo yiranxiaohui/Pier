@@ -2070,6 +2070,7 @@ export class PierHost implements RequestHandler {
 				};
 			},
 			"runtime.proxySources": () => this.proxies.list(),
+			"runtime.testProxyNode": (_ctx, { id }) => this.proxies.test(id),
 			"runtime.updateProxySources": async (_ctx, params) => {
 				const result = await this.proxies.change(params);
 				for (const runtime of ["codex", "claude-code"] as const) this.broadcast({ type: "runtime.changed", runtime });

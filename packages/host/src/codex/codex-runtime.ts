@@ -211,7 +211,9 @@ export class CodexRuntime implements AgentRuntime {
 			this.configChanged();
 			throw new PierProtocolError("CONFLICT", "请先在「账号管理」中登录所选 ChatGPT 账号。");
 		}
-		return this.server();
+		// A signed-out or unrecognized account may acquire a ChatGPT login while the server lives.
+		// Only an explicit API key should opt this OpenAI process out of its configured proxy.
+		return account?.type === "apiKey" ? this.server() : candidate;
 	}
 
 	async info(refresh = false): Promise<AgentRuntimeInfo> {

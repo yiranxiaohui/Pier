@@ -57,6 +57,9 @@ describe("account proxy sources on the selected Host", () => {
 			if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
 			expect(new XraySources(t.host.pierDir, t.host.config).list()).toEqual(result);
 			const proxy = `xray:${source?.nodes[0]?.id}`;
+			await expect(c.request("runtime.testProxyNode", { id: source?.nodes[0]?.id ?? "" })).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
 			await c.request("runtime.setAccountProxy", { runtime: "codex", proxy: "https://original.test" });
 			await expect(c.request("runtime.setAccountProxy", { runtime: "codex", proxy })).rejects.toMatchObject({
 				code: "CONFLICT",

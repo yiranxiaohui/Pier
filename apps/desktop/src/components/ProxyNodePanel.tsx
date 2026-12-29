@@ -2,16 +2,19 @@ import type { MethodParams, ProxySources } from "@pier/protocol";
 import { useEffect, useRef, useState } from "react";
 import { useAppState, useSettingsTarget, useStore } from "../lib/store.tsx";
 import { IconCheck, IconDownload, IconLoader, IconNetwork, IconPlus, IconRefresh, IconTrash } from "./Icons.tsx";
+import { ProxyNodeCheck, type ProxyNodeTests } from "./ProxyNodeCheck.tsx";
 import { Select } from "./Select.tsx";
 
 type Change = MethodParams<"runtime.updateProxySources">;
 
 /** The same Host owns the library for both agents. Only the import fields ever hold a URL or node credentials. */
 export function ProxyNodePanel({
+	tests,
 	selected,
 	onPick,
 	disabled,
 }: {
+	tests: ProxyNodeTests;
 	selected?: string;
 	onPick?: (id: string) => void;
 	disabled: boolean;
@@ -36,7 +39,8 @@ export function ProxyNodePanel({
 	const [search, setSearch] = useState("");
 	const [sourceId, setSourceId] = useState<string>();
 	const [confirmId, setConfirmId] = useState<string>();
-	const blocked = disabled || !!busy || !target.online;
+	const testing = !!tests.batch && tests.batch.total > 1;
+	const blocked = disabled || !!busy || !target.online || testing;
 	const sources = data?.sources ?? [];
 	const chosen = sources.find((s) => s.nodes.some((n) => n.id === selected));
 	const source = sources.find((s) => s.id === sourceId) ?? chosen ?? sources[0];
@@ -264,19 +268,41 @@ export function ProxyNodePanel({
 						上次更新 {new Date(source.updatedAt).toLocaleString()}
 						{source.skipped ? ` · 已跳过 ${source.skipped} 个无效或不支持的节点` : ""}
 					</p>
-					{source.nodes.length > 8 ? (
-						<input
-							type="search"
-							aria-label="搜索节点"
-							placeholder="按名称或协议搜索"
-							disabled={blocked}
-							value={search}
-							onKeyDown={(e) => {
-								if (e.key === "Enter") e.preventDefault();
-							}}
-							onChange={(e) => setSearch(e.target.value)}
-						/>
-					) : null}
+					<div className="proxy-node-bar">
+						{source.nodes.length > 8 ? (
+							<input
+								type="search"
+								aria-label="搜索节点"
+								placeholder="按名称或协议搜索"
+								disabled={blocked}
+								value={search}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") e.preventDefault();
+								}}
+								onChange={(e) => setSearch(e.target.value)}
+							/>
+						) : null}
+						{tests.supported &&
+							data.installed &&
+							source.nodes.length > 1 &&
+							(testing && tests.batch ? (
+								<button type="button" disabled={tests.batch.stopping} onClick={tests.stop}>
+									<IconLoader className="spin" size={13} />
+									{tests.batch.stopping ? "正在停止" : "停止测试"} · {tests.batch.done}/{tests.batch.total}
+								</button>
+							) : (
+								<button
+									type="button"
+									disabled={blocked || !!tests.batch || !nodes.length}
+									onClick={() => void tests.run(nodes)}
+								>
+									{search.trim() ? "测试筛选结果" : "测试全部"} · {nodes.length}
+								</button>
+							))}
+					</div>
+					{tests.supported && data.installed && (
+						<p>通过节点访问 Cloudflare，查看 HTTPS 延迟和出口 IP 所在国家或地区。测试不会切换账号节点。</p>
+					)}
 					<div className="proxy-node-list">
 						{nodes.map((n) => {
 							const label = (
@@ -285,19 +311,24 @@ export function ProxyNodePanel({
 									<small>{n.protocol}</small>
 								</>
 							);
-							return onPick ? (
-								<button
-									type="button"
-									key={n.id}
-									aria-pressed={selected === n.id}
-									disabled={blocked}
-									onClick={() => onPick(n.id)}
-								>
-									{selected === n.id && <IconCheck size={14} />}
-									{label}
-								</button>
-							) : (
-								<div key={n.id}>{label}</div>
+							return (
+								<div className="proxy-node-card" key={n.id} data-selected={selected === n.id}>
+									{onPick ? (
+										<button
+											className="proxy-node-label ghost"
+											type="button"
+											aria-pressed={selected === n.id}
+											disabled={blocked}
+											onClick={() => onPick(n.id)}
+										>
+											{selected === n.id && <IconCheck size={14} />}
+											{label}
+										</button>
+									) : (
+										<div className="proxy-node-label">{label}</div>
+									)}
+									{tests.supported && data.installed && <ProxyNodeCheck node={n} tests={tests} disabled={blocked} />}
+								</div>
 							);
 						})}
 						{!nodes.length && <p>没有匹配的节点。</p>}

@@ -2495,6 +2495,12 @@ export class PierStore {
 		return client.request("runtime.proxySources");
 	}
 
+	async testProxyNode(id: string) {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		return client.request("runtime.testProxyNode", { id }, { timeoutMs: 20_000 });
+	}
+
 	async updateProxySources(change: MethodParams<"runtime.updateProxySources">) {
 		const client = this.settingsClient;
 		if (!client) throw this.settingsOffline();

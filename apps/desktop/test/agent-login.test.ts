@@ -52,7 +52,11 @@ describe("native login commands", () => {
 						env: { ...process.env, ANTHROPIC_API_KEY: "inherited" },
 						encoding: "utf8",
 					});
-					expect(output.trim()).toBe(`auth ${action === "login" ? "login --claudeai" : "logout"}|${dir}||${proxy}`);
+					const auth = `auth ${action === "login" ? "login --claudeai" : "logout"}|${dir}||${proxy}`;
+					expect(output.trim()).toMatch(/^--settings /);
+					expect(output.trim().endsWith(auth)).toBe(true);
+					const settings = JSON.parse(output.split(" ")[1] ?? "");
+					expect(settings.env).toMatchObject({ HTTPS_PROXY: proxy, all_proxy: proxy, WSS_PROXY: proxy });
 				}
 			} finally {
 				rmSync(root, { recursive: true, force: true });
