@@ -172,10 +172,11 @@ export function ProxyNodePanel({
 					{kind === "subscription" ? (
 						<input
 							aria-label="订阅地址"
-							type="password"
+							type="url"
 							value={input}
 							maxLength={8192}
-							autoComplete="new-password"
+							autoComplete="off"
+							spellCheck={false}
 							placeholder="https://…  支持 Clash YAML、Base64 和明文订阅"
 							disabled={blocked}
 							onKeyDown={(e) => {
