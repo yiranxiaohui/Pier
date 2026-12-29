@@ -170,13 +170,6 @@
 	transform-origin: bottom left;
 }
 
-/* The policy picker sits at the left of the composer toolbar, so open it rightwards. */
-.dropdown-menu.up.policies {
-	left: 0;
-	right: auto;
-	width: 320px;
-}
-
 .dropdown-note {
 	padding: 8px 8px 4px;
 	margin-top: 4px;
@@ -315,28 +308,99 @@
 	font-size: 12px;
 }
 
+.policy-check {
+	flex: none;
+	color: var(--accent-text);
+}
+
+/* ---- workspace tool approvals ----------------------------------------------------- */
+
+.dropdown-menu.policies {
+	width: 336px;
+	min-width: 0;
+	background: var(--bg-raised);
+}
+
+.policy-heading {
+	padding: 6px 10px 8px;
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.policy-item {
+	padding: 9px 10px;
+	gap: 10px;
+	border-radius: var(--radius-lg);
+}
+
+.policy-item + .policy-item {
+	margin-top: 2px;
+}
+
+.policy-item:focus-visible {
+	outline-offset: -2px;
+}
+
+.policy-item-icon {
+	color: var(--text-muted);
+}
+
 .policy-item-text {
 	display: flex;
+	flex: 1;
 	flex-direction: column;
 	gap: 2px;
 	min-width: 0;
 }
 
 .policy-item-title {
-	font-weight: 500;
+	font-size: 13.5px;
+	font-weight: 550;
 }
 
 .policy-item-desc {
-	font-size: 11.5px;
+	font-size: 12px;
+	line-height: 1.5;
 	color: var(--text-muted);
 }
 
-.policy-item.auto .policy-item-title,
-.policy-item.auto .policy-item-desc {
-	color: var(--warning);
+.policy-item.auto {
+	--accent-soft: var(--warning-soft);
+	--accent-text: color-mix(in srgb, var(--warning) 75%, var(--text));
 }
 
-.policy-check {
-	flex: none;
+.policy-item.selected {
+	box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.policy-item.selected .policy-item-icon,
+.policy-item.auto .policy-item-icon,
+.policy-item.auto .policy-item-title {
 	color: var(--accent-text);
+}
+
+.policy-tick {
+	padding: 3px;
+	border-radius: 50%;
+	background: var(--accent-text);
+	color: var(--accent-contrast);
+}
+
+.policy-scope {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin: 6px 4px 0;
+	padding: 9px 6px 4px;
+	border-top: 1px solid var(--border);
+	font-size: 12px;
+	color: var(--text-faint);
+	white-space: nowrap;
+}
+
+.policy-workspace {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 500;
+	color: var(--text-muted);
 }

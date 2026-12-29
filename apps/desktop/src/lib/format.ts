@@ -84,9 +84,9 @@ export const POLICY_LABEL: Record<ApprovalPolicy, string> = {
 
 /** One-line summaries for the compact permission-mode menu. */
 export const POLICY_SUMMARY: Record<ApprovalPolicy, string> = {
-	ask: "bash、写文件、编辑每次都先询问",
-	smart: "只读与工作区内修改直接放行，其余询问",
-	auto: "所有工具调用直接执行，不再询问",
+	ask: "执行命令或修改文件前都要确认",
+	smart: "只读命令和工作区内的文件修改无需询问",
+	auto: "所有工具调用直接执行，包括危险命令",
 };
 
 export const POLICY_DESCRIPTION: Record<ApprovalPolicy, string> = {

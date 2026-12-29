@@ -53,7 +53,7 @@ describe.skipIf(!executable)("composer layout", () => {
 			<div class="composer-toolbar-left">
 				<div class="voice-controls"><button class="ghost icon">${icon(16)}</button></div>
 				<button class="ghost icon composer-attach">${icon(16)}</button>
-				<div class="dropdown"><button class="chip policy-chip auto">${icon(14)}自动放行${icon(13)}</button></div>
+				<button class="chip policy-chip auto">${icon(14)}自动放行${icon(13)}</button>
 			</div>
 			<div class="composer-actions">
 				<div class="composer-hints"><span class="composer-hint shortcut">Enter 引导 · Alt+Enter 排队</span></div>
