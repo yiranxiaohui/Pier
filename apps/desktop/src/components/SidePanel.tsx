@@ -3,6 +3,7 @@ import {
 	type ComponentType,
 	type CSSProperties,
 	type KeyboardEvent,
+	type MouseEvent,
 	type PointerEvent as ReactPointerEvent,
 	type RefObject,
 	useCallback,
@@ -23,6 +24,7 @@ import {
 	useStore,
 } from "../lib/store.tsx";
 import { BrowserView } from "./BrowserPanel.tsx";
+import { ContextMenu, type ContextMenuPosition, contextMenuPosition } from "./ContextMenu.tsx";
 import { FilesPanel } from "./FilesPanel.tsx";
 import { FileViewer } from "./FileViewer.tsx";
 import { GitPanel } from "./GitPanel.tsx";
@@ -42,6 +44,7 @@ import {
 } from "./Icons.tsx";
 import { useGitChangeCount } from "./PanelChrome.tsx";
 import { PanelLauncher } from "./PanelLauncher.tsx";
+import { panelTabMenu, planTabClose } from "./PanelTabMenu.tsx";
 import { ProgressPanel } from "./ProgressPanel.tsx";
 import { SubagentPanel } from "./SubagentPanel.tsx";
 import { TerminalPanel } from "./TerminalPanel.tsx";
@@ -258,6 +261,7 @@ export function SidePanel({
 	const ids = useId();
 	/** Bumped when `+` shows the launcher, which then takes the focus. */
 	const [launcherFocus, setLauncherFocus] = useState(0);
+	const [menu, setMenu] = useState<{ id: string; position: ContextMenuPosition; scrollLeft: number }>();
 
 	const modal = mode === "modal";
 	const tabs = allTabs.filter((tab) => workspaces.some((w) => w.id === tab.workspaceId));
@@ -300,7 +304,7 @@ export function SidePanel({
 		const timer = setTimeout(() => setTabsMounted(false), CLOSE_MS);
 		return () => clearTimeout(timer);
 	}, [hasTabs]);
-	const shownTabs = hasTabs ? tabs : tabsMounted && !modal ? lastTabs.current.tabs : [];
+	const shownTabs = hasTabs ? tabs : tabsMounted && view === "closed" && !modal ? lastTabs.current.tabs : [];
 	const shownActive = hasTabs ? active?.id : lastTabs.current.active;
 
 	// The files / source control view stays mounted (folders, scroll) while a file tab is on top,
@@ -318,8 +322,8 @@ export function SidePanel({
 
 	/** Tabs with unsaved edits, as their viewers report them. */
 	const [dirty, setDirty] = useState<Record<string, boolean>>({});
-	/** Bumped to ask a tab's viewer to close (it offers to save unsaved edits first). */
-	const [closeRequests, setCloseRequests] = useState<Record<string, number>>({});
+	/** Only the first of these unsaved files shows a prompt. */
+	const [pendingClose, setPendingClose] = useState<{ ids: string[]; restore?: string }>();
 	const reportDirty = useCallback(
 		(id: string, value: boolean) => setDirty((d) => (!!d[id] === value ? d : { ...d, [id]: value })),
 		[],
@@ -327,36 +331,53 @@ export function SidePanel({
 	// Forget closed tabs, so a file opened again starts clean.
 	useEffect(() => {
 		const open = new Set(allTabs.map((tab) => tab.id));
-		const prune = <T,>(map: Record<string, T>) =>
+		setDirty((map) =>
 			Object.keys(map).every((id) => open.has(id))
 				? map
-				: Object.fromEntries(Object.entries(map).filter(([id]) => open.has(id)));
-		setDirty(prune);
-		setCloseRequests(prune);
+				: Object.fromEntries(Object.entries(map).filter(([id]) => open.has(id))),
+		);
 	}, [allTabs]);
-
-	const closeTab = (id: string) => {
-		if (!dirty[id]) {
-			store.closeFilePreview(id);
-			return;
-		}
-		store.selectFilePreview(id);
-		setCloseRequests((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }));
-	};
-	/** Close every file tab; with unsaved edits, close the others and ask about those first. */
-	const closeAllFiles = () => {
-		const unsaved = tabs.filter((tab) => dirty[tab.id]);
-		if (!unsaved.length) {
-			store.closeFilePreview();
-			return;
-		}
-		for (const tab of tabs) if (!dirty[tab.id]) store.closeFilePreview(tab.id);
-		const first = unsaved.find((tab) => tab.id === active?.id) ?? unsaved[0];
-		if (first) closeTab(first.id);
-	};
 
 	const fileOnTop = content === "file" || content === "overlay";
 	const selectedFile = fileOnTop ? shownActive : undefined;
+	const confirming = pendingClose?.ids[0];
+	// Leaving the question or saving/reverting independently cancels the rest of the batch.
+	useEffect(() => {
+		if (confirming && (hidden || view === "closed" || confirming !== selectedFile || !dirty[confirming])) {
+			setPendingClose(undefined);
+		}
+	}, [confirming, hidden, view, selectedFile, dirty]);
+
+	const askNext = (ids: string[], restore?: string) => {
+		setPendingClose(ids.length ? { ids, restore } : undefined);
+		if (ids[0]) store.selectFilePreview(ids[0]);
+		else if (restore) {
+			const tool = openTools.find((id) => id === restore);
+			if (tool) store.showRightPanel(tool);
+			else store.selectFilePreview(restore);
+		}
+	};
+	const closeTabs = (ids: string[], anchor?: string) => {
+		const selected = selectedFile ?? (toolTab === "launcher" ? undefined : toolTab);
+		const { close, confirm, restore } = planTabClose(ids, dirty, selected, anchor);
+		store.closePanelTabs(close);
+		askNext(confirm, restore);
+	};
+	const closePrompt =
+		pendingClose && confirming
+			? {
+					cancel: () => setPendingClose(undefined),
+					confirm: () => {
+						store.closeFilePreview(confirming);
+						const open = new Set(tabs.map((tab) => tab.id));
+						askNext(
+							pendingClose.ids.slice(1).filter((id) => open.has(id) && dirty[id]),
+							pendingClose.restore,
+						);
+					},
+				}
+			: undefined;
+
 	// Keep the tab on screen visible in a strip that scrolls sideways.
 	useEffect(() => {
 		if (!selectedFile) return;
@@ -387,6 +408,20 @@ export function SidePanel({
 	const browserShown = content === "tool" && toolTab === "browser";
 	// In `modal` mode file tabs live in the dialog only.
 	const stripTabs = modal && !overlay ? [] : shownTabs;
+	const tabMenuProps = (id: string) => ({
+		"data-menu-open": menu?.id === id || undefined,
+		onContextMenu: (event: MouseEvent<HTMLDivElement>) => {
+			event.preventDefault();
+			setMenu({ id, position: contextMenuPosition(event), scrollLeft: strip.current?.scrollLeft ?? 0 });
+		},
+	});
+	// Tabs retained for the closing animation are no longer actionable.
+	const menuItems =
+		menu && !hidden && view !== "closed" ? panelTabMenu(menu.id, tools, stripTabs, dirty, closeTabs) : [];
+	const menuVisible = menuItems.length > 0;
+	useEffect(() => {
+		if (menu && !menuVisible) setMenu(undefined);
+	}, [menu, menuVisible]);
 	// Same names in different folders show their folder too.
 	const nameCounts = new Map<string, number>();
 	for (const tab of stripTabs) {
@@ -424,6 +459,10 @@ export function SidePanel({
 						className="side-panel-tabs"
 						role="tablist"
 						aria-label={overlay ? "已打开的文件" : "右侧面板"}
+						onScroll={(event) => {
+							// Scrolling a tab into view just before the click may dispatch its event after the menu opens.
+							if (menu && event.currentTarget.scrollLeft !== menu.scrollLeft) setMenu(undefined);
+						}}
 						onWheel={(e) => {
 							if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
 						}}
@@ -435,11 +474,13 @@ export function SidePanel({
 							return (
 								<div
 									key={id}
+									{...tabMenuProps(id)}
 									className={`file-preview-tab side-panel-tool-tab${selected ? " active" : ""}${compact ? " compact" : ""}`}
 								>
 									<button
 										type="button"
 										role="tab"
+										aria-haspopup="menu"
 										id={`${ids}-tool-${id}`}
 										aria-selected={selected}
 										aria-controls={`${ids}-${id === "browser" ? "browser" : "tool"}`}
@@ -486,10 +527,15 @@ export function SidePanel({
 							const selected = tab.id === selectedFile;
 							const unsaved = !!dirty[tab.id];
 							return (
-								<div key={tab.id} className={`file-preview-tab${selected ? " active" : ""}${unsaved ? " dirty" : ""}`}>
+								<div
+									key={tab.id}
+									{...tabMenuProps(tab.id)}
+									className={`file-preview-tab${selected ? " active" : ""}${unsaved ? " dirty" : ""}`}
+								>
 									<button
 										type="button"
 										role="tab"
+										aria-haspopup="menu"
 										id={`${ids}-tab-${index}`}
 										aria-selected={selected}
 										aria-controls={`${ids}-page-${index}`}
@@ -505,7 +551,7 @@ export function SidePanel({
 										onAuxClick={(e) => {
 											if (e.button !== 1) return;
 											e.preventDefault();
-											closeTab(tab.id);
+											closeTabs([tab.id]);
 										}}
 									>
 										{IMAGE.test(name) ? <IconImage size={13} /> : <IconFile size={13} />}
@@ -518,7 +564,7 @@ export function SidePanel({
 										title={unsaved ? "关闭（有未保存的修改）" : "关闭"}
 										aria-label={`关闭 ${name}`}
 										tabIndex={selected ? 0 : -1}
-										onClick={() => closeTab(tab.id)}
+										onClick={() => closeTabs([tab.id])}
 									>
 										<span className="file-preview-tab-dot" aria-hidden="true" />
 										<IconX size={12} />
@@ -558,12 +604,21 @@ export function SidePanel({
 							type="button"
 							className="ghost icon"
 							title={overlay ? (tabs.length > 1 ? "关闭全部文件" : "关闭") : "关闭面板"}
-							onClick={overlay ? closeAllFiles : () => store.toggleFilesPanel(false)}
+							onClick={overlay ? () => closeTabs(tabs.map((tab) => tab.id)) : () => store.toggleFilesPanel(false)}
 						>
 							<IconX size={16} />
 						</button>
 					</div>
 				</header>
+				{menu && menuVisible ? (
+					<ContextMenu
+						label="标签页"
+						position={menu.position}
+						items={menuItems}
+						stayOnScroll
+						onClose={() => setMenu(undefined)}
+					/>
+				) : null}
 				<div className="side-panel-body">
 					<div
 						className="side-panel-view"
@@ -616,11 +671,16 @@ export function SidePanel({
 									path={tab.path}
 									fromMarkdown={tab.fromMarkdown}
 									attachmentPath={tab.attachmentPath}
-									onClose={() => store.closeFilePreview(tab.id)}
-									onInsert={target ? () => store.insertFileIntoComposer(target, tab.path) : undefined}
-									closeOnInsert={overlay}
+									onInsert={
+										target
+											? () => {
+													store.insertFileIntoComposer(target, tab.path);
+													if (overlay) closeTabs([tab.id]);
+												}
+											: undefined
+									}
 									onDirtyChange={(value) => reportDirty(tab.id, value)}
-									closeRequest={closeRequests[tab.id] ?? 0}
+									closePrompt={tab.id === confirming ? closePrompt : undefined}
 								/>
 							</div>
 						);

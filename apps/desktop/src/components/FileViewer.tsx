@@ -75,31 +75,25 @@ function Breadcrumbs({ path }: { path: string }) {
  * highlighting and, when the file was read in full and its computer accepts edits, can be edited
  * in place and saved with Ctrl/⌘+S. Markdown and HTML open rendered, with a source view to edit
  * them; images show as images, videos and audio in a player, PDF and Word documents as pages.
- * `onInsert` inserts the path into the composer when present (and closes the file after it with
- * `closeOnInsert`). The file name shows on its tab in `SidePanel`, so the viewer reports unsaved
- * edits through `onDirtyChange`; bumping `closeRequest` asks to close the file, which first offers
- * to save unsaved edits.
+ * The tab strip owns the close queue. Only the viewer being asked about its edits receives
+ * a `closePrompt`, so cancelling a batch also clears the prompt.
  */
 export function FileViewer({
 	workspaceId,
 	path: requestedPath,
 	attachmentPath,
-	onClose,
 	onInsert,
-	closeOnInsert = true,
 	fromMarkdown = false,
 	onDirtyChange,
-	closeRequest = 0,
+	closePrompt,
 }: {
 	workspaceId: string;
 	path: string;
 	attachmentPath?: string;
-	onClose: () => void;
 	onInsert?: (() => void) | undefined;
-	closeOnInsert?: boolean;
 	fromMarkdown?: boolean | undefined;
 	onDirtyChange?: ((dirty: boolean) => void) | undefined;
-	closeRequest?: number;
+	closePrompt?: { confirm(): void; cancel(): void };
 }) {
 	const store = useStore();
 	const [confirmed, setConfirmed] = useState(() => !isSensitiveFile(requestedPath));
@@ -115,7 +109,6 @@ export function FileViewer({
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string>();
 	const [conflict, setConflict] = useState(false);
-	const [closePrompt, setClosePrompt] = useState(false);
 	const [downloading, setDownloading] = useState(false);
 	const request = useRef(0);
 	const editor = useRef<CodeEditorHandle>(null);
@@ -130,7 +123,6 @@ export function FileViewer({
 		setDirty(false);
 		setSaveError(undefined);
 		setConflict(false);
-		setClosePrompt(false);
 		try {
 			const result = await (fromMarkdown
 				? store.previewFile(workspaceId, requestedPath, attachmentPath)
@@ -202,8 +194,8 @@ export function FileViewer({
 			setFile({ ...file, text, size: result.size, modifiedAt: result.modifiedAt });
 			handle.markSaved(version);
 			setConflict(false);
-			setClosePrompt(false);
-			return true;
+			// Edits made while a remote save was in flight still need confirmation.
+			return handle.version() === version && editor.current === handle;
 		} catch (e) {
 			if (isConflict(e)) setConflict(true);
 			else setSaveError(saveErrorText(e));
@@ -217,6 +209,13 @@ export function FileViewer({
 	saveHandler.current = save;
 	const onEditorSave = useCallback(() => void saveHandler.current(), []);
 
+	// The user can cancel the prompt or switch tabs while the write is pending.
+	const currentPrompt = useRef(closePrompt);
+	currentPrompt.current = closePrompt;
+	const saveAndClose = async (force = false) => {
+		if (await save(force)) currentPrompt.current?.confirm();
+	};
+
 	/** Drop unsaved edits (undoably, as VS Code's "Revert File"). */
 	const revert = () => {
 		editor.current?.revert(file?.text ?? "");
@@ -225,24 +224,9 @@ export function FileViewer({
 		setConflict(false);
 	};
 
-	const requestClose = () => {
-		if (dirty) setClosePrompt(true);
-		else onClose();
-	};
-
 	useEffect(() => {
 		onDirtyChange?.(dirty);
 	}, [dirty, onDirtyChange]);
-
-	// Close requests from the tab strip (changes after mount); the latest handler sees the latest edits.
-	const closeHandler = useRef(requestClose);
-	closeHandler.current = requestClose;
-	const handledCloseRequest = useRef(closeRequest);
-	useEffect(() => {
-		if (closeRequest === handledCloseRequest.current) return;
-		handledCloseRequest.current = closeRequest;
-		closeHandler.current();
-	}, [closeRequest]);
 
 	const download = async () => {
 		if (!workspace || !previewDownloadPath || downloading) return;
@@ -325,21 +309,16 @@ export function FileViewer({
 	} else {
 		body = (
 			<>
-				{closePrompt ? (
+				{closePrompt && dirty ? (
 					<div className="file-viewer-banner row">
 						<span>有尚未保存的修改，要保存吗？</span>
-						<button type="button" className="ghost small" onClick={() => setClosePrompt(false)}>
+						<button type="button" className="ghost small" onClick={closePrompt.cancel}>
 							继续编辑
 						</button>
-						<button type="button" className="ghost small error-text" onClick={onClose}>
+						<button type="button" className="ghost small error-text" disabled={saving} onClick={closePrompt.confirm}>
 							不保存
 						</button>
-						<button
-							type="button"
-							className="primary small"
-							disabled={saving}
-							onClick={() => void save().then((ok) => ok && onClose())}
-						>
+						<button type="button" className="primary small" disabled={saving} onClick={() => void saveAndClose()}>
 							保存并关闭
 						</button>
 					</div>
@@ -350,8 +329,13 @@ export function FileViewer({
 						<button type="button" className="ghost small" onClick={() => void load()}>
 							放弃修改并重新读取
 						</button>
-						<button type="button" className="primary small" disabled={saving} onClick={() => void save(true)}>
-							仍然覆盖
+						<button
+							type="button"
+							className="primary small"
+							disabled={saving}
+							onClick={() => void (closePrompt ? saveAndClose(true) : save(true))}
+						>
+							{closePrompt ? "覆盖并关闭" : "仍然覆盖"}
 						</button>
 					</div>
 				) : null}
@@ -421,15 +405,7 @@ export function FileViewer({
 						</button>
 					) : null}
 					{onInsert ? (
-						<button
-							type="button"
-							className="ghost icon"
-							title="插入路径到输入框"
-							onClick={() => {
-								onInsert();
-								if (closeOnInsert) requestClose();
-							}}
-						>
+						<button type="button" className="ghost icon" title="插入路径到输入框" onClick={onInsert}>
 							<IconMessagePlus size={14} />
 						</button>
 					) : null}

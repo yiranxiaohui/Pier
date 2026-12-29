@@ -2835,33 +2835,47 @@ export class PierStore {
 		}
 	}
 
-	/**
-	 * Close a view's tab; closing the subagent's also forgets the subagent. When the view was on
-	 * screen its right-hand neighbour takes over, as in a browser: the next view, else the first
-	 * file tab (`panel` mode), else the previous view, else the launcher. The panel stays open.
-	 */
+	/** Close a view's tab without stopping any terminals it shows. */
 	closeRightPanelTab(tab: RightPanelTab): void {
-		const tabs = this.state.rightPanelTabs;
-		const index = tabs.indexOf(tab);
-		const forget = tab === "subagent" && this.state.subagentView ? { subagentView: undefined } : {};
-		if (index < 0) {
-			if ("subagentView" in forget) this.set(forget);
-			return;
+		this.closePanelTabs(new Set([tab]));
+	}
+
+	/**
+	 * Close a set of tool names and/or file preview IDs in one update. The caller confirms edits.
+	 * Prefer a surviving neighbour to the right, then the left. A file can cover a tool, so keep
+	 * track of both selections even when only one is on screen.
+	 */
+	closePanelTabs(ids: ReadonlySet<string>): void {
+		if (!ids.size) return;
+		const { rightPanelTabs: tools, rightPanelTab: tool, filePreviews: files, activeFilePreview: active } = this.state;
+		const patch: Partial<AppState> = {};
+		if (ids.has("subagent") && this.state.subagentView) patch.subagentView = undefined;
+		if (files.some((tab) => ids.has(tab.id))) {
+			const remaining = files.filter((tab) => !ids.has(tab.id));
+			patch.filePreviews = remaining;
+			if (active && ids.has(active)) {
+				const index = files.findIndex((tab) => tab.id === active);
+				const right = files.find((tab, i) => i > index && !ids.has(tab.id));
+				patch.activeFilePreview = (right ?? remaining.at(-1))?.id;
+			}
+			if (!remaining.length) patch.filePreviewShown = false;
 		}
-		const rightPanelTabs = tabs.filter((t) => t !== tab);
-		if (this.state.rightPanelTab !== tab) {
-			this.set({ rightPanelTabs, ...forget });
-			return;
+		if (tools.some((tab) => ids.has(tab))) {
+			const remaining = tools.filter((tab) => !ids.has(tab));
+			patch.rightPanelTabs = remaining;
+			if (tool !== "launcher" && ids.has(tool)) {
+				const index = tools.indexOf(tool);
+				const right = tools.find((tab, i) => i > index && !ids.has(tab));
+				patch.rightPanelTab = right ?? remaining.at(-1) ?? "launcher";
+				// The first file follows the last tool, but only when they share the strip.
+				const firstFile = (patch.filePreviews ?? files)[0];
+				if (!right && firstFile && this.state.filePreviewMode === "panel" && isRightPanelViewShown(this.state, tool)) {
+					patch.activeFilePreview = firstFile.id;
+					patch.filePreviewShown = true;
+				}
+			}
 		}
-		const next = rightPanelTabs[index];
-		const firstFile = this.state.filePreviewMode === "panel" ? this.state.filePreviews[0] : undefined;
-		const onScreen = this.state.filesPanel && !this.state.filePreviewShown;
-		this.set({
-			rightPanelTabs,
-			...forget,
-			rightPanelTab: next ?? rightPanelTabs[index - 1] ?? "launcher",
-			...(!next && firstFile && onScreen ? { activeFilePreview: firstFile.id, filePreviewShown: true } : {}),
-		});
+		if (Object.keys(patch).length) this.set(patch);
 	}
 
 	/** Show a subagent's conversation in the right-hand panel, in its own tab. */
@@ -3142,18 +3156,7 @@ export class PierStore {
 			}
 			return;
 		}
-		const index = tabs.findIndex((tab) => tab.id === id);
-		if (index < 0) return;
-		const filePreviews = tabs.filter((tab) => tab.id !== id);
-		const activeFilePreview =
-			this.state.activeFilePreview === id
-				? (filePreviews[index] ?? filePreviews[index - 1])?.id
-				: this.state.activeFilePreview;
-		this.set({
-			filePreviews,
-			activeFilePreview,
-			...(filePreviews.length ? {} : { filePreviewShown: false }),
-		});
+		this.closePanelTabs(new Set([id]));
 	}
 
 	setFilePreviewMode(mode: FilePreviewMode): void {

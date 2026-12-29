@@ -259,7 +259,8 @@ button.side-panel-new.active {
 		color 0.15s var(--ease);
 }
 
-.file-preview-tab:hover {
+.file-preview-tab:hover,
+.file-preview-tab[data-menu-open] {
 	background: var(--bg-hover);
 	color: var(--text-muted);
 }

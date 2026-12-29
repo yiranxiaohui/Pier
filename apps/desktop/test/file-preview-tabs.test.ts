@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { panelTabMenu, planTabClose } from "../src/components/PanelTabMenu.tsx";
 import type { Bridge } from "../src/lib/bridge.ts";
 import {
 	FILE_PREVIEW_MAX_WIDTH,
@@ -23,6 +24,106 @@ const newStore = () => new PierStore({ kind: "browser" } as Bridge);
 const paths = (store: PierStore) => store.getState().filePreviews.map((tab) => tab.path);
 const activePath = (store: PierStore) =>
 	store.getState().filePreviews.find((tab) => tab.id === store.getState().activeFilePreview)?.path;
+
+describe("right-hand panel tab menu", () => {
+	const setup = () => {
+		const store = newStore();
+		for (const path of ["a.png", "b.png", "c.png", "d.png"]) store.openFilePreview("w", path);
+		const [a = "", b = "", , d = ""] = store.getState().filePreviews.map((tab) => tab.id);
+		const action = (id: string, label: string, dirty: Record<string, boolean> = {}) => {
+			const { rightPanelTabs, filePreviews, filePreviewMode } = store.getState();
+			const tools = filePreviewMode === "modal" ? [] : rightPanelTabs;
+			const files = filePreviews.filter((tab) => tab.workspaceId === "w");
+			const entries = panelTabMenu(id, tools, files, dirty, (targets) => store.closePanelTabs(new Set(targets)));
+			const item = entries.find((entry) => entry && entry !== "separator" && entry.label === label);
+			if (!item || item === "separator") throw new Error(`Missing menu action: ${label}`);
+			return item;
+		};
+		return { store, a, b, d, action };
+	};
+
+	it.each([
+		["关闭此标签页", ["a.png", "c.png", "d.png"], "d.png"],
+		["关闭左侧标签页", ["b.png", "c.png", "d.png"], "d.png"],
+		["关闭右侧标签页", ["a.png", "b.png"], "b.png"],
+		["关闭其他标签页", ["b.png"], "b.png"],
+		["关闭全部标签页", [], undefined],
+	] as const)("applies %s relative to the clicked tab and updates the store once", (label, kept, active) => {
+		const { store, b, action } = setup();
+		const listener = vi.fn();
+		store.subscribe(listener);
+		const item = action(b, label);
+		expect(activePath(store)).toBe("d.png");
+		expect(item.disabled).toBeFalsy();
+		item.onSelect();
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(paths(store)).toEqual(kept);
+		expect(activePath(store)).toBe(active);
+		expect(store.getState().filePreviewShown).toBe(!!active);
+	});
+
+	it("disables empty ranges, counts targets and ignores a tab that disappeared", () => {
+		const { store, a, b, d, action } = setup();
+		expect(action(a, "关闭左侧标签页").disabled).toBe(true);
+		expect(action(a, "关闭右侧标签页").hint).toBe("3 个");
+		expect(action(d, "关闭右侧标签页").disabled).toBe(true);
+		action(a, "关闭其他标签页").onSelect();
+		for (const label of ["关闭其他标签页", "关闭左侧标签页", "关闭右侧标签页", "关闭未修改的文件"]) {
+			expect(action(a, label, { [a]: true }).disabled).toBe(true);
+		}
+		expect(panelTabMenu(b, [], store.getState().filePreviews, {}, vi.fn())).toEqual([]);
+	});
+
+	it("closes only unmodified file previews, keeping unsaved files and tools", () => {
+		const { store, a, b, d, action } = setup();
+		store.showRightPanel("files");
+		store.selectFilePreview(b);
+		const clean = action("files", "关闭未修改的文件", { [a]: true, [d]: true });
+		expect(clean.hint).toBe("2 个");
+		clean.onSelect();
+		expect(paths(store)).toEqual(["a.png", "d.png"]);
+		expect(activePath(store)).toBe("d.png");
+		expect(store.getState().rightPanelTabs).toEqual(["files"]);
+	});
+
+	it("queues only targeted edits, active first, and remembers where to return after confirmation", () => {
+		const { a, b, d } = setup();
+		const dirty = { [a]: true, [b]: true, [d]: true };
+		expect(planTabClose(["git", a, d], dirty, d, b)).toEqual({
+			close: new Set(["git"]),
+			confirm: [d, a],
+			restore: b,
+		});
+		expect(planTabClose([a], dirty, d, b)).toEqual({ close: new Set(), confirm: [a], restore: d });
+		expect(planTabClose([a, b], dirty, b, b).restore).toBeUndefined();
+	});
+
+	it("follows the strip across tools and files and forgets a closed subagent", () => {
+		const { store, b, action } = setup();
+		store.showRightPanel("git");
+		store.openSubagent("session", "agent");
+		store.showRightPanel("terminal");
+		action(b, "关闭左侧标签页").onSelect();
+		expect(store.getState()).toMatchObject({
+			rightPanelTabs: [],
+			rightPanelTab: "launcher",
+			subagentView: undefined,
+			filePreviewShown: true,
+		});
+		expect(paths(store)).toEqual(["b.png", "c.png", "d.png"]);
+		expect(activePath(store)).toBe("b.png");
+	});
+
+	it("limits closing all to the supplied tabs, even with same-name files in different workspaces", () => {
+		const { store, a, action } = setup();
+		store.showRightPanel("git");
+		store.setFilePreviewMode("modal");
+		store.openFilePreview("other", "a.png");
+		action(a, "关闭全部标签页").onSelect();
+		expect(store.getState().rightPanelTabs).toEqual(["git"]);
+		expect(store.getState().filePreviews).toMatchObject([{ workspaceId: "other", path: "a.png" }]);
+	});
+});
 
 describe("file preview tabs", () => {
 	it("opens each file once, after the tab on screen", () => {
