@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import xray from "../data/xray-releases.json" with { type: "json" };
 
 const exe = resolve(process.argv[2] ?? "");
 const expectedVersion = process.argv[3];
@@ -58,6 +59,7 @@ const child = spawn(exe, ["--watch-stdin", "--pier-dir", pierDir], {
 	env: {
 		...process.env,
 		PIER_PI_PATH: piPath,
+		PIER_XRAY_PATH: undefined,
 		PI_CODING_AGENT_DIR: join(root, "agent"),
 		PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
 	},
@@ -142,6 +144,7 @@ async function main() {
 	const info = await request("host.info", {});
 	if (info.piVersion !== piVersion) fail(`loaded pi ${info.piVersion || "(none)"}, expected ${piVersion}`);
 	if (info.piLoading) fail("host.info still reports piLoading after pi loaded");
+	await checkBundledXray(request);
 	const { workspace: ws } = await request("workspace.add", { path: workspace });
 	const { session } = await request("session.create", { workspaceId: ws.id, name: "smoke" });
 	await request("session.subscribe", { sessionId: session.id });
@@ -167,6 +170,29 @@ async function main() {
 	console.log(
 		`smoke OK: pier-host ${ready.version} (protocol ${ready.protocolVersion}, pi ${info.piVersion} from ${checked.pi.packageDir}, ${hello.host.platform}; p2p data channel in ${p2p.ms} ms)`,
 	);
+}
+
+/** A clean Host can validate an account binding without downloading Xray or reaching a provider. */
+async function checkBundledXray(request) {
+	const { installed, installable, bundledVersion } = await request("runtime.proxySources", {});
+	if (!installed || installable || bundledVersion !== xray.version) fail("Expected bundled Xray-core");
+	const dir = join(pierDir, "xray", "bundled", `${xray.version}-${process.platform}-${process.arch}`);
+	if (existsSync(dir)) fail("Xray was unpacked before selecting a node");
+	const { sources } = await request("runtime.updateProxySources", {
+		action: "import",
+		kind: "nodes",
+		name: "Smoke test",
+		input: "socks5://127.0.0.1:1080#Test",
+	});
+	const node = sources[0].nodes[0];
+	const { proxyNode } = await request("runtime.setAccountProxy", { runtime: "codex", proxy: `xray:${node.id}` });
+	if (proxyNode?.id !== node.id || !existsSync(join(dir, "LICENSE"))) fail("Embedded Xray binding failed");
+	const binary = join(dir, process.platform === "win32" ? "xray.exe" : "xray");
+	const version = execFileSync(binary, ["version"], { encoding: "utf8", timeout: 5000 });
+	if (!version.startsWith(`Xray ${xray.version} `)) fail("Wrong bundled Xray version");
+	await request("runtime.setAccountProxy", { runtime: "codex", proxy: null });
+	await request("runtime.updateProxySources", { action: "remove", id: sources[0].id });
+	console.log(`Bundled Xray-core ${xray.version} OK`);
 }
 
 /** Peer-to-peer paths need WebRTC (werift) to work inside the bundled binary. */

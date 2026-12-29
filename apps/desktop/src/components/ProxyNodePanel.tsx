@@ -107,7 +107,7 @@ export function ProxyNodePanel({
 				<IconNetwork size={16} />
 				<strong>{onPick ? "选择代理节点" : "代理节点"}</strong>
 				<span className={data.installed ? "mini-tag accent" : "mini-tag"}>
-					{data.installed ? "Xray 已安装" : "Xray 未安装"}
+					{data.bundledVersion ? `内置 Xray ${data.bundledVersion}` : data.installed ? "Xray 已安装" : "Xray 未安装"}
 				</span>
 				{!data.installed && data.installable ? (
 					<button type="button" disabled={blocked} onClick={() => void change({ action: "install" })}>

@@ -1,0 +1,29 @@
+{
+	"version": "26.12.22",
+	"targets": {
+		"linux-x64": {
+			"platform": "linux-64",
+			"sha256": "70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e"
+		},
+		"linux-arm64": {
+			"platform": "linux-arm64-v8a",
+			"sha256": "8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6"
+		},
+		"darwin-x64": {
+			"platform": "macos-64",
+			"sha256": "feb840618e02b5df981a920f19b00222c5ff939dfde8e56ac2f7b2cf5a91e6da"
+		},
+		"darwin-arm64": {
+			"platform": "macos-arm64-v8a",
+			"sha256": "c3557df4142391c5d10e9f05ef35bd7ed5ea0bb6e6d847eeb03ec350db2f130d"
+		},
+		"win32-x64": {
+			"platform": "windows-64",
+			"sha256": "911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d"
+		},
+		"win32-arm64": {
+			"platform": "windows-arm64-v8a",
+			"sha256": "7617ed02a0cbe8c1257d042b3adc0ce480df148fbd60dce72259341e606811db"
+		}
+	}
+}

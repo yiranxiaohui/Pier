@@ -12,6 +12,7 @@ import { z } from "zod";
 import { type ConfigStore, writePrivateFile } from "../config.ts";
 import type { ManagedSession } from "../managed-session.ts";
 import { nativeRuntime } from "../native-accounts.ts";
+import { embeddedXray } from "./embedded.ts";
 import { canInstallXray, installXray, readLimited, xrayExecutable } from "./install.ts";
 import { parseNodes, type StoredNode, StoredNodeSchema } from "./nodes.ts";
 import { checkNodes, ProxyRoute } from "./route.ts";
@@ -102,6 +103,7 @@ function matchNodes(old: StoredNode[], fresh: StoredNode[]) {
 export class XraySources {
 	private readonly file: string;
 	private readonly dir: string;
+	private readonly embedded;
 	private readonly routes = new Map<string, ProxyRoute>();
 	private readonly retained = new Map<ManagedSession, string>();
 	private readonly abort = new AbortController();
@@ -116,6 +118,7 @@ export class XraySources {
 	) {
 		this.file = join(pierDir, "proxy-sources.json");
 		this.dir = join(pierDir, "xray");
+		this.embedded = embeddedXray(this.dir);
 		if (existsSync(this.file)) {
 			try {
 				this.sources = SourcesSchema.parse(JSON.parse(readFileSync(this.file, "utf8")));
@@ -164,19 +167,32 @@ export class XraySources {
 		return undefined;
 	}
 
-	private binary() {
+	private get bundled() {
+		return process.env.PIER_XRAY_PATH ? undefined : this.embedded;
+	}
+
+	private async binary() {
+		return this.bundled?.prepare() ?? this.externalBinary();
+	}
+
+	private externalBinary() {
 		const executable = xrayExecutable(this.dir);
-		if (!executable)
-			throw new PierProtocolError("CONFLICT", "请先在「代理节点」安装 Xray，或在这台主机上设置 PIER_XRAY_PATH。");
-		return executable;
+		if (executable) return executable;
+		throw new PierProtocolError(
+			"CONFLICT",
+			process.env.PIER_XRAY_PATH
+				? "PIER_XRAY_PATH 指定的路径不可用，请检查可执行文件或取消该变量。"
+				: "请先在「代理节点」安装 Xray，或在这台主机上设置 PIER_XRAY_PATH。",
+		);
 	}
 
 	list(): ProxySources {
 		if (this.unreadable)
 			throw new PierProtocolError("CONFLICT", "无法读取主机的 proxy-sources.json，请检查文件后重启 Pier。");
 		return {
-			installed: !!xrayExecutable(this.dir),
-			installable: canInstallXray(),
+			installed: !!this.bundled || !!xrayExecutable(this.dir),
+			installable: !this.bundled && canInstallXray(),
+			bundledVersion: this.bundled?.version,
 			sources: this.sources.map(({ id, name, url, updatedAt, skipped, nodes }) => ({
 				id,
 				name,
@@ -194,7 +210,7 @@ export class XraySources {
 		try {
 			if (this.unreadable) return this.list();
 			if (change.action === "install") {
-				if (!xrayExecutable(this.dir)) await installXray(this.dir, this.abort.signal);
+				if (!this.bundled && !xrayExecutable(this.dir)) await installXray(this.dir, this.abort.signal);
 				return this.list();
 			}
 			const index = "id" in change ? this.sources.findIndex((s) => s.id === change.id) : -1;
@@ -217,7 +233,7 @@ export class XraySources {
 					matchNodes(old.nodes, nodes);
 					const bound = this.bound();
 					const active = nodes.filter((n) => bound.has(n.id));
-					if (active.length) await checkNodes(this.binary(), active);
+					if (active.length) await checkNodes(await this.binary(), active);
 					sources[index] = source;
 				} else sources.push(source);
 			}
@@ -249,7 +265,7 @@ export class XraySources {
 
 	private async open(node: StoredNode) {
 		if (this.routes.has(node.id)) return;
-		const route = new ProxyRoute(node, () => xrayExecutable(this.dir));
+		const route = new ProxyRoute(node, () => this.binary());
 		await route.open();
 		if (this.abort.signal.aborted || this.routes.has(node.id) || this.find(node.id) !== node) route.close();
 		else this.routes.set(node.id, route);
@@ -270,7 +286,7 @@ export class XraySources {
 			if (value?.startsWith("xray:")) {
 				const node = this.find(value.slice(5));
 				if (!node) throw new PierProtocolError("NOT_FOUND", "节点已移除，请重新选择。");
-				await checkNodes(this.binary(), [node]);
+				await checkNodes(await this.binary(), [node]);
 				await this.open(node);
 				if (this.find(node.id) !== node || this.changing || !this.routes.has(node.id))
 					throw new PierProtocolError("CONFLICT", "代理节点正在更新或已更改，请重新选择。");
@@ -295,7 +311,7 @@ export class XraySources {
 
 	resolve(value?: string) {
 		if (!value?.startsWith("xray:")) return value;
-		this.binary();
+		if (!this.bundled) this.externalBinary();
 		const url = this.routes.get(value.slice(5))?.url;
 		if (!url) throw new PierProtocolError("CONFLICT", "代理节点不可用，请在「账号管理」中重新选择。");
 		return url;

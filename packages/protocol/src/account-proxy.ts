@@ -62,6 +62,8 @@ export interface ProxyNode {
 export interface ProxySources {
 	installed: boolean;
 	installable: boolean;
+	/** Set when the Host uses its own offline core (1.99). */
+	bundledVersion?: string;
 	sources: {
 		id: string;
 		name: string;

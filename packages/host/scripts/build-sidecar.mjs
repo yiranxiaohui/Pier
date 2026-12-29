@@ -11,10 +11,11 @@
  * Usage: node scripts/build-sidecar.mjs [--outdir bin] [--target bun-linux-x64] [--name pier-host]
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { xrayAssets } from "./embed-xray.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..");
@@ -47,6 +48,12 @@ const bunArgs = [
 	exe,
 ];
 if (values.target) bunArgs.push("--target", values.target);
-execFileSync("bun", bunArgs, { stdio: "inherit", cwd: packageRoot });
+const staging = mkdtempSync(join(outdir, ".assets-"));
+try {
+	bunArgs.push(...xrayAssets(values.target, staging));
+	execFileSync("bun", bunArgs, { stdio: "inherit", cwd: packageRoot });
+} finally {
+	rmSync(staging, { recursive: true, force: true });
+}
 
 console.log(`Built ${exe}`);

@@ -59,14 +59,16 @@ class Worker {
 	private stopped = false;
 
 	constructor(
-		executable: string,
+		executable: () => Promise<string>,
 		node: StoredNode,
 		private readonly forget: () => void,
 	) {
 		this.ready = this.start(executable, node);
 	}
 
-	private async start(executable: string, node: StoredNode) {
+	private async start(prepare: () => Promise<string>, node: StoredNode) {
+		const executable = await prepare();
+		if (this.stopped) throw new Error("Stopped");
 		const reservation = createServer();
 		const port = await listen(reservation);
 		await new Promise<void>((resolve) => reservation.close(() => resolve()));
@@ -143,7 +145,7 @@ export class ProxyRoute {
 
 	constructor(
 		private node: StoredNode,
-		private readonly executable: () => string | undefined,
+		private readonly executable: () => Promise<string>,
 	) {}
 
 	async open() {
@@ -158,9 +160,7 @@ export class ProxyRoute {
 
 	private connect(socket: Socket) {
 		if (!this.current) {
-			const binary = this.executable();
-			if (!binary) return socket.destroy();
-			const worker = new Worker(binary, this.node, () => {
+			const worker = new Worker(this.executable, this.node, () => {
 				this.workers.delete(worker);
 				if (this.current === worker) this.current = undefined;
 			});

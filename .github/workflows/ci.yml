@@ -112,6 +112,10 @@ jobs:
       - name: Prepare sidecar
         run: bun run --filter @pier/desktop sidecar
 
+      - name: Smoke test the native Host and its bundled Xray
+        if: matrix.os != 'ubuntu-latest'
+        run: node packages/host/scripts/smoke-sidecar.mjs apps/desktop/src-tauri/binaries/pier-host-*
+
       - name: Build web UI
         run: bun run --filter @pier/desktop build:web
 

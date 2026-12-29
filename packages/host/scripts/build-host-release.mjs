@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { xrayAssets } from "./embed-xray.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const { values } = parseArgs({
@@ -43,6 +44,7 @@ try {
 			"--no-compile-autoload-bunfig",
 			// The Host loads the user's pi from disk; its packages resolve through package.json.
 			"--compile-autoload-package-json",
+			...xrayAssets(target, staging),
 			"--root",
 			staging,
 			"--target",

@@ -1,4 +1,4 @@
-# Pier 协议 v1.98
+# Pier 协议 v1.99
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -207,7 +207,7 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 |---|---|---|
 | `runtime.list` | `{}` | `{ runtimes: AgentRuntimeInfo[] }`；`AgentRuntimeInfo = { id, name, available, reason?, version?, executable?, capabilities, contextLimitDefault? }`。`contextLimitDefault`（1.64）是这个运行时新会话默认的上下文上限（见下文「上下文上限」），没有默认值时省略。`available` 表示能新建会话（CLI 已安装；登录状态在使用时才检查），不可用时 `reason` 说明原因。CLI 依次从 `PIER_CLAUDE_PATH` / `PIER_CODEX_PATH`、用户级公共安装（旧版 Pier 独立安装作为兼容回退）、`PATH` 与常见安装目录中查找 |
 | `runtime.installStatus`（1.32） | `{ runtime: "claude-code" \| "codex" \| "pi" \| "opencode", refresh?: boolean }` | `{ installation: AgentInstallationStatus, agent: AgentRuntimeInfo, autoUpdate?: boolean, installedVersion?: string, accountProxy?: string }`；`refresh: true` 重新运行版本探测，其余请求使用缓存。`autoUpdate`（1.56）为该主机上这个 Agent 的后台自动更新开关，默认开启；pi 与 OpenCode 自 1.73 起返回。`runtime: "pi"`（1.61）：`installedVersion` 是磁盘上已安装、但与 Host 已加载版本（`agent.version`）不同的 pi 版本，重启 Host 后生效 |
-| `runtime.proxySources`（1.98） | `{}` | 返回 `{ installed, installable, sources }`。每个来源包含 `{ id, name, updatedAt, refreshable, skipped, nodes }`，节点仅包含 `{ id, name, protocol }`。 |
+| `runtime.proxySources`（1.98） | `{}` | 返回 `{ installed, installable, bundledVersion?, sources }`。使用内置 Xray 时，Host 从 1.99 起返回 `bundledVersion`，同时 `installed=true`、`installable=false`，不需要调用安装操作。每个来源包含 `{ id, name, updatedAt, refreshable, skipped, nodes }`，节点仅包含 `{ id, name, protocol }`。 |
 | `runtime.updateProxySources`（1.98） | `{ action: "install" }`、`{ action: "import", kind: "subscription" \| "nodes", name, input }`、`{ action: "refresh" \| "remove", id }` | 安装已固定摘要的 Xray、导入订阅地址或节点文本、更新或移除来源。返回同 `runtime.proxySources`，广播两个 Agent 的 `runtime.changed`。远程审计仅记录操作类型。 |
 | `runtime.updateAccount`（1.95） | `{ runtime, change }` | 按主机和 Agent 管理官方账号。操作为 `{ action: "create", name, proxy? }`、`{ action: "edit", id, name, proxy }`（清空传 `null`）、`{ action: "default", id }` 或 `{ action: "remove", id }`。返回 `{ accounts }`，广播 `runtime.changed`。独立账号 ID 由主机生成。移除保留本地文件，有打开的会话时返回 `CONFLICT`。 |
 | `runtime.loginStart`（1.96） | `{ runtime, id }` | 启动所选账号的官方 CLI 登录。返回 `{ flowId, authorizeUrl, userCode? }`。本机由浏览器完成，远程 Codex 使用设备码，远程 Claude Code 须在打开授权页前在本机监听回调端口。 |

@@ -101,6 +101,8 @@ bun run build:sidecar --target bun-darwin-arm64  # 交叉编译
 packages/host/bin/pier-host --help
 ```
 
+桌面 sidecar 和 Linux 单文件构建都按目标架构嵌入 Xray-core。构建机需要 `curl` 和解压工具（Linux 使用 `unzip`，macOS 和 Windows 使用系统 `tar`）。首次构建从 [XTLS/Xray-core](https://github.com/XTLS/Xray-core/releases) 下载官方 ZIP，按 `packages/host/data/xray-releases.json` 校验 SHA-256。离线构建可以预先将对应的 `Xray-<platform>.zip` 放入 `packages/host/.tsbuild/xray/<version>/`，命中缓存时仍会校验。只打包可执行文件及许可证，目标机首次使用时由 Host 自行解压。直接运行 `bun run host` 时可以设置 `PIER_XRAY_PATH` 指向本地内核。
+
 ## 发版
 
 版本号统一由根 `package.json` 与各包的 `version` 决定（`packages/host/test/version.test.ts` 会校验它们与 `PIER_HOST_VERSION`、`pier-cli` 版本及 `CHANGELOG.md` 一致）。
