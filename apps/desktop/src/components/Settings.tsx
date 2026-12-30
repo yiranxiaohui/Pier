@@ -27,7 +27,7 @@ import {
 	useStore,
 } from "../lib/store.tsx";
 import { setThemePreference, type ThemePreference, useThemePreference } from "../lib/theme.ts";
-import { ACCOUNT_SERVICES, AccountManagement } from "./AccountManagement.tsx";
+import { AccountManagement } from "./AccountManagement.tsx";
 import { ClaudeSettings, CodexSettings, OpenCodeSettings } from "./AgentConfigPanel.tsx";
 import { IconClaudeCode, IconCodex, IconOpenCode, IconPi } from "./AgentIcons.tsx";
 import { ExtensionsSettings } from "./ExtensionsPanel.tsx";
@@ -50,7 +50,6 @@ import {
 	IconSettings,
 	IconSliders,
 	IconSparkles,
-	IconUser,
 	IconX,
 } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
@@ -65,9 +64,10 @@ import { SpeechSettings } from "./SpeechSettings.tsx";
 import { computerUpdateStatus, UpdateSettings, updatePending } from "./UpdatePanel.tsx";
 
 type IconComponent = ComponentType<{ size?: number; className?: string }>;
+type PreferenceSection = Exclude<SettingsSection, AccountSection>;
 
 interface SectionDef {
-	id: SettingsSection;
+	id: PreferenceSection;
 	label: string;
 	icon: IconComponent;
 	/** Extra words matched by the search box. */
@@ -159,19 +159,6 @@ const AGENT_PAGES: SectionDef[] = [
 
 const GROUPS: Array<{ title: string; items: SectionDef[] }> = [
 	{
-		title: "账号",
-		items: [
-			{
-				id: "codexAccounts",
-				label: "账号管理",
-				icon: IconUser,
-				keywords: "账号管理 账号 账户 登录",
-				online: true,
-				tabs: ACCOUNT_SERVICES,
-			},
-		],
-	},
-	{
 		title: "通用",
 		items: [
 			{
@@ -246,7 +233,7 @@ function matchingPage(item: SectionDef, q: string): SectionDef | undefined {
 	}
 	return undefined;
 }
-type PreferenceSection = Exclude<SettingsSection, AccountSection>;
+
 const PAGE_DESCRIPTIONS: Record<PreferenceSection, string> = {
 	general: "让 Pier 更合你的习惯，调整外观、文件预览、侧边栏排序、提示词建议、语音与启动方式。",
 	models: "为 pi 连接模型服务商，选择 pi 新会话的默认模型。",
@@ -1240,7 +1227,9 @@ export function SettingsPage({ section, footer }: { section: SettingsSection; fo
 		...group,
 		items: group.items.filter((item) => itemMatches(item, q)),
 	})).filter((group) => group.items.length);
-	const current = SECTIONS.find((item) => item.id === section) ?? GENERAL;
+	const current = isAccountSection(section)
+		? { id: section, online: true }
+		: (SECTIONS.find((item) => item.id === section) ?? GENERAL);
 	const nav = navItemOf(current.id) ?? GENERAL;
 	const tab = tabOf(nav, current.id);
 	const subtab = tabOf(tab, current.id);

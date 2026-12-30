@@ -13,37 +13,10 @@ import { CopyButton } from "./Markdown.tsx";
 import { NativeAccountList } from "./NativeAccountList.tsx";
 import { SettingRow, SettingsCard } from "./SettingsUi.tsx";
 
-/** Also feeds settings search. The original "account" destination always opens the API service. */
-export const ACCOUNT_SERVICES: Array<{
-	id: AccountSection;
-	label: string;
-	icon: typeof IconCodex;
-	keywords: string;
-	online: boolean;
-}> = [
-	{
-		online: true,
-		id: "codexAccounts",
-		label: "Codex",
-		icon: IconCodex,
-		keywords:
-			"Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy Xray 订阅 额度 剩余 重置 节点 SOCKS5 自动切换 备用 API",
-	},
-	{
-		online: true,
-		id: "claudeAccounts",
-		label: "Claude Code",
-		icon: IconClaudeCode,
-		keywords:
-			"Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy Xray 订阅 额度 剩余 重置 节点 SOCKS5 自动切换 备用 API",
-	},
-	{
-		online: true,
-		id: "account",
-		label: YUNLIAN_NAME,
-		icon: IconWallet,
-		keywords: "个人中心 云链 云链api API Key 注册 登录 余额 充值 分组 令牌 中转 yunlian",
-	},
+const ACCOUNT_SERVICES: Array<{ id: AccountSection; label: string; icon: typeof IconCodex }> = [
+	{ id: "codexAccounts", label: "Codex", icon: IconCodex },
+	{ id: "claudeAccounts", label: "Claude Code", icon: IconClaudeCode },
+	{ id: "account", label: YUNLIAN_NAME, icon: IconWallet },
 ];
 
 function useOfficialAccounts(runtime: NativeAgentRuntime) {

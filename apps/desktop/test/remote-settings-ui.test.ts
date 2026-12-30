@@ -242,10 +242,16 @@ describe("settings navigation", () => {
 		return renderToStaticMarkup(createElement(SettingsPage, { section }));
 	};
 
+	it("keeps account management out of the settings sidebar", () => {
+		const html = render("pi");
+		expect(html).toContain('settings-nav-group-title">通用<');
+		expect(html).not.toContain('settings-nav-group-title">账号<');
+		expect(html).not.toContain('settings-nav-label">账号管理<');
+		expect(html).not.toContain('settings-nav-label">个人中心<');
+	});
+
 	it("keeps pi's models and providers under Agent 配置 → pi instead of a navigation entry of their own", () => {
 		const html = render("models");
-		expect(html).toContain('settings-nav-label">账号管理<');
-		expect(html).not.toContain('settings-nav-label">个人中心<');
 		expect(html).not.toContain('settings-nav-label">模型与服务商<');
 		expect(html).toMatch(/settings-nav-item selected"[^>]*>.*?settings-nav-label">Agent 配置</);
 		expect(html).toMatch(/aria-selected="true" id="settings-tab-pi"/);
