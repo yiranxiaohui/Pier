@@ -1657,6 +1657,14 @@ export interface NativeAccount extends NativeAccountChoice {
 
 export type NativeLoginStatus = "official" | "other" | "signed-out" | "unknown";
 
+/** Account-wide subscription limits only. A missing window is unknown, never zero (1.102). */
+export interface NativeQuotaWindow {
+	remainingPercent: number;
+	windowMinutes?: number;
+	/** Unix time in milliseconds. */
+	resetsAt?: number;
+}
+
 export interface AgentInstallationResult {
 	accounts?: NativeAccount[];
 	/** Official account proxy on the selected Host, if configured (Claude Code and Codex, 1.94). */

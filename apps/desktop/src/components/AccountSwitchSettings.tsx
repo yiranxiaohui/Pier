@@ -8,11 +8,13 @@ import { SettingsCard, Switch } from "./SettingsUi.tsx";
 
 export function AccountSwitchSettings({
 	hostId,
+	supportsQuota,
 	runtime,
 	accounts,
 	api,
 }: {
 	hostId: string;
+	supportsQuota: boolean;
 	runtime: NativeAgentRuntime;
 	accounts: NativeAccount[];
 	api: AgentRuntimeInfo["accountApi"];
@@ -94,6 +96,7 @@ export function AccountSwitchSettings({
 					<h3>订阅账号优先级</h3>
 					<p>
 						新会话沿用默认账号。仅当选中的订阅账号明确报告额度耗尽且本轮未执行工具时，才按下方顺序接续。切换会保留原会话。
+						{supportsQuota && "优先使用有剩余额度的账号，跳过已用尽的账号。额度未知的账号排在备用 API 之前。"}
 					</p>
 					{!subscriptions.length ? <p>请先添加独立的官方账号。</p> : null}
 					{[...ordered, ...subscriptions.filter((a) => !ordered.includes(a.id)).map((a) => a.id)].map((id) => {

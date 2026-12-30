@@ -1,6 +1,7 @@
 import { type ChatState, localTimeZone, usageSince } from "@pier/chat-state";
 import type { PierClient } from "@pier/client";
 import type { AgentRuntimeInfo, NativeAgentRuntime, UsageStats } from "@pier/protocol";
+import { hostSpeaksMinor } from "./settings-target.ts";
 
 export function isAccountRuntime(runtime: string | undefined): runtime is NativeAgentRuntime {
 	return runtime === "codex" || runtime === "claude-code";
@@ -76,6 +77,25 @@ export function candidates(
 	const ids = order.filter((id) => id !== current && !blocked.has(id) && info.accounts?.some((a) => a.id === id));
 	if (!returning && policy.api && policy.api === info.accountApi?.id && current !== "host") ids.push("host");
 	return ids;
+}
+
+/** Prefer a confirmed balance in policy order. A failed probe must never cause a paid handoff. */
+export async function selectAccount(client: PierClient, runtime: NativeAgentRuntime, ids: string[]) {
+	let unconfirmed: string | undefined;
+	for (const id of ids) {
+		if (id === "host") return unconfirmed ?? id;
+		const { status } = await client.request("runtime.accountStatus", { runtime, id });
+		if (status === "unknown") throw new Error("无法确认备用订阅账号的登录状态，请手动检查账号。");
+		if (status !== "official") continue;
+		if (!hostSpeaksMinor(client.host, 102)) return id;
+		const quota = await client
+			.request("runtime.accountQuota", { runtime, id }, { timeoutMs: 15_000 })
+			.catch(() => undefined);
+		const active = quota?.windows.filter((w) => w.resetsAt === undefined || w.resetsAt > Date.now());
+		if (!active?.length) unconfirmed ??= id;
+		else if (active.every((w) => w.remainingPercent > 0)) return id;
+	}
+	return unconfirmed;
 }
 
 export function budgetCost(stats: UsageStats, ids: ReadonlySet<string>, runtime: NativeAgentRuntime) {

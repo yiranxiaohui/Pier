@@ -3,6 +3,7 @@ import type {
 	AgentRuntimeId,
 	AgentRuntimeInfo,
 	ModelInfo,
+	NativeQuotaWindow,
 	ThinkingLevel,
 	WorkspaceInfo,
 } from "@pier/protocol";
@@ -74,6 +75,8 @@ export interface AgentRuntime {
 	readonly capabilities: AgentRuntimeCapabilities;
 	/** Availability, version and capabilities. May probe the CLI (cached). */
 	info(refresh?: boolean): Promise<AgentRuntimeInfo>;
+	/** Read subscription windows without starting a conversation or submitting a prompt. */
+	accountQuota?(): Promise<NativeQuotaWindow[]>;
 	/** Sessions stored for the workspace. Unavailable runtimes return none. */
 	listSessions(workspace: WorkspaceInfo): Promise<StoredSession[]>;
 	create(options: ManagedSessionOptions): Promise<ManagedSession>;

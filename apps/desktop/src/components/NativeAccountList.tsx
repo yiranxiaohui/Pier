@@ -23,6 +23,7 @@ import {
 	IconTrash,
 } from "./Icons.tsx";
 import { CopyButton } from "./Markdown.tsx";
+import { NativeAccountQuota } from "./NativeAccountQuota.tsx";
 import { ProxyNodeCheck, useProxyNodeTests } from "./ProxyNodeCheck.tsx";
 import { ProxyNodePanel } from "./ProxyNodePanel.tsx";
 import { Select } from "./Select.tsx";
@@ -69,11 +70,17 @@ export function NativeAccountList({
 	const [busy, setBusy] = useState(false);
 	const [refresh, setRefresh] = useState(0);
 	const guided = hostSpeaksMinor(target.hostInfo, 96);
+	const supportsQuota = hostSpeaksMinor(target.hostInfo, 102);
 	const [statuses, setStatuses] = useState<Record<string, NativeLoginStatus>>({});
 	const [login, setLogin] = useState<{ id: string; prompt?: LoginPrompt; error?: string }>();
 	const pending = useRef<AbortController | undefined>(undefined);
 	const waiting = !!login && !login.error;
 	const disabled = busy || !target.online || waiting;
+	function refreshAccounts() {
+		// Unmount the old quota rows before even an immediate login check can resolve.
+		setStatuses({});
+		setRefresh((n) => n + 1);
+	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh after login or manual refresh.
 	useEffect(() => {
 		if (!target.online || !executable) return;
@@ -116,7 +123,7 @@ export function NativeAccountList({
 			await store.loginNativeAccount({ runtime, id }, controller.signal, (prompt) => setLogin({ id, prompt }));
 			if (!controller.signal.aborted) {
 				setLogin(undefined);
-				setRefresh((n) => n + 1);
+				refreshAccounts();
 			}
 		} catch (e) {
 			if (!controller.signal.aborted) setLogin({ id, error: e instanceof Error ? e.message : "登录失败，请重试。" });
@@ -412,9 +419,9 @@ export function NativeAccountList({
 					<button
 						type="button"
 						className="ghost icon"
-						title="刷新登录状态"
+						title={supportsQuota ? "刷新登录状态和订阅额度" : "刷新登录状态"}
 						disabled={disabled}
-						onClick={() => setRefresh((n) => n + 1)}
+						onClick={refreshAccounts}
 					>
 						<IconRefresh size={14} />
 					</button>
@@ -519,6 +526,9 @@ export function NativeAccountList({
 								</button>
 							</div>
 						</div>
+						{supportsQuota && target.online && executable && status === "official" && !current ? (
+							<NativeAccountQuota key={a.proxy} runtime={runtime} account={a} disabled={disabled} />
+						) : null}
 						{current ? (
 							<div className="profile-login" role="status">
 								{current.error ? (
@@ -579,9 +589,11 @@ export function NativeAccountList({
 						"安装后即可登录。"
 					)}
 					{guided ? null : "新增账号的登录与会话相互独立。"}
+					{executable && !supportsQuota && "更新所选电脑上的 Pier 后可查看订阅额度。"}
 					{accounts.some((a) => a.proxy || a.proxyNode) && (
 						<span className="profile-proxy-note">
-							账号代理用于官方 CLI 登录和订阅会话。浏览器授权和自定义 API 沿用各自的网络。更换节点后请关闭并重开会话。
+							账号代理用于官方 CLI 登录、额度查询和订阅会话。浏览器授权和自定义 API
+							沿用各自的网络。更换节点后请关闭并重开会话。
 						</span>
 					)}
 				</span>

@@ -26,6 +26,25 @@ function setup() {
 }
 
 describe("remote settings routing", () => {
+	it("limits concurrent account probes and drops queued reads when leaving the page", async () => {
+		const { store, local } = setup();
+		let finish!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		local.mockImplementation(async () => {
+			await ready;
+			return { windows: [{ remainingPercent: 55 }] };
+		});
+		const controller = new AbortController();
+		const reads = ["a", "b", "c", "d"].map((id) => store.nativeAccountQuota("codex", id, controller.signal));
+		const settled = Promise.allSettled(reads);
+		expect(local).toHaveBeenCalledTimes(3);
+		controller.abort();
+		finish();
+		expect((await settled).map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "rejected"]);
+		expect(local).toHaveBeenCalledTimes(3);
+	});
 	it("keeps a saved peer route when a check on its previous route replies late", async () => {
 		const { store, local } = setup();
 		const previous: AppUpdateStatus = {

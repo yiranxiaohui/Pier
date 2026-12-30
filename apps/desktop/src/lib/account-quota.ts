@@ -19,7 +19,7 @@ export interface AccountQuota {
 	title: string;
 }
 
-function levelOf(percent: number): QuotaLevel {
+export function levelOf(percent: number): QuotaLevel {
 	if (percent >= 60) return "full";
 	if (percent >= 30) return "half";
 	if (percent >= 10) return "low";

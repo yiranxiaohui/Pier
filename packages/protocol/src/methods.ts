@@ -70,6 +70,7 @@ import {
 	type NativeAccount,
 	NativeAgentRuntimeSchema,
 	type NativeLoginStatus,
+	type NativeQuotaWindow,
 	type NewApiAuthorizeResult,
 	type NewApiAuthorizeStart,
 	type NewApiLoginResult,
@@ -602,6 +603,8 @@ export const MethodParamsSchemas = {
 	"runtime.loginCallback": z.object({ flowId: z.uuid(), query: z.string().max(8000) }),
 	"runtime.loginCancel": z.object({ flowId: z.uuid() }),
 	"runtime.accountStatus": z.object({ runtime: NativeAgentRuntimeSchema, id: NativeAccountId }),
+	/** Query the selected account separately from the fast, local login check (1.102). */
+	"runtime.accountQuota": z.strictObject({ runtime: NativeAgentRuntimeSchema, id: NativeAccountId }),
 	/** Per-host proxy for native subscription sessions. Null removes the override (1.94). */
 	"runtime.setAccountProxy": z.object({
 		runtime: NativeAgentRuntimeSchema,
@@ -1338,6 +1341,7 @@ export interface MethodResults {
 	"runtime.loginCallback": LoopbackCallbackPage;
 	"runtime.loginCancel": { cancelled: boolean };
 	"runtime.accountStatus": { status: NativeLoginStatus };
+	"runtime.accountQuota": { windows: NativeQuotaWindow[] };
 	"runtime.setAccountProxy": { proxy: string | null; proxyNode?: ProxyNode };
 	"runtime.proxySources": ProxySources;
 	"runtime.testProxyNode": ProxyNodeTest;

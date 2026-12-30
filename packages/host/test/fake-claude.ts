@@ -47,6 +47,7 @@ export class FakeClaude {
 	readonly sessions = new Map<string, FakeSession>();
 	readonly options: Json[] = [];
 	readonly calls: string[] = [];
+	readUsage: (options: { skipBehaviors?: boolean }) => Promise<Json> = async () => ({ rate_limits_available: false });
 	/** Task ids passed to `stopTask`. */
 	readonly stoppedTasks: string[] = [];
 	/** `modelUsage` of each successful result. */
@@ -314,6 +315,7 @@ export class FakeClaude {
 			},
 			supportedCommands: async () => [{ name: "review", description: "Review code", argumentHint: "" }],
 			initializationResult: async () => ({ commands: [], models: [], agents: [] }),
+			usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: this.readUsage,
 			close: () => {
 				this.closes++;
 				if (this.closeDelay) void this.closeDelay.then(() => output.close());

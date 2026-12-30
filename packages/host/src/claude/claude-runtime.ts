@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { SDKControlInitializeResponse, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
 	type AgentRuntimeInfo,
+	accountProxyEnv,
 	handoffDisplayText,
 	type ModelInfo,
 	PierProtocolError,
@@ -16,6 +17,7 @@ import type { ManagedSession, ManagedSessionOptions } from "../managed-session.t
 import { profileEnv } from "../native-accounts.ts";
 import { claudeProjectDirName, claudeTranscript } from "../native-handoff/claude.ts";
 import type { ImportConversation } from "../native-handoff/conversation.ts";
+import { claudeQuota, quotaTimeout } from "../native-quota.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import { InputQueue } from "../runtimes/input-queue.ts";
 import { AgentInstaller } from "../runtimes/installation.ts";
@@ -198,6 +200,40 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 			// No projects yet.
 		}
 		return direct;
+	}
+
+	/** Only the SDK control channel is used. The input stream never receives a user message. */
+	async accountQuota() {
+		const executable = this.executable();
+		if (!executable) return [];
+		const sdk = await this.sdk();
+		const proxy = this.options.accountProxy?.();
+		const overrides = proxy ? accountProxyEnv(proxy) : undefined;
+		const input = new InputQueue<SDKUserMessage>();
+		const query = sdk.query({
+			prompt: input,
+			options: {
+				cwd: homedir(),
+				pathToClaudeCodeExecutable: executable,
+				persistSession: false,
+				settingSources: [],
+				strictMcpConfig: true,
+				tools: [],
+				settings: { disableAllHooks: true, ...(overrides ? { env: overrides } : {}) },
+				env: { ...(this.accountEnv() ?? process.env), ...overrides },
+			},
+		});
+		const read = async () => {
+			await query.initializationResult();
+			const result = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+			return claudeQuota(result);
+		};
+		try {
+			return await quotaTimeout(read());
+		} finally {
+			input.close();
+			query.close();
+		}
 	}
 
 	async info(refresh = false): Promise<AgentRuntimeInfo> {

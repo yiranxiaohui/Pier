@@ -582,6 +582,11 @@ const handlers = {
 	},
 	"model/list": () => ({ data: MODELS, nextCursor: null }),
 	"account/read": () => ({ account: { type: config().accountType ?? "chatgpt" } }),
+	"account/rateLimits/read": () => {
+		const entry = config().quotas?.[process.env.CODEX_HOME];
+		if (!entry || entry.proxy !== process.env.HTTPS_PROXY) throw new Error("private quota error");
+		return { rateLimits: entry.limits, privateField: "must not cross RPC" };
+	},
 	"fake/accountHome": () => process.env.CODEX_HOME,
 	"fake/network": () => ({ proxy: process.env.HTTPS_PROXY, bypass: process.env.NO_PROXY }),
 	"config/read": () => ({ config: { model: null, model_provider: null, model_providers: {}, ...config() } }),

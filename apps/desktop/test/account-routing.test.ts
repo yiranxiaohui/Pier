@@ -1,5 +1,6 @@
 import type { ChatController } from "@pier/chat-state";
-import type { AgentRuntimeInfo, NativeAgentRuntime, UsageStats } from "@pier/protocol";
+import type { PierClient } from "@pier/client";
+import type { AgentRuntimeInfo, NativeAgentRuntime, NativeQuotaWindow, UsageStats } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	autoSession,
@@ -9,6 +10,7 @@ import {
 	readPolicy,
 	rememberAutoSession,
 	savePolicy,
+	selectAccount,
 } from "../src/lib/account-routing.ts";
 import { AccountTransfers } from "../src/lib/account-transfers.ts";
 import type { PierStore } from "../src/lib/store.tsx";
@@ -37,9 +39,15 @@ function setup(runtime: NativeAgentRuntime = "codex", current = "first") {
 	const send = vi.fn(async () => true);
 	const c = { chat, send, workspaceId: "ws", sessionId: "sid" } as unknown as ChatController;
 	const state = { selectedSessionId: "sid" };
-	const request = vi.fn(async (method: string, params: { accountId?: string }) => {
+	const limits = new Map<string, NativeQuotaWindow[]>();
+	const request = vi.fn(async (method: string, params: { accountId?: string; id?: string }) => {
 		if (method === "runtime.list") return { runtimes: [info] };
 		if (method === "runtime.accountStatus") return { status: "official" };
+		if (method === "runtime.accountQuota") {
+			const windows = limits.get(params.id ?? "");
+			if (!windows) throw new Error("quota unavailable");
+			return { windows };
+		}
 		if (method === "session.handoff")
 			return {
 				session: { ...session, id: "next", accountId: params.accountId === "host" ? undefined : params.accountId },
@@ -60,7 +68,7 @@ function setup(runtime: NativeAgentRuntime = "codex", current = "first") {
 	} as unknown as PierStore;
 	const open = vi.fn();
 	const transfer = new AccountTransfers(store, open);
-	return { key, c, chat, open, request, send, transfer, info, client, state, toast };
+	return { key, c, chat, open, request, send, transfer, info, client, state, toast, limits };
 }
 
 beforeEach(() => {
@@ -76,6 +84,42 @@ afterEach(() => {
 });
 
 describe("account switching in a live conversation", () => {
+	it("prefers a known balance, keeps unknown subscriptions ahead of API and respects old Hosts", async () => {
+		const { client, limits, request } = setup();
+		const select = () => selectAccount(client as unknown as PierClient, "codex", ["first", "second", "host"]);
+		expect(await select()).toBe("first");
+		expect(request).not.toHaveBeenCalledWith("runtime.accountQuota", expect.anything(), expect.anything());
+		client.host.protocolVersion = "1.102";
+		limits.set("second", [{ remainingPercent: 50 }]);
+		expect(await select()).toBe("second");
+		limits.set("first", [{ remainingPercent: 1 }]);
+		expect(await select()).toBe("first");
+		limits.set("first", [{ remainingPercent: 0, resetsAt: Date.now() - 1000 }]);
+		limits.set("second", [{ remainingPercent: 0 }]);
+		expect(await select()).toBe("first");
+		limits.clear();
+		expect(await select()).toBe("first");
+	});
+	it("skips a backup exhausted in just one window without implicitly enabling a paid API", async () => {
+		const { client, limits, key, transfer, c, request, toast, open } = setup("claude-code");
+		client.host.protocolVersion = "1.102";
+		limits.set("second", [{ remainingPercent: 90 }, { remainingPercent: 0, resetsAt: Date.now() + 60000 }]);
+		savePolicy(key, { ...policy, api: undefined });
+		await transfer.send(c, draft.text, [], "auto", draft);
+		transfer.settled(c, true);
+		await vi.waitFor(() =>
+			expect(toast).toHaveBeenCalledWith("warning", expect.stringContaining("没有可用的备用账号")),
+		);
+		expect(open).not.toHaveBeenCalled();
+		savePolicy(key, policy);
+		await transfer.send(c, draft.text, [], "auto", draft);
+		transfer.settled(c, true);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+		expect(request).toHaveBeenCalledWith(
+			"session.handoff",
+			expect.objectContaining({ accountId: "host", expectedApi: api }),
+		);
+	});
 	it.each(["codex", "claude-code"] as const)(
 		"moves a %s draft without sending and preserves the source",
 		async (runtime) => {

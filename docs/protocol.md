@@ -1,4 +1,4 @@
-# Pier 协议 v1.101
+# Pier 协议 v1.102
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -216,6 +216,7 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 | `runtime.loginCallback`（1.96） | `{ flowId, query }` | 仅限发起远程 Claude 登录的连接。校验 state 后将回调交给原 CLI，返回 `LoopbackCallbackPage`。 |
 | `runtime.loginCancel`（1.96） | `{ flowId }` | 终止当前连接的待授权进程，返回 `{ cancelled }`。 |
 | `runtime.accountStatus`（1.95） | `{ runtime, id }` | 返回 `{ status }`，状态为 `official`、`other`、`signed-out` 或 `unknown`。不传输 CLI 原始输出或登录凭据。 |
+| `runtime.accountQuota`（1.102） | `{ runtime, id }` | 查询 `codex` 或 `claude-code` 的指定订阅账号（`host` 或独立账号 UUID）。返回 `{ windows: [{ remainingPercent, windowMinutes?, resetsAt? }] }`。剩余百分比为 0–100，周期单位为分钟，重置时间为 Unix 毫秒。只返回账号通用额度，空数组表示未提供有效数据。Host 使用该账号的官方 CLI 和代理，不发送提示词，不传回原始响应。 |
 | `runtime.setAccountProxy`（1.94） | `{ runtime: "claude-code" \| "codex", proxy: string \| null }` | 返回 `{ proxy: string \| null, proxyNode?: ProxyNode }`。按主机和 Agent 保存官方账号代理地址（HTTP 或 HTTPS，不含凭据、路径、查询或片段）或节点引用（1.98），`null` 清除。变更时广播 `runtime.changed`。已配置的地址通过 `runtime.installStatus` 和 `runtime.install` 的 `accountProxy` 返回。远程操作的审计记录仅包含 Agent 和启用状态。 |
 | `runtime.setAutoUpdate`（1.56） | `{ runtime: "claude-code" \| "codex" \| "pi" \| "opencode", enabled: boolean }` | `{ enabled }`；保存开关并广播 `runtime.changed`；`pi` 与 `opencode` 需要 1.73。关闭时取消正在进行的后台检查或下载，已开始运行的 `pi update` 不中断。已配对设备可设置，远程操作记入审计日志 |
 | `suggestions.get`（1.76） | `{}` | `{ enabled }`；这台电脑上的会话是否在每轮回复后预测用户的下一条消息（`session.suggestion`），默认关闭 |

@@ -808,6 +808,7 @@ export class PierStore {
 	private readonly listeners = new Set<() => void>();
 	/** One client per computer: this one's Pier Host, and each paired computer through it. */
 	private readonly clients = new Map<string, PierClient>();
+	private readonly quotaReads = new Set<Promise<MethodResult<"runtime.accountQuota">>>();
 	private directoryPickerResolve: ((path: string | null) => void) | undefined;
 	private clientKey: string | undefined;
 	private localUrl: string | undefined;
@@ -2487,6 +2488,22 @@ export class PierStore {
 		const client = this.settingsClient;
 		if (!client) throw this.settingsOffline();
 		return (await client.request("runtime.accountStatus", { runtime, id })).status;
+	}
+
+	async nativeAccountQuota(runtime: MethodParams<"runtime.accountQuota">["runtime"], id: string, signal: AbortSignal) {
+		const client = this.settingsClient;
+		if (!client) throw this.settingsOffline();
+		// Each read launches a CLI. Discard queued rows if the user switches computers or closes settings.
+		while (this.quotaReads.size >= 3 && !signal.aborted) await Promise.race(this.quotaReads).catch(() => {});
+		signal.throwIfAborted();
+		if (client !== this.settingsClient) throw this.settingsOffline();
+		const request = client.request("runtime.accountQuota", { runtime, id }, { timeoutMs: 15_000 });
+		this.quotaReads.add(request);
+		try {
+			return (await request).windows;
+		} finally {
+			this.quotaReads.delete(request);
+		}
 	}
 
 	async proxySources() {

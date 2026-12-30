@@ -14,6 +14,7 @@ import {
 import type { ManagedSession, ManagedSessionOptions } from "../managed-session.ts";
 import { codexRollout, rolloutName, uuidv7 } from "../native-handoff/codex.ts";
 import type { ImportConversation } from "../native-handoff/conversation.ts";
+import { type CodexRateLimits, codexQuota, quotaTimeout } from "../native-quota.ts";
 import { findExecutable, probeVersion } from "../runtimes/executable.ts";
 import { AgentInstaller } from "../runtimes/installation.ts";
 import type { AgentRuntime, ForkResult, SessionPreview, StoredSession, UsageRecord } from "../runtimes/types.ts";
@@ -214,6 +215,35 @@ export class CodexRuntime implements AgentRuntime {
 		// A signed-out or unrecognized account may acquire a ChatGPT login while the server lives.
 		// Only an explicit API key should opt this OpenAI process out of its configured proxy.
 		return account?.type === "apiKey" ? this.server() : candidate;
+	}
+
+	/** A fresh app server sees a new login even when an older thread is still running. */
+	async accountQuota() {
+		const executable = this.executable();
+		if (!executable) return [];
+		const proxy = this.options.accountProxy?.();
+		const env = this.options.env ?? process.env;
+		const server = new CodexAppServer({
+			executable,
+			args: this.options.args,
+			env: proxy ? { ...env, ...accountProxyEnv(proxy) } : env,
+			cwd: homedir(),
+			clientName: "pier",
+			clientVersion: this.options.clientVersion ?? "0.0.0",
+			requestTimeoutMs: 10_000,
+		});
+		const read = async () => {
+			const { account } = await server.request<{ account: { type: string } | null }>("account/read", {
+				refreshToken: false,
+			});
+			if (account?.type !== "chatgpt") return [];
+			return codexQuota(await server.request<CodexRateLimits>("account/rateLimits/read", undefined));
+		};
+		try {
+			return await quotaTimeout(read());
+		} finally {
+			await server.close();
+		}
 	}
 
 	async info(refresh = false): Promise<AgentRuntimeInfo> {

@@ -2121,6 +2121,15 @@ export class PierHost implements RequestHandler {
 				const account = this.accounts.forLogin(runtime, id);
 				return { status: executable ? await loginStatus(runtime, executable, account) : ("unknown" as const) };
 			},
+			"runtime.accountQuota": async (_ctx, { runtime, id }) => {
+				const agent = this.pool.accountRuntime(runtime, id);
+				try {
+					return { windows: (await agent.accountQuota?.()) ?? [] };
+				} catch {
+					// CLI errors and stderr can contain private account or proxy details.
+					throw new PierProtocolError("INTERNAL", "暂时无法获取订阅额度，请检查网络或更新 Agent 后重试。");
+				}
+			},
 			"runtime.setAccountProxy": (_ctx, params) => {
 				const { runtime } = params;
 				const agent = this.pool.runtime(runtime);

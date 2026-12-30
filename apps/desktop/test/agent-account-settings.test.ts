@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AgentAccountSettings } from "../src/components/AgentAccountSettings.tsx";
 import { NativeAccountList } from "../src/components/NativeAccountList.tsx";
+import { QuotaWindow } from "../src/components/NativeAccountQuota.tsx";
 import { ProxyNodeCheck } from "../src/components/ProxyNodeCheck.tsx";
 
 const host = vi.hoisted(() => ({ platform: "win32", protocolVersion: "1.96" }));
@@ -23,6 +24,36 @@ function render(runtime: "codex" | "claude-code", executable?: string, proxy?: s
 }
 
 describe("native agent account settings", () => {
+	it("shows actual subscription windows and never rounds a positive balance to zero", () => {
+		const now = new Date(2026, 11, 30, 10).getTime();
+		const renderWindow = (minutes: number, remainingPercent: number, resetsAt?: number) =>
+			renderToStaticMarkup(
+				createElement(QuotaWindow, { now, window: { windowMinutes: minutes, remainingPercent, resetsAt } }),
+			);
+		expect(renderWindow(300, 0.4, now + 3600000)).toMatch(/5 小时.*剩余 &lt;1%.*今天 11:00 重置/);
+		expect(renderWindow(10080, 0)).toMatch(/data-quota="empty".*每周.*剩余 0%/);
+		expect(renderWindow(15, 85)).toMatch(/15 分钟.*剩余 85%.*width:85%/);
+		expect(renderWindow(300, 0, now)).toContain("已到重置时间");
+		expect(renderWindow(300, 0, now)).not.toContain("剩余 0%");
+	});
+
+	it.each(["1.101", "1.102"])("only offers quota refresh on a capable Host (%s)", (version) => {
+		host.protocolVersion = version;
+		try {
+			const html = renderToStaticMarkup(
+				createElement(NativeAccountList, {
+					runtime: "codex",
+					executable: "codex",
+					accounts: [{ id: "host", name: "主机配置", isDefault: true }],
+					onSaved: vi.fn(),
+				}),
+			);
+			expect(html.includes("刷新登录状态和订阅额度")).toBe(version === "1.102");
+			expect(html.includes("更新所选电脑上的 Pier 后可查看订阅额度")).toBe(version === "1.101");
+		} finally {
+			host.protocolVersion = "1.96";
+		}
+	});
 	it.each(["codex", "claude-code"] as const)(
 		"shows the remote %s account list with guided login and per-account proxies",
 		(runtime) => {

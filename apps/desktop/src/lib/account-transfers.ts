@@ -11,6 +11,7 @@ import {
 	readPolicy,
 	rememberAutoSession,
 	type SwitchPolicy,
+	selectAccount,
 	switchReady,
 	targetName,
 } from "./account-routing.ts";
@@ -156,14 +157,9 @@ export class AccountTransfers {
 		if (!returning) blocked.add(current);
 		const info = (await client.request("runtime.list", {})).runtimes.find((r) => r.id === runtime);
 		if (!info) return false;
-		for (const id of candidates(policy, info, current, blocked, returning)) {
-			if (id === "host") {
-				await checkBudget(client, key, runtime, policy.budget);
-			} else {
-				const { status } = await client.request("runtime.accountStatus", { runtime, id });
-				if (status === "unknown") throw new Error("无法确认备用订阅账号的登录状态，请手动检查账号。");
-				if (status !== "official") continue;
-			}
+		const id = await selectAccount(client, runtime, candidates(policy, info, current, blocked, returning));
+		if (id) {
+			if (id === "host") await checkBudget(client, key, runtime, policy.budget);
 			if (c.chat.seq !== startSeq) return false;
 			delete cooldown[id];
 			return this.transfer(

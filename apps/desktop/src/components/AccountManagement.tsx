@@ -26,14 +26,16 @@ export const ACCOUNT_SERVICES: Array<{
 		id: "codexAccounts",
 		label: "Codex",
 		icon: IconCodex,
-		keywords: "Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy Xray 订阅 节点 SOCKS5 自动切换 备用 API",
+		keywords:
+			"Codex ChatGPT OpenAI 官方账号 登录 默认账号 代理 proxy Xray 订阅 额度 剩余 重置 节点 SOCKS5 自动切换 备用 API",
 	},
 	{
 		online: true,
 		id: "claudeAccounts",
 		label: "Claude Code",
 		icon: IconClaudeCode,
-		keywords: "Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy Xray 订阅 节点 SOCKS5 自动切换 备用 API",
+		keywords:
+			"Claude Code Anthropic 官方账号 登录 默认账号 代理 proxy Xray 订阅 额度 剩余 重置 节点 SOCKS5 自动切换 备用 API",
 	},
 	{
 		online: true,
@@ -156,6 +158,7 @@ function OfficialAccounts({ source }: { source: ReturnType<typeof useOfficialAcc
 			{data.accounts && target.hostInfo && hostSpeaksMinor(target.hostInfo, 97) ? (
 				<AccountSwitchSettings
 					hostId={target.hostInfo.hostId}
+					supportsQuota={hostSpeaksMinor(target.hostInfo, 102)}
 					runtime={runtime}
 					accounts={data.accounts}
 					api={data.agent.accountApi}
@@ -202,7 +205,7 @@ export function AccountManagement({
 					<header className="account-heading">
 						<div>
 							<h1 className="settings-title">账号管理</h1>
-							<p className="settings-subtitle">为官方账号设置独立代理，或通过云链API 接入模型。</p>
+							<p className="settings-subtitle">查看订阅额度、设置账号代理，或通过云链API 接入模型。</p>
 						</div>
 						{hostControls}
 					</header>
