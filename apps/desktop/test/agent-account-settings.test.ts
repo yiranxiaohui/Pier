@@ -5,8 +5,10 @@ import { AgentAccountSettings } from "../src/components/AgentAccountSettings.tsx
 import { NativeAccountList } from "../src/components/NativeAccountList.tsx";
 import { QuotaWindow } from "../src/components/NativeAccountQuota.tsx";
 import { ProxyNodeCheck } from "../src/components/ProxyNodeCheck.tsx";
+import { updateAvailability } from "../src/lib/account-availability.ts";
+import { policyKey, savePolicy } from "../src/lib/account-routing.ts";
 
-const host = vi.hoisted(() => ({ platform: "win32", protocolVersion: "1.96" }));
+const host = vi.hoisted(() => ({ platform: "win32", protocolVersion: "1.96", hostId: "" }));
 
 vi.mock("../src/lib/store.tsx", () => ({
 	useStore: () => ({}),
@@ -24,6 +26,37 @@ function render(runtime: "codex" | "claude-code", executable?: string, proxy?: s
 }
 
 describe("native agent account settings", () => {
+	it("keeps the host separate and displays subscription priority and the next recheck", () => {
+		host.hostId = "test-peer";
+		host.protocolVersion = "1.102";
+		const values = new Map<string, string>();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => values.set(key, value),
+		});
+		try {
+			const key = policyKey(host.hostId, "codex");
+			savePolicy(key, { order: ["b", "a"], autoRecover: true, retryMinutes: 0 });
+			updateAvailability(key, "b", [{ remainingPercent: 0, resetsAt: Date.now() + 300000 }]);
+			const html = renderToStaticMarkup(
+				createElement(NativeAccountList, {
+					runtime: "codex",
+					executable: "codex",
+					onSaved: vi.fn(),
+					accounts: [
+						{ id: "host", name: "主机配置", isDefault: false },
+						{ id: "a", name: "工作账号", isDefault: true, directory: "/a" },
+						{ id: "b", name: "个人账号", isDefault: false, directory: "/b" },
+					],
+				}),
+			);
+			expect(html).toMatch(/主机配置.*个人账号.*优先级 1.*已自动禁用.*复查.*工作账号.*优先级 2/);
+		} finally {
+			host.hostId = "";
+			host.protocolVersion = "1.96";
+			vi.unstubAllGlobals();
+		}
+	});
 	it("shows actual subscription windows and never rounds a positive balance to zero", () => {
 		const now = new Date(2026, 11, 30, 10).getTime();
 		const renderWindow = (minutes: number, remainingPercent: number, resetsAt?: number) =>

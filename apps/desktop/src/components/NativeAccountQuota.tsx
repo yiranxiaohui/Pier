@@ -1,5 +1,5 @@
 import type { NativeAccount, NativeAgentRuntime, NativeQuotaWindow } from "@pier/protocol";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { levelOf } from "../lib/account-quota.ts";
 import { useStore } from "../lib/store.tsx";
 import { IconLoader, IconRefresh } from "./Icons.tsx";
@@ -56,15 +56,32 @@ export function NativeAccountQuota({
 	runtime,
 	account,
 	disabled,
+	checkAt,
 }: {
 	runtime: NativeAgentRuntime;
 	account: NativeAccount;
 	disabled: boolean;
+	checkAt?: number;
 }) {
 	const store = useStore();
 	const [reading, setReading] = useState<Reading>("loading");
 	const [refresh, setRefresh] = useState(0);
 	const [now, setNow] = useState(Date.now);
+	const previousCheck = useRef(checkAt);
+	useEffect(() => {
+		const restored = previousCheck.current && !checkAt;
+		previousCheck.current = checkAt;
+		const stale =
+			reading === "failed" ||
+			(typeof reading === "object" &&
+				(!reading.windows.length || reading.windows.some((w) => w.remainingPercent === 0)));
+		if (restored && stale) setRefresh((n) => n + 1);
+		if (!checkAt || checkAt <= Date.now()) return;
+		const delay = checkAt - Date.now() + 500;
+		if (delay > 2_147_483_647) return;
+		const timer = setTimeout(() => setRefresh((n) => n + 1), delay);
+		return () => clearTimeout(timer);
+	}, [checkAt, reading]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the refresh button requests a fresh reading.
 	useEffect(() => {
 		const controller = new AbortController();

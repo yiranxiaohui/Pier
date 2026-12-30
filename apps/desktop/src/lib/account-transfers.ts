@@ -1,6 +1,7 @@
 import { type ChatController, hasConversation } from "@pier/chat-state";
 import type { PierClient } from "@pier/client";
 import type { AgentRuntimeInfo, ImageInput, NativeAgentRuntime, SessionSummary } from "@pier/protocol";
+import { accountPause, updateAvailability } from "./account-availability.ts";
 import {
 	type AutoSession,
 	autoSession,
@@ -8,7 +9,9 @@ import {
 	checkBudget,
 	isAccountRuntime,
 	policyKey,
+	readAccountQuota,
 	readPolicy,
+	recoveryPolicy,
 	rememberAutoSession,
 	type SwitchPolicy,
 	selectAccount,
@@ -85,14 +88,48 @@ export class AccountTransfers {
 		try {
 			if (this.switching.has(session.id)) throw new Error("正在切换账号，请稍后发送。");
 			if (mode === "auto" && this.active(c)) {
+				const seq = c.chat.seq;
+				const recovery = recoveryPolicy(client, runtime);
+				const current = session.accountId;
+				const managed = current && recovery?.policy.order.includes(current);
+				const pause = managed && current && accountPause(key, current);
+				if (pause && current) {
+					if (pause.checkAt <= Date.now()) await readAccountQuota(client, runtime, current).catch(() => {});
+					if (accountPause(key, current)) {
+						if (
+							policy &&
+							!this.store.findSession(session.id)?.pendingHandoff &&
+							(await this.automatic(c, ctx, policy, run ?? { cooldown: {} }, "paused", draft))
+						)
+							return true;
+						throw new Error("当前账号已自动禁用，额度恢复后可继续。请手动选择其他账号。");
+					}
+				}
+				const rank = current ? recovery?.policy.order.indexOf(current) : undefined;
+				const retryRecovered =
+					run &&
+					recovery &&
+					(managed || run.api) &&
+					recovery.policy.order
+						.slice(0, rank)
+						.some((id) => Object.hasOwn(run.cooldown, id) && (accountPause(key, id)?.checkAt ?? 0) <= Date.now());
 				if (
 					run &&
-					policy?.retryMinutes &&
+					policy &&
 					!this.store.findSession(session.id)?.pendingHandoff &&
-					Object.values(run.cooldown).some((t) => t <= Date.now())
+					(retryRecovered ||
+						(!recovery && policy.retryMinutes && Object.values(run.cooldown).some((t) => t <= Date.now())))
 				) {
-					if (await this.automatic(c, ctx, policy, run, true, draft)) return true;
+					if (await this.automatic(c, ctx, policy, run, "retry", draft)) return true;
 				}
+				if (
+					recovery &&
+					(!this.active(c) ||
+						c.chat.seq !== seq ||
+						this.context(c)?.client !== client ||
+						JSON.stringify(readPolicy(key)) !== JSON.stringify(policy))
+				)
+					return;
 				if (run?.api) {
 					if (!policy || policy.api !== run.api)
 						throw new Error("此会话的备用 API 已停用。请手动选择账号或重新确认策略。");
@@ -115,7 +152,15 @@ export class AccountTransfers {
 	settled(c: ChatController, quota?: boolean) {
 		const approved = this.armed.get(c);
 		this.armed.delete(c);
-		if (!quota || !approved || !c.chat.errorMessage || this.store.getState().selectedSessionId !== c.sessionId) return;
+		if (!quota || !approved || !c.chat.errorMessage) return;
+		const ctx = this.context(c);
+		const id = ctx?.session.accountId;
+		if (ctx && id && recoveryPolicy(ctx.client, ctx.runtime) && JSON.stringify(readPolicy(ctx.key)) === approved) {
+			// Block immediately even when this chat is no longer in front or no backup is available.
+			updateAvailability(ctx.key, id, [], true);
+			void readAccountQuota(ctx.client, ctx.runtime, id, true).catch(() => {});
+		}
+		if (this.store.getState().selectedSessionId !== c.sessionId) return;
 		this.exhausted.set(c, approved);
 		this.changed(c);
 	}
@@ -136,7 +181,7 @@ export class AccountTransfers {
 		const policy = readPolicy(ctx.key);
 		if (!policy || JSON.stringify(policy) !== approved) return;
 		const run = autoSession(ctx.key, c.sessionId) ?? { cooldown: {} };
-		void this.automatic(c, ctx, policy, run, false, continueDraft).catch((e) => this.report(e));
+		void this.automatic(c, ctx, policy, run, "exhausted", continueDraft).catch((e) => this.report(e));
 	}
 
 	private async automatic(
@@ -144,21 +189,35 @@ export class AccountTransfers {
 		ctx: Context,
 		policy: SwitchPolicy,
 		run: AutoSession,
-		returning: boolean,
+		trigger: "exhausted" | "paused" | "retry",
 		draft: Draft,
 	) {
 		const { client, key, runtime, session } = ctx;
+		const returning = trigger === "retry";
 		const startSeq = c.chat.seq;
 		const current = session.accountId ?? "host";
 		const cooldown = { ...run.cooldown };
 		if (!returning)
 			cooldown[current] = policy.retryMinutes ? Date.now() + policy.retryMinutes * 60000 : Number.MAX_SAFE_INTEGER;
-		const blocked = new Set(Object.keys(cooldown).filter((id) => (cooldown[id] ?? 0) > Date.now()));
+		const recovery = recoveryPolicy(client, runtime);
+		const blocked = new Set(recovery ? [] : Object.keys(cooldown).filter((id) => (cooldown[id] ?? 0) > Date.now()));
 		if (!returning) blocked.add(current);
 		const info = (await client.request("runtime.list", {})).runtimes.find((r) => r.id === runtime);
 		if (!info) return false;
-		const id = await selectAccount(client, runtime, candidates(policy, info, current, blocked, returning));
+		const choices = candidates(policy, info, current, blocked, returning);
+		// Only a failed live turn can authorize a handoff to the paid API.
+		const id = await selectAccount(
+			client,
+			runtime,
+			trigger === "paused" ? choices.filter((target) => target !== "host") : choices,
+		);
 		if (id) {
+			if (recovery) {
+				for (const candidate of policy.order) {
+					const pause = accountPause(key, candidate);
+					if (pause) cooldown[candidate] = pause.checkAt;
+				}
+			}
 			if (id === "host") await checkBudget(client, key, runtime, policy.budget);
 			if (c.chat.seq !== startSeq) return false;
 			delete cooldown[id];
@@ -185,6 +244,7 @@ export class AccountTransfers {
 	async manual(c: ChatController, info: AgentRuntimeInfo, id: string, draft: Draft) {
 		const ctx = this.context(c);
 		if (!ctx || ctx.runtime !== info.id || !info.accounts?.some((a) => a.id === id)) return false;
+		if (recoveryPolicy(ctx.client, ctx.runtime) && accountPause(ctx.key, id)) return false;
 		try {
 			return await this.transfer(c, ctx, info, id, draft);
 		} catch (e) {
@@ -211,6 +271,7 @@ export class AccountTransfers {
 			this.active(c) &&
 			c.chat.seq === seq &&
 			this.context(c)?.client === client &&
+			(!policy?.autoRecover || !accountPause(key, id)) &&
 			(run
 				? JSON.stringify(policy) === JSON.stringify(readPolicy(key)) && !hasDraft(this.store.draft(c.sessionId))
 				: this.store.draft(c.sessionId) === originalDraft ||

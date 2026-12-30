@@ -337,6 +337,13 @@ button.account-service[aria-selected="true"]:hover:not(:disabled) {
 	font-size: 11.5px;
 	color: var(--text-faint);
 }
+.profile-paused {
+	display: block;
+	margin-top: 5px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--warning);
+}
 .profile-status::before {
 	content: "";
 	width: 6px;
@@ -536,6 +543,7 @@ button.profile-sign-in {
 }
 .account-switch-card h2 {
 	font-size: 15px;
+	flex-wrap: wrap;
 }
 .account-management .account-switch-card p {
 	margin: 5px 0 0;

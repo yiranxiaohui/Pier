@@ -6,6 +6,8 @@ import {
 	type NativeLoginStatus,
 } from "@pier/protocol";
 import { useEffect, useRef, useState } from "react";
+import { accountPause, useRoutingVersion } from "../lib/account-availability.ts";
+import { byPriority, policyKey, readPolicy } from "../lib/account-routing.ts";
 import { agentLoginCommand } from "../lib/agent-login.ts";
 import type { LoginPrompt } from "../lib/native-login.ts";
 import { hostSpeaksMinor } from "../lib/settings-target.ts";
@@ -71,6 +73,9 @@ export function NativeAccountList({
 	const [refresh, setRefresh] = useState(0);
 	const guided = hostSpeaksMinor(target.hostInfo, 96);
 	const supportsQuota = hostSpeaksMinor(target.hostInfo, 102);
+	useRoutingVersion();
+	const key = target.hostInfo?.hostId ? policyKey(target.hostInfo.hostId, runtime) : undefined;
+	const policy = key ? readPolicy(key) : undefined;
 	const [statuses, setStatuses] = useState<Record<string, NativeLoginStatus>>({});
 	const [login, setLogin] = useState<{ id: string; prompt?: LoginPrompt; error?: string }>();
 	const pending = useRef<AbortController | undefined>(undefined);
@@ -465,8 +470,11 @@ export function NativeAccountList({
 				<span>网络代理</span>
 				<span>操作</span>
 			</div>
-			{accounts.map((a) => {
+			{byPriority(accounts, policy).map((a) => {
 				const active = editing === a.id;
+				const rank = policy?.order.indexOf(a.id) ?? -1;
+				const monitored = supportsQuota && !!policy?.autoRecover && rank >= 0;
+				const pause = monitored && key ? accountPause(key, a.id) : undefined;
 				const status = statuses[a.id];
 				const current = login?.id === a.id ? login : undefined;
 				return (
@@ -480,7 +488,21 @@ export function NativeAccountList({
 									<div className="profile-line">
 										<strong>{a.name}</strong>
 										{a.isDefault ? <span className="mini-tag accent">默认</span> : null}
+										{rank >= 0 && <span className="mini-tag">优先级 {rank + 1}</span>}
 									</div>
+									{pause && (
+										<span className="profile-paused">
+											已自动禁用 · {pause.unconfirmed ? "待确认 · " : ""}
+											{new Date(pause.checkAt).toLocaleString("zh-CN", {
+												month: "long",
+												day: "numeric",
+												hour: "2-digit",
+												minute: "2-digit",
+												hour12: false,
+											})}{" "}
+											复查
+										</span>
+									)}
 									{!a.directory ? <span className="profile-origin">共用终端登录和 API 配置</span> : null}
 								</div>
 							</div>
@@ -527,7 +549,13 @@ export function NativeAccountList({
 							</div>
 						</div>
 						{supportsQuota && target.online && executable && status === "official" && !current ? (
-							<NativeAccountQuota key={a.proxy} runtime={runtime} account={a} disabled={disabled} />
+							<NativeAccountQuota
+								key={`${a.proxy}.${monitored}`}
+								runtime={runtime}
+								account={a}
+								disabled={disabled}
+								checkAt={pause?.checkAt}
+							/>
 						) : null}
 						{current ? (
 							<div className="profile-login" role="status">

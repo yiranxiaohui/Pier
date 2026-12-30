@@ -87,6 +87,16 @@ import type {
 } from "@pier/protocol";
 import { BROWSER_OPEN_TIMEOUT_MS, PierProtocolError, parseProtocolVersion } from "@pier/protocol";
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
+import { accountPause } from "./account-availability.ts";
+import {
+	automaticNewChat,
+	invalidateQuotaReads,
+	isAccountRuntime,
+	readAccountQuota,
+	recoverDueAccounts,
+	recoveryPolicy,
+	rememberAutoSession,
+} from "./account-routing.ts";
 import { AccountTransfers } from "./account-transfers.ts";
 import type { Bridge, HostStatus, LocalFileSink, UpdateStatus } from "./bridge.ts";
 import { remoteServiceUrl } from "./browser-url.ts";
@@ -1088,6 +1098,11 @@ export class PierStore {
 	}
 
 	start(): () => void {
+		const recoveryTimer = setInterval(() => {
+			for (const client of this.clients.values()) {
+				if (client.state === "open") void recoverDueAccounts(client).catch(() => {});
+			}
+		}, 60_000);
 		const off = this.bridge.onStatus((status) => this.onHostStatus(status));
 		void this.bridge.status().then((status) => this.onHostStatus(status));
 		const offUpdate = this.bridge.updates.onStatus((status) => this.onUpdateStatus(status));
@@ -1095,6 +1110,7 @@ export class PierStore {
 		const offOpen = this.bridge.updates.onOpen(() => this.openSettings("about", LOCAL_NODE));
 		void this.bridge.updates.status().then((status) => this.onUpdateStatus(status));
 		return () => {
+			clearInterval(recoveryTimer);
 			off();
 			offUpdate();
 			offOpen();
@@ -1546,6 +1562,8 @@ export class PierStore {
 			// Setting the default model writes the user settings.
 			if (managed) this.set((s) => ({ piSettingsVersion: s.piSettingsVersion + 1 }));
 		} else if (event.type === "runtime.changed") {
+			const client = this.clients.get(node);
+			if (client && isAccountRuntime(event.runtime)) invalidateQuotaReads(client);
 			// New-chat pickers may target a different computer than the settings page.
 			this.set((s) => ({ agentConfigVersion: s.agentConfigVersion + 1 }));
 			if (event.runtime === "pi") {
@@ -2497,7 +2515,7 @@ export class PierStore {
 		while (this.quotaReads.size >= 3 && !signal.aborted) await Promise.race(this.quotaReads).catch(() => {});
 		signal.throwIfAborted();
 		if (client !== this.settingsClient) throw this.settingsOffline();
-		const request = client.request("runtime.accountQuota", { runtime, id }, { timeoutMs: 15_000 });
+		const request = readAccountQuota(client, runtime, id);
 		this.quotaReads.add(request);
 		try {
 			return (await request).windows;
@@ -3462,11 +3480,15 @@ export class PierStore {
 		const client = this.clientFor(workspaceId);
 		if (!client) throw new Error("未连接到工作区所在的电脑");
 		// Scheduled tasks always run under the host configuration.
-		const account = newChat
+		let account: { accountId?: string } = newChat
 			? this.selectedAccount(workspaceId, runtime)
 			: (runtime === "codex" || runtime === "claude-code") && hostSpeaks(client.host, 95)
 				? { accountId: "host" }
 				: {};
+		if (newChat && !account.accountId && isAccountRuntime(runtime) && recoveryPolicy(client, runtime)) {
+			const selection = await automaticNewChat(client, runtime);
+			if (selection) account = { accountId: selection.id };
+		}
 		const result = await client.request("model.list", {
 			workspaceId,
 			...account,
@@ -3497,8 +3519,29 @@ export class PierStore {
 		const choice = this.state.newChatModel[this.nodeOf(workspaceId)];
 		const speed = runtime === "codex" ? choice?.speed : undefined;
 		const account = this.selectedAccount(workspaceId, runtime);
-		const result = await this.callWith(client, "新建会话", (c) => {
+		const result = await this.callWith(client, "新建会话", async (c) => {
 			if (account.accountId && !hostSpeaks(c.host, 95)) throw new Error("请先更新这台电脑的 Pier，再使用多账号。");
+			if (account.accountId && isAccountRuntime(runtime)) {
+				const recovery = recoveryPolicy(c, runtime);
+				if (recovery && accountPause(recovery.key, account.accountId))
+					throw new Error("所选账号已自动禁用，请刷新额度或选择其他账号。");
+			}
+			if (!account.accountId && isAccountRuntime(runtime) && recoveryPolicy(c, runtime)) {
+				const selection = await automaticNewChat(c, runtime);
+				if (
+					!selection ||
+					this.state.newChat?.workspaceId !== workspaceId ||
+					this.newChatRuntime(workspaceId) !== runtime ||
+					this.selectedAccount(workspaceId, runtime).accountId ||
+					this.clientFor(workspaceId) !== c
+				)
+					throw new Error("会话设置已变更，请重新发送。");
+				const created = await c.request("session.create", { workspaceId, runtime, accountId: selection.id });
+				if (created.session.accountId !== selection.id) throw new Error("目标账号已变更，请重新选择。");
+				if (Object.keys(selection.cooldown).length)
+					rememberAutoSession(selection.key, created.session.id, { cooldown: selection.cooldown });
+				return created;
+			}
 			return c.request("session.create", { workspaceId, ...account, ...(runtime !== "pi" ? { runtime } : {}) });
 		});
 		if (!result) return false;

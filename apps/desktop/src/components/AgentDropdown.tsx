@@ -1,7 +1,15 @@
 import { agentRuntimeLabel, type ChatState, hasConversation } from "@pier/chat-state";
 import type { AgentRuntimeId, AgentRuntimeInfo } from "@pier/protocol";
 import { type ReactNode, useEffect, useState } from "react";
-import { isAccountRuntime, policyKey, readPolicy, switchReady, targetName } from "../lib/account-routing.ts";
+import { accountPause, useRoutingVersion } from "../lib/account-availability.ts";
+import {
+	byPriority,
+	isAccountRuntime,
+	policyKey,
+	readPolicy,
+	switchReady,
+	targetName,
+} from "../lib/account-routing.ts";
 import { hostSpeaksMinor, nativeAccountSection } from "../lib/settings-target.ts";
 import { type Draft, LOCAL_NODE, useAppState, useStore } from "../lib/store.tsx";
 import { AgentIcon } from "./AgentIcons.tsx";
@@ -163,6 +171,7 @@ export function SessionAgentPicker({
 	const sessionId = chat.sessionId;
 	// The session menu, the error banner and `/handoff` open this menu.
 	const requested = useAppState((s) => s.agentMenu === sessionId);
+	useRoutingVersion();
 	useEffect(() => {
 		if (requested && store.takeAgentMenu(sessionId)) setOpen(true);
 	}, [requested, store, sessionId]);
@@ -193,7 +202,8 @@ export function SessionAgentPicker({
 	const accounts = current?.accounts;
 	const nativeRuntime = isAccountRuntime(runtime) ? runtime : undefined;
 	const picker = nativeRuntime && host && hostSpeaksMinor(host, 97) && current && accounts && accounts.length > 1;
-	const policy = nativeRuntime && host && readPolicy(policyKey(host.hostId, nativeRuntime));
+	const key = nativeRuntime && host && policyKey(host.hostId, nativeRuntime);
+	const policy = key ? readPolicy(key) : undefined;
 	return (
 		<>
 			<AgentDropdown
@@ -230,12 +240,21 @@ export function SessionAgentPicker({
 					options={[
 						{
 							label: "订阅账号",
-							options: accounts
+							options: byPriority(accounts, policy)
 								.filter((a) => a.id !== "host")
-								.map((a) => ({
-									value: a.id,
-									label: a.name + (a.id === id && policy?.order.includes(id) ? " · 自动" : ""),
-								})),
+								.map((a) => {
+									const paused = !!(
+										key &&
+										policy?.autoRecover &&
+										hostSpeaksMinor(host, 102) &&
+										accountPause(key, a.id)
+									);
+									return {
+										value: a.id,
+										disabled: paused,
+										label: a.name + (paused ? " · 已禁用" : a.id === id && policy?.order.includes(id) ? " · 自动" : ""),
+									};
+								}),
 						},
 						{
 							label: current.accountApi ? "API · 按量计费" : "终端与 API",

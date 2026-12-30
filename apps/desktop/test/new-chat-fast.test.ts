@@ -2,6 +2,7 @@
 import type { PierClient } from "@pier/client";
 import type { AgentRuntimeId, SessionSummary } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { autoSession, policyKey, savePolicy } from "../src/lib/account-routing.ts";
 import type { Bridge } from "../src/lib/bridge.ts";
 import { LOCAL_NODE, NEW_CHAT_DRAFT, PierStore } from "../src/lib/store.tsx";
 
@@ -39,6 +40,43 @@ afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+describe("new-chat subscription selection", () => {
+	it("uses the same available profile for the model list and the session and remembers the higher priority", async () => {
+		const values = new Map<string, string>();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => values.set(key, value),
+			removeItem: (key: string) => values.delete(key),
+		});
+		const { store, request, otherRequest } = setup("peer");
+		store["clients"].set("peer", {
+			request,
+			host: { hostId: "peer", protocolVersion: "1.102" },
+		} as unknown as PierClient);
+		const key = policyKey("peer", "codex");
+		savePolicy(key, { autoRecover: true, order: ["a", "b"], retryMinutes: 0 });
+		request.mockImplementation(async (method, params) => {
+			if (method === "runtime.list") return { runtimes: [{ id: "codex", accounts: [{ id: "a" }, { id: "b" }] }] };
+			if (method === "runtime.accountStatus") return { status: "official" };
+			if (method === "runtime.accountQuota")
+				return { windows: [{ remainingPercent: (params as { id: string }).id === "a" ? 0 : 80 }] };
+			if (method === "model.list") return { models: [] };
+			if (method === "session.create") return { session: { ...session, accountId: "b" } };
+			throw new Error(method);
+		});
+		await store.listModels("workspace", "codex", true);
+		expect(request).toHaveBeenCalledWith("model.list", expect.objectContaining({ accountId: "b" }));
+		expect(await store.sendNewChat(draft)).toBe(true);
+		expect(request).toHaveBeenCalledWith("session.create", {
+			workspaceId: "workspace",
+			runtime: "codex",
+			accountId: "b",
+		});
+		expect(autoSession(key, session.id)?.cooldown.a).toBeGreaterThan(Date.now());
+		expect(otherRequest).not.toHaveBeenCalled();
+	});
 });
 
 describe("new-chat Fast mode", () => {

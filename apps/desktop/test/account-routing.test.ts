@@ -2,12 +2,16 @@ import type { ChatController } from "@pier/chat-state";
 import type { PierClient } from "@pier/client";
 import type { AgentRuntimeInfo, NativeAgentRuntime, NativeQuotaWindow, UsageStats } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { accountPause, setPause, updateAvailability } from "../src/lib/account-availability.ts";
 import {
+	automaticNewChat,
 	autoSession,
 	budgetCost,
 	candidates,
 	policyKey,
+	readAccountQuota,
 	readPolicy,
+	recoverDueAccounts,
 	rememberAutoSession,
 	savePolicy,
 	selectAccount,
@@ -54,7 +58,7 @@ function setup(runtime: NativeAgentRuntime = "codex", current = "first") {
 			};
 		throw new Error(method);
 	});
-	const client = { host: { hostId: "peer", protocolVersion: "1.97" }, request };
+	const client = { host: { hostId: "peer", protocolVersion: "1.97" }, state: "open", request };
 	const toast = vi.fn();
 	const store = {
 		nodeOf: () => "peer",
@@ -80,7 +84,129 @@ beforeEach(() => {
 	});
 });
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+describe("account-wide automatic suspension and recovery", () => {
+	const auto = { ...policy, autoRecover: true, retryMinutes: 0 };
+	function monitored(runtime: NativeAgentRuntime = "codex", current = "first") {
+		const context = setup(runtime, current);
+		context.client.host.protocolVersion = "1.102";
+		savePolicy(context.key, auto);
+		return { ...context, connection: context.client as unknown as PierClient };
+	}
+
+	it("waits for the last exhausted window and ignores unrelated partial readings", async () => {
+		vi.useFakeTimers();
+		const { key, connection, limits, request } = monitored();
+		const now = Date.now();
+		limits.set("first", [
+			{ remainingPercent: 0, windowMinutes: 300, resetsAt: now + 1000 },
+			{ remainingPercent: 0, windowMinutes: 10080, resetsAt: now + 2000 },
+		]);
+		await readAccountQuota(connection, "codex", "first");
+		expect(accountPause(key, "first")?.checkAt).toBe(now + 2000);
+		expect(accountPause(policyKey("other", "codex"), "first")).toBeUndefined();
+		expect(accountPause(policyKey("peer", "claude-code"), "first")).toBeUndefined();
+		limits.set("first", [{ remainingPercent: 100, windowMinutes: 300 }]);
+		await readAccountQuota(connection, "codex", "first");
+		request.mockClear();
+		vi.setSystemTime(now + 1500);
+		await recoverDueAccounts(connection);
+		expect(request).not.toHaveBeenCalled();
+		vi.setSystemTime(now + 2000);
+		limits.set("first", [{ remainingPercent: 99, windowMinutes: 10080 }]);
+		await recoverDueAccounts(connection);
+		expect(request.mock.calls.map(([method]) => method)).toEqual(["runtime.accountStatus", "runtime.accountQuota"]);
+		expect(accountPause(key, "first")).toBeUndefined();
+	});
+
+	it("rechecks unknown resets every 15 minutes without routing a failed recheck to a paid API", async () => {
+		vi.useFakeTimers();
+		const { key, connection, limits } = monitored("claude-code");
+		const now = Date.now();
+		updateAvailability(key, "first", [{ remainingPercent: 0 }]);
+		expect(accountPause(key, "first")?.checkAt).toBe(now + 900000);
+		vi.setSystemTime(now + 900000);
+		await recoverDueAccounts(connection);
+		expect(accountPause(key, "first")).toMatchObject({ checkAt: now + 1800000, unconfirmed: true });
+		await expect(selectAccount(connection, "claude-code", ["first", "host"])).rejects.toThrow("尚未确认");
+		limits.set("first", []);
+		await readAccountQuota(connection, "claude-code", "first");
+		expect(accountPause(key, "first")).toBeDefined();
+		limits.set("first", [{ remainingPercent: 0.25 }]);
+		await readAccountQuota(connection, "claude-code", "first");
+		expect(accountPause(key, "first")).toBeUndefined();
+	});
+
+	it("respects priority, suspends across new chats and never auto-starts a paid chat", async () => {
+		const { key, connection, limits } = monitored();
+		savePolicy(key, { ...auto, order: ["second", "first"] });
+		limits.set("first", [{ remainingPercent: 80 }]);
+		limits.set("second", [{ remainingPercent: 1 }]);
+		expect((await automaticNewChat(connection, "codex"))?.id).toBe("second");
+		limits.set("second", [{ remainingPercent: 0 }]);
+		expect(await automaticNewChat(connection, "codex")).toMatchObject({
+			id: "first",
+			cooldown: { second: expect.any(Number) },
+		});
+		expect(accountPause(key, "second")).toBeDefined();
+		limits.set("first", [{ remainingPercent: 0 }]);
+		await expect(automaticNewChat(connection, "codex")).rejects.toThrow("暂时没有可用的订阅账号");
+		savePolicy(key, { ...auto, order: ["first"] });
+		expect(accountPause(key, "second")).toBeUndefined();
+		expect(accountPause(key, "first")).toBeDefined();
+		savePolicy(key, undefined);
+		expect(accountPause(key, "first")).toBeUndefined();
+		expect(await automaticNewChat(connection, "codex")).toBeUndefined();
+	});
+
+	it("pauses on explicit exhaustion and returns to a recovered preferred account only on a later send", async () => {
+		const first = monitored();
+		const reset = Date.now() + 60000;
+		first.limits.set("first", [{ remainingPercent: 0, resetsAt: reset }]);
+		first.limits.set("second", [{ remainingPercent: 70 }]);
+		await first.transfer.send(first.c, draft.text, [], "auto", draft);
+		first.transfer.settled(first.c, true);
+		await vi.waitFor(() => expect(first.open).toHaveBeenCalledTimes(1));
+		expect(accountPause(first.key, "first")?.checkAt).toBe(reset);
+		const next = monitored("codex", "second");
+		const previous = autoSession(first.key, "next");
+		if (!previous) throw new Error("missing automatic handoff");
+		rememberAutoSession(next.key, "sid", previous);
+		await next.transfer.send(next.c, draft.text, [], "auto", draft);
+		expect(next.send).toHaveBeenCalledTimes(1);
+		expect(next.open).not.toHaveBeenCalled();
+		next.limits.set("first", [{ remainingPercent: 90 }]);
+		setPause(next.key, "first", { checkAt: Date.now() - 1 });
+		await recoverDueAccounts(next.connection);
+		expect(next.open).not.toHaveBeenCalled();
+		await next.transfer.send(next.c, draft.text, [], "auto", draft);
+		expect(next.open).toHaveBeenCalledWith(expect.objectContaining({ accountId: "first" }), draft, true);
+		expect(next.send).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not disable on ordinary failures or revive a disabled account from a stale response", async () => {
+		const { c, transfer, key, connection, limits } = monitored();
+		await transfer.send(c, draft.text, [], "auto", draft);
+		transfer.settled(c, false);
+		expect(accountPause(key, "first")).toBeUndefined();
+		limits.set("first", [{ remainingPercent: 50 }]);
+		const reading = readAccountQuota(connection, "codex", "first");
+		updateAvailability(key, "first", [], true);
+		await reading;
+		expect(accountPause(key, "first")).toBeDefined();
+	});
+
+	it("keeps the draft if all subscriptions are disabled before a turn, even with an approved API", async () => {
+		const { key, c, transfer, open, send, request } = monitored();
+		for (const id of auto.order) updateAvailability(key, id, [{ remainingPercent: 0 }]);
+		expect(await transfer.send(c, draft.text, [], "auto", draft)).toBeUndefined();
+		expect(send).not.toHaveBeenCalled();
+		expect(open).not.toHaveBeenCalled();
+		expect(request.mock.calls.map(([method]) => method)).toEqual(["runtime.list"]);
+	});
 });
 
 describe("account switching in a live conversation", () => {
