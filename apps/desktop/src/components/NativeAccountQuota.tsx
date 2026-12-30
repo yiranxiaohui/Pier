@@ -1,44 +1,22 @@
 import type { NativeAccount, NativeAgentRuntime, NativeQuotaWindow } from "@pier/protocol";
 import { useEffect, useRef, useState } from "react";
-import { levelOf } from "../lib/account-quota.ts";
+import { levelOf, quotaClock, quotaPercent, quotaPeriod, quotaReset } from "../lib/account-quota.ts";
 import { useStore } from "../lib/store.tsx";
 import { IconLoader, IconRefresh } from "./Icons.tsx";
-
-const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-const date = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" });
-
-function period(minutes?: number) {
-	if (!minutes) return "订阅额度";
-	if (minutes === 10080) return "每周";
-	if (minutes % 1440 === 0) return `${minutes / 1440} 天`;
-	if (minutes % 60 === 0) return `${minutes / 60} 小时`;
-	return `${minutes} 分钟`;
-}
-
-function percent(value: number) {
-	if (value > 0 && value < 1) return "<1%";
-	if (value < 100 && value > 99) return ">99%";
-	return `${Math.round(value)}%`;
-}
 
 export function QuotaWindow({ window, now }: { window: NativeQuotaWindow; now: number }) {
 	const { remainingPercent: left, windowMinutes, resetsAt } = window;
 	const expired = resetsAt !== undefined && resetsAt <= now;
-	const today = resetsAt !== undefined && new Date(now).toDateString() === new Date(resetsAt).toDateString();
 	return (
 		<div className="profile-window" data-quota={expired ? undefined : levelOf(left)}>
 			<div className="profile-window-label">
-				<span>{period(windowMinutes)}</span>
+				<span>{quotaPeriod(windowMinutes)}</span>
 				{expired ? (
 					<span>已到重置时间，请刷新</span>
 				) : (
 					<>
-						<strong>剩余 {percent(left)}</strong>
-						{resetsAt ? (
-							<time dateTime={new Date(resetsAt).toISOString()}>
-								{today ? "今天" : date.format(resetsAt)} {clock.format(resetsAt)} 重置
-							</time>
-						) : null}
+						<strong>剩余 {quotaPercent(left)}</strong>
+						{resetsAt ? <time dateTime={new Date(resetsAt).toISOString()}>{quotaReset(resetsAt, now)}</time> : null}
 					</>
 				)}
 			</div>
@@ -139,7 +117,7 @@ export function NativeAccountQuota({
 						disabled={disabled}
 						onClick={() => setRefresh((n) => n + 1)}
 					>
-						{typeof reading === "object" && reading.windows.length ? `${clock.format(reading.at)} 更新` : "重试"}
+						{typeof reading === "object" && reading.windows.length ? `${quotaClock.format(reading.at)} 更新` : "重试"}
 						<IconRefresh size={13} />
 					</button>
 				</>

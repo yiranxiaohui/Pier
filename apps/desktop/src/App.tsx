@@ -20,6 +20,7 @@ import { SidePanel } from "./components/SidePanel.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { TitleBar } from "./components/TitleBar.tsx";
 import { UsagePage } from "./components/UsagePage.tsx";
+import { CloudQuotaContext, useAccountQuota } from "./lib/account-quota.ts";
 import { useCanOpenTerminal } from "./lib/remote-terminals.ts";
 import { isRightPanelViewShown, LOCAL_NODE, NEW_CHAT_DRAFT, useAppState, useStore } from "./lib/store.tsx";
 import { terminals, useTerminals, workspaceTerminals } from "./lib/terminals.ts";
@@ -98,6 +99,15 @@ function useScreenWorkspace(): { workspace?: WorkspaceInfo; composerKey?: string
 }
 
 export function App() {
+	const quota = useAccountQuota();
+	return (
+		<CloudQuotaContext value={quota}>
+			<AppWindow />
+		</CloudQuotaContext>
+	);
+}
+
+function AppWindow() {
 	const store = useStore();
 	const settings = useAppState((s) => s.settings);
 	const scheduled = useAppState((s) => s.scheduledTasksOpen);

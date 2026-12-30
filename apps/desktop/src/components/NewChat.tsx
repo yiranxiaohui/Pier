@@ -8,6 +8,7 @@ import { draftToPrompt, fileChipLabel, splitDraft } from "../lib/composer-text.t
 import { hostSpeaksMinor } from "../lib/settings-target.ts";
 import { type Draft, LOCAL_NODE, NEW_CHAT_DRAFT, useAppState, useComputers, useStore } from "../lib/store.tsx";
 import { useVoiceInput } from "../lib/use-voice-input.ts";
+import { ActiveAccount } from "./ActiveAccount.tsx";
 import { AgentDropdown, offersAgents } from "./AgentDropdown.tsx";
 import { composerDropTarget, DraftAttachments, useComposerFiles, useComposerInsert } from "./Composer.tsx";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput.tsx";
@@ -338,7 +339,9 @@ export function NewChatView({ workspaceId }: { workspaceId?: string }) {
 
 	return (
 		<div className="workbench-page-shell">
-			<WorkbenchHeader workspace={workspace} title="新建会话" />
+			<WorkbenchHeader workspace={workspace} title="新建会话">
+				{workspace ? <ActiveAccount node={node ?? LOCAL_NODE} runtimes={runtimes} /> : null}
+			</WorkbenchHeader>
 			<div className="new-chat">
 				<div className="new-chat-hero">
 					<PierWordmark height={48} className="new-chat-symbol" />

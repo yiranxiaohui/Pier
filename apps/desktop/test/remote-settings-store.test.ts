@@ -26,6 +26,22 @@ function setup() {
 }
 
 describe("remote settings routing", () => {
+	it("reads the conversation's quota on its own computer without changing the settings target", async () => {
+		const { store, local } = setup();
+		const windows = [{ remainingPercent: 82, windowMinutes: 300 }];
+		const request = vi.fn(async () => ({ windows }));
+		store["clients"].set("peer", { request } as unknown as PierClient);
+		const signal = new AbortController().signal;
+		expect(await store.nativeAccountQuota("codex", "work", signal, "peer")).toEqual(windows);
+		expect(request).toHaveBeenCalledWith(
+			"runtime.accountQuota",
+			{ runtime: "codex", id: "work" },
+			{ timeoutMs: 15_000 },
+		);
+		expect(store.getState().settingsNode).toBe(LOCAL_NODE);
+		expect(local).not.toHaveBeenCalled();
+	});
+
 	it("limits concurrent account probes and drops queued reads when leaving the page", async () => {
 		const { store, local } = setup();
 		let finish!: () => void;

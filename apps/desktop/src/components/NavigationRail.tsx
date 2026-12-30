@@ -1,5 +1,5 @@
-import { type ComponentType, useEffect, useState } from "react";
-import { useAccountQuota } from "../lib/account-quota.ts";
+import { type ComponentType, useContext, useEffect, useState } from "react";
+import { CloudQuotaContext } from "../lib/account-quota.ts";
 import { ACCOUNT_SECTIONS } from "../lib/settings-target.ts";
 import { LOCAL_NODE, type SettingsSection, useAppState, useStore } from "../lib/store.tsx";
 import { useStudioAttention } from "./AgentStudio.tsx";
@@ -50,7 +50,7 @@ export function NavigationRail() {
 	const noModels = useAppState((s) => s.localProviders?.availableCount === 0);
 	const update = useAppState((s) => s.update);
 	const status = useHostStatus();
-	const quota = useAccountQuota();
+	const quota = useContext(CloudQuotaContext);
 	const [updateOpen, setUpdateOpen] = useState(false);
 	const updateRef = useOutsideClick(updateOpen, () => setUpdateOpen(false));
 	const pending = updatePending(update) && !!update.version;
@@ -207,7 +207,7 @@ export function NavigationRail() {
 						className="quota-tank-readout"
 						title={quota.title}
 						aria-label={quota.title.replace("\n", "，")}
-						onClick={() => store.openSettings("account")}
+						onClick={() => store.openSettings("account", quota.node)}
 					>
 						<span className="quota-tank-value">
 							{quota.percent}

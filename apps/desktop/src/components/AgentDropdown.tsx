@@ -14,7 +14,6 @@ import { hostSpeaksMinor, nativeAccountSection } from "../lib/settings-target.ts
 import { type Draft, LOCAL_NODE, useAppState, useStore } from "../lib/store.tsx";
 import { AgentIcon } from "./AgentIcons.tsx";
 import { IconCheck, IconChevronUp, IconLoader } from "./Icons.tsx";
-import { useAgentRuntimes } from "./NewChatSlashMenu.ts";
 import { Select } from "./Select.tsx";
 import { useOutsideClick } from "./SessionControls.tsx";
 
@@ -151,12 +150,14 @@ export function offersAgents(runtimes: readonly AgentRuntimeInfo[]): boolean {
 export function SessionAgentPicker({
 	chat,
 	workspaceId,
+	runtimes,
 	draft,
 	accountDisabled,
 	onSwitched,
 }: {
 	chat: ChatState;
 	workspaceId: string;
+	runtimes: AgentRuntimeInfo[];
 	draft: Draft;
 	accountDisabled?: boolean;
 	/** The switch happened (the draft went to the other session). */
@@ -164,7 +165,6 @@ export function SessionAgentPicker({
 }) {
 	const store = useStore();
 	const node = useAppState((s) => s.workspaceNodes[workspaceId] ?? LOCAL_NODE);
-	const runtimes = useAgentRuntimes(workspaceId);
 	const host = useAppState((s) => s.nodes[node]?.hostInfo);
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);

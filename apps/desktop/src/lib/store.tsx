@@ -1148,8 +1148,7 @@ export class PierStore {
 	}
 
 	/** The error for a call to the settings computer while it cannot be reached. */
-	private settingsOffline(): Error {
-		const node = this.state.settingsNode;
+	private settingsOffline(node = this.state.settingsNode): Error {
 		return new Error(
 			node === LOCAL_NODE ? "尚未连接到本机的 Pier Host" : `尚未连接到 ${this.nodeName(node)} 上的 Pier Host`,
 		);
@@ -2508,13 +2507,20 @@ export class PierStore {
 		return (await client.request("runtime.accountStatus", { runtime, id })).status;
 	}
 
-	async nativeAccountQuota(runtime: MethodParams<"runtime.accountQuota">["runtime"], id: string, signal: AbortSignal) {
-		const client = this.settingsClient;
-		if (!client) throw this.settingsOffline();
-		// Each read launches a CLI. Discard queued rows if the user switches computers or closes settings.
+	async nativeAccountQuota(
+		runtime: MethodParams<"runtime.accountQuota">["runtime"],
+		id: string,
+		signal: AbortSignal,
+		workspaceNode?: string,
+	) {
+		// A conversation may be running on a different computer from the one selected in settings.
+		const target = () => this.openClient(workspaceNode ?? this.state.settingsNode);
+		const client = target();
+		if (!client) throw this.settingsOffline(workspaceNode);
+		// Each read launches a CLI. Discard queued reads when their view or connection goes away.
 		while (this.quotaReads.size >= 3 && !signal.aborted) await Promise.race(this.quotaReads).catch(() => {});
 		signal.throwIfAborted();
-		if (client !== this.settingsClient) throw this.settingsOffline();
+		if (client !== target()) throw this.settingsOffline(workspaceNode);
 		const request = readAccountQuota(client, runtime, id);
 		this.quotaReads.add(request);
 		try {

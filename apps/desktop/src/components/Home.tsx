@@ -1,6 +1,8 @@
 import { agentRuntimeLabel } from "@pier/chat-state";
+import { isAccountRuntime } from "../lib/account-routing.ts";
 import { POLICY_LABEL, relativeTime, sessionTitle } from "../lib/format.ts";
 import { LOCAL_NODE, useAppState, useStore } from "../lib/store.tsx";
+import { ActiveAccount } from "./ActiveAccount.tsx";
 import { AgentIcon } from "./AgentIcons.tsx";
 import {
 	IconArrowUp,
@@ -17,6 +19,7 @@ import {
 	Logo,
 } from "./Icons.tsx";
 import { NoModelsBanner } from "./ModelsPanel.tsx";
+import { useAgentRuntimes } from "./NewChatSlashMenu.ts";
 import { useAddWorkspace } from "./Sidebar.tsx";
 import { WorkbenchHeader } from "./WorkbenchHeader.tsx";
 
@@ -82,6 +85,11 @@ export function WorkspaceHome({ workspaceId }: { workspaceId: string }) {
 	const workspace = useAppState((s) => s.workspaces).find((w) => w.id === workspaceId);
 	const sessions = useAppState((s) => s.sessions[workspaceId]);
 	const node = useAppState((s) => s.workspaceNodes[workspaceId] ?? LOCAL_NODE);
+	// The first non-archived session is the one at the top of the recent list below.
+	const latest = sessions?.find((s) => !s.archived);
+	const lastAccount = isAccountRuntime(latest?.runtime) ? latest : undefined;
+	const next = useAppState((s) => s.newChatRuntime[node]);
+	const runtimes = useAgentRuntimes(lastAccount || isAccountRuntime(next) ? workspaceId : undefined);
 	const nodeOnline = useAppState((s) => node === LOCAL_NODE || s.nodes[node]?.connection === "open");
 	useAppState((s) => s.peers);
 	if (!workspace) return null;
@@ -90,7 +98,9 @@ export function WorkspaceHome({ workspaceId }: { workspaceId: string }) {
 	const archivedCount = (sessions?.length ?? 0) - (recent?.length ?? 0);
 	return (
 		<div className="workbench-page-shell">
-			<WorkbenchHeader workspace={workspace} title="概览" />
+			<WorkbenchHeader workspace={workspace} title="概览">
+				<ActiveAccount node={node} runtimes={runtimes} session={lastAccount} recent />
+			</WorkbenchHeader>
 			<div className="home workspace-home">
 				<div className="home-inner">
 					<div className="home-eyebrow">

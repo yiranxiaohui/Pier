@@ -1,4 +1,5 @@
 import type { WorkspaceInfo } from "@pier/protocol";
+import type { ReactNode } from "react";
 import { useStore } from "../lib/store.tsx";
 import { BrowserButton } from "./BrowserPanel.tsx";
 import { FilesPanelToggle } from "./FilesPanel.tsx";
@@ -7,7 +8,15 @@ import { SidebarToggle } from "./Sidebar.tsx";
 import { TerminalToggle } from "./TerminalPanel.tsx";
 
 /** A shared, fixed-height toolbar keeps navigation separate from the page's scroll area. */
-export function WorkbenchHeader({ workspace, title }: { workspace?: WorkspaceInfo | undefined; title: string }) {
+export function WorkbenchHeader({
+	workspace,
+	title,
+	children,
+}: {
+	workspace?: WorkspaceInfo;
+	title: string;
+	children?: ReactNode;
+}) {
 	const store = useStore();
 	return (
 		<header className="workbench-header">
@@ -31,6 +40,7 @@ export function WorkbenchHeader({ workspace, title }: { workspace?: WorkspaceInf
 				)}
 				<span className="workbench-page">{title}</span>
 			</div>
+			{children}
 			{workspace ? (
 				<nav className="workbench-tools" aria-label="工作区工具">
 					<BrowserButton workspace={workspace} />

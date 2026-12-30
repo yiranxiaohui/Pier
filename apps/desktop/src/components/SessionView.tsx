@@ -15,6 +15,7 @@ import { formatCost, formatPercent, formatTokens, RUN_STATE_LABEL, sessionTitle 
 import { estimatedOutput, formatOutputRate, outputRateFallback } from "../lib/output-rate.ts";
 import { nativeAccountSection } from "../lib/settings-target.ts";
 import { LOCAL_NODE, useAppState, useChatView, useStore } from "../lib/store.tsx";
+import { ActiveAccount } from "./ActiveAccount.tsx";
 import { BrowserButton } from "./BrowserPanel.tsx";
 import { Composer } from "./Composer.tsx";
 import { ContextLimitControl } from "./ContextLimit.tsx";
@@ -32,6 +33,7 @@ import {
 	IconRefresh,
 	IconX,
 } from "./Icons.tsx";
+import { useAgentRuntimes } from "./NewChatSlashMenu.ts";
 import { PendingRequests } from "./PendingRequests.tsx";
 import { SessionMenu } from "./SessionControls.tsx";
 import { SidebarToggle } from "./Sidebar.tsx";
@@ -439,6 +441,7 @@ export function SessionView({ session }: { session: SessionSummary }) {
 	useAppState((s) => s.connection);
 	const controller = store.chat(session);
 	const view = useChatView(controller);
+	const runtimes = useAgentRuntimes(session.workspaceId);
 	const scope = useMemo(
 		() => ({
 			sessionId: session.id,
@@ -490,6 +493,13 @@ export function SessionView({ session }: { session: SessionSummary }) {
 						</span>
 					) : null}
 				</div>
+				<ActiveAccount
+					node={node}
+					runtimes={runtimes}
+					session={chat.session ?? session}
+					provider={chat.model?.provider}
+					running={chat.runState !== "idle" && chat.runState !== "inactive"}
+				/>
 				<div className="session-tools">
 					<SessionMenu chat={chat} controller={controller} />
 					<BrowserButton workspace={workspace} />
@@ -527,7 +537,13 @@ export function SessionView({ session }: { session: SessionSummary }) {
 						</div>
 					</div>
 				) : (
-					<Composer key={chat.sessionId} chat={chat} controller={controller} workspace={workspace} />
+					<Composer
+						key={chat.sessionId}
+						chat={chat}
+						controller={controller}
+						workspace={workspace}
+						runtimes={runtimes}
+					/>
 				)}
 				<Widgets chat={chat} placement="belowEditor" />
 				<StatusBar chat={chat} controller={controller} />
