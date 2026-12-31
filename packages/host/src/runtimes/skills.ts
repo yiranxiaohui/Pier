@@ -24,8 +24,8 @@ import {
 import { openCodePermissions, openCodeSkillEnabled, openCodeSkillPermission } from "../opencode/skill-permissions.ts";
 import type { ExtensionManager, ExtensionTarget } from "../pi/extensions.ts";
 import type { AgentConfigFiles } from "./agent-config.ts";
-import type { ClaudePlugins } from "./claude-plugins.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
+import type { PluginManagers } from "./plugin-files.ts";
 import { checkRevision, object, revision, strings, writeText } from "./resource-files.ts";
 
 interface SkillRoot {
@@ -39,7 +39,7 @@ interface Options {
 	trashDir: string;
 	extensions: ExtensionManager;
 	configs: AgentConfigFiles;
-	plugins: ClaudePlugins;
+	plugins: PluginManagers;
 }
 
 function readFailure(error: unknown): string {
@@ -183,6 +183,10 @@ export class SkillManager {
 			const value = object(f.settings?.skills).config;
 			return Array.isArray(value) ? value.map(object) : [];
 		});
+		const codexEnabled = (path: string) =>
+			overrides.findLast(
+				(o) => typeof o.path === "string" && [resolve(o.path), resolve(o.path, "SKILL.md")].includes(resolve(path)),
+			)?.enabled !== false;
 		const visited = new Set<string>();
 		const roots = this.roots(runtime, target);
 		if (runtime === "opencode") {
@@ -209,13 +213,7 @@ export class SkillManager {
 								? openCodeSkillEnabled(permission, meta.name)
 								: runtime === "claude-code"
 									? !isDenied(meta.name)
-									: overrides
-											.filter(
-												(o) =>
-													typeof o.path === "string" &&
-													[resolve(o.path), resolve(o.path, "SKILL.md")].includes(resolve(path)),
-											)
-											.at(-1)?.enabled !== false;
+									: codexEnabled(path);
 						const editable = safe(path, root.path);
 						items.push({
 							runtime,
@@ -244,31 +242,41 @@ export class SkillManager {
 			};
 			walk(root.path, 0);
 		}
-		if (runtime === "claude-code") this.pluginSkills(target, isDenied, items, errors);
+		if (runtime === "claude-code" || runtime === "codex") {
+			await this.pluginSkills(
+				runtime,
+				target,
+				(name, path) => (runtime === "codex" ? codexEnabled(path) : !isDenied(name)),
+				items,
+				errors,
+			);
+		}
 		return { items, errors };
 	}
-	/** Skills of enabled Claude Code plugins, named `plugin:folder` as Claude Code names them. */
-	private pluginSkills(
+	/** Claude Code uses the skill folder, Codex uses the skill name from the manifest. */
+	private async pluginSkills(
+		runtime: "claude-code" | "codex",
 		target: ExtensionTarget | undefined,
-		isDenied: (name: string) => boolean,
+		isEnabled: (name: string, path: string) => boolean,
 		items: SkillInfo[],
 		errors: string[],
-	): void {
-		const listed = this.options.plugins.list(target, { settingsErrors: false });
+	): Promise<void> {
+		const listed = await this.options.plugins[runtime].list(target, { settingsErrors: false });
 		errors.push(...listed.errors);
 		for (const plugin of listed.plugins) {
 			if (!plugin.enabled) continue;
 			for (const skill of plugin.skills) {
 				const folder = basename(skill.dir).replace(/[^a-zA-Z0-9_-]/g, "-");
-				const name = `${plugin.name}:${folder}`;
 				try {
+					const meta = metadata(this.readText(skill.file), folder);
+					const name = `${plugin.name}:${runtime === "codex" ? meta.name : folder}`;
 					items.push({
-						runtime: "claude-code",
+						runtime,
 						scope: plugin.scope,
 						name,
-						description: metadata(this.readText(skill.file), folder).description,
+						description: meta.description,
 						path: skill.file,
-						enabled: !isDenied(name),
+						enabled: isEnabled(name, skill.file),
 						editable: false,
 						deletable: false,
 						shared: false,

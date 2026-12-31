@@ -1,4 +1,4 @@
-# Pier 协议 v1.103
+# Pier 协议 v1.104
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -867,13 +867,19 @@ Codex 已完成的 assistant 消息可带 `textOutput = { tokens, durationMs }`�
 | `mcp.setEnabled` | `{ runtime, workspaceId?, scope, name, enabled, expectedRevision }` | `McpServerInfo`；Claude 定义停用后归档在 Pier 状态目录，启用时恢复；pi / Codex 使用原生 `enabled`，支持 pi 的项目启用状态覆盖 |
 | `mcp.delete` | `{ runtime, workspaceId?, scope, name, expectedRevision }` | `{ deleted }`；只移除指定定义，保留其他服务器与应用配置 |
 | `mcp.test` | `{ runtime, workspaceId?, scope, name }` | `{ ok, tools: { name }[], message }`；显式建立 stdio / HTTP / Claude SSE 连接、发现工具并关闭连接；不调用业务工具、不启动 OAuth、不回传子进程日志或凭据。客户端建议 60 秒超时 |
-| `plugins.list`（1.74） | `{ runtime, workspaceId? }` | `{ items: PluginInfo[], errors: string[] }`；Claude Code 已安装的插件，其他运行时返回空列表。`PluginInfo = { runtime, id, name, marketplace, description, version?, author?, scope, path, enabled, contents: { skills, commands, agents, mcpServers, hooks } }`。读取 Claude 配置目录（或 `CLAUDE_CODE_PLUGIN_CACHE_DIR`）下 `plugins/installed_plugins.json` 记录的安装：`user` 范围的安装总是列出，`project` / `local` 范围的安装只在其 `projectPath` 为所选工作区时列出，同一插件取最具体的安装。`name`、`description`、`version`、`author` 取自插件的 `.claude-plugin/plugin.json`；`path` 为安装目录；`contents` 统计默认目录与清单中额外路径下的技能、命令与 Agent 文件、MCP 服务器数及是否有 Hooks。`enabled` 按 Claude Code 的规则取 `enabledPlugins[id]`：用户 < 项目 < 本地设置，最后一个写了该插件的文件决定，只有 `true` 表示启用（不读取托管策略）。安装目录缺失、清单或注册表无法解析时在 `errors` 中说明，不影响其他插件 |
+| `plugins.list`（1.74） | `{ runtime, workspaceId? }` | `{ items: PluginInfo[], errors: string[] }`；Claude Code 和 Codex（1.104）已安装的插件，其他运行时返回空列表。`PluginInfo = { runtime, id, name, marketplace, description, version?, author?, scope, path, enabled, readOnlyReason?, contents: { skills, commands, agents, mcpServers, hooks } }`。Claude Code 读取 Claude 配置目录（或 `CLAUDE_CODE_PLUGIN_CACHE_DIR`）下 `plugins/installed_plugins.json` 记录的安装：`user` 范围的安装总是列出，`project` / `local` 范围的安装只在其 `projectPath` 为所选工作区时列出，同一插件取最具体的安装。`name`、`description`、`version`、`author` 取自插件的 `.claude-plugin/plugin.json`；`path` 为安装目录；`contents` 统计默认目录与清单中额外路径下的技能、命令与 Agent 文件、MCP 服务器数及是否有 Hooks。`enabled` 按 Claude Code 的规则取 `enabledPlugins[id]`：用户 < 项目 < 本地设置，最后一个写了该插件的文件决定，只有 `true` 表示启用（不读取托管策略）。安装目录缺失、清单或注册表无法解析时在 `errors` 中说明，不影响其他插件 |
 | `plugins.setEnabled`（1.74） | `{ runtime: "claude-code", workspaceId?, id, enabled }` | `{ changed }`；插件必须出现在同一范围的 `plugins.list` 中，否则返回 `NOT_FOUND`。写入 `enabledPlugins[id]`：写在已经决定该插件的最具体的设置文件中，没有时写入插件安装范围的设置文件（与 `claude plugin enable / disable` 相同），保留其他设置；设置文件无法解析时返回 `CONFLICT`。插件的安装与更新仍由 Claude Code 完成 |
 | `plugins.uninstall`（1.75） | `{ runtime: "claude-code", workspaceId?, id, keepData?(false) }` | `{ uninstalled }`；插件必须出现在同一范围的 `plugins.list` 中，否则返回 `NOT_FOUND`。Host 用 Claude Code 会话所用的 `claude` 可执行文件运行 `claude plugin uninstall <id> --scope <列表中的安装范围> --json`（`keepData` 时加 `--keep-data`），由 Claude Code 移除安装记录、各级设置中的 `enabledPlugins` 并删除插件数据目录（`plugins/data/<id>`，`keepData` 时保留）。用户范围在用户主目录运行，项目 / 本地范围在所选工作区运行；Pier 的 Claude 配置目录不是 CLI 默认目录时通过 `CLAUDE_CONFIG_DIR` 传入。同一 Host 上的卸载依次执行，60 秒内未完成返回 `TIMEOUT`。CLI 返回的失败原因原样附在错误消息中：未安装在该范围为 `NOT_FOUND`，其他失败为 `CONFLICT`；未找到 Claude Code、托管设置安装的插件、旧版 CLI 不支持 `--json` 返回 `CONFLICT`；ID 只能包含字母、数字与 `._+-@` 且以字母或数字开头，否则返回 `BAD_REQUEST`。客户端建议 90 秒超时 |
+| `plugins.list`（Codex，1.104） | `{ runtime: "codex", workspaceId? }` | Host 用 `codex app-server` 的 `plugin/installed` 获取已安装插件，结合 `CODEX_HOME/plugins/cache/<市场>/<名称>/<版本>` 中的清单和本地配置显示资源。没有本地副本时 `path` 为空。接口不可用时只列出配置中有记录且能唯一确定本地版本的插件。受管理插件的 `readOnlyReason` 指明限制 |
+| `plugins.setEnabled`（Codex，1.104） | `{ runtime: "codex", workspaceId?, id, enabled }` | `{ changed }`。写入 `config.toml` 的 `plugins."名称@市场".enabled`，指定工作区时只修改当前项目的 `.codex/config.toml`，保留其他配置和注释。未知插件返回 `NOT_FOUND`，只读插件或配置损坏返回 `CONFLICT` |
+| `plugins.install`（1.104） | `{ runtime: "codex", id }` | `{ installed }`。Host 在用户主目录运行 `codex plugin add <id> --json`，全局安装指定插件。已有安装返回 `CONFLICT` |
+| `plugins.uninstall`（Codex，1.104） | `{ runtime: "codex", id }` | `{ uninstalled }`。确认在列表中且允许修改后运行 `codex plugin remove <id> --json`。传入 `workspaceId` 或 `keepData: true` 返回 `BAD_REQUEST` |
+
+Codex 插件的 ID 使用 `名称@市场`，两段均以字母或数字开头，只含字母、数字及 `._+-`。Host 串行执行变更，安装与卸载沿用 Codex 运行时的可执行文件和配置目录，CLI 超时为 60 秒，客户端建议 90 秒。响应不包含 CLI 日志或市场源地址。已启用插件提供的技能和 MCP 服务器分别列入 `skills.list` 和 `mcp.list`，带有 `plugin` 字段，显示为 `插件名:技能名`、`plugin:插件名:服务器名`。技能可以查看和切换 `skills.config`，插件文件不能编辑或删除。插件服务器为只读，显示时考虑插件的 `mcp_servers` 设置。
 
 OpenCode 在用户配置目录或项目的 `.opencode/skills` 管理独立技能，通过 `permission.skill` 控制启用状态。MCP 定义在用户或项目配置的 `mcp.<name>`。本地定义使用 `{ type: "local", command: [程序, ...参数], environment? }`，远程定义使用 `{ type: "remote", url, headers?, oauth? }`。两种定义都支持 `enabled` 和 `timeout`。项目可使用 `{ enabled }` 覆盖同名全局服务器。
 
-变更广播 `resources.changed = { runtime, workspaceId? }`（`plugins.setEnabled` 与 `plugins.uninstall` 同样广播），并通知相关扩展 / Agent 配置页面。pi 空闲会话重新加载，忙碌会话保持原运行并在结束后 `/reload`；Claude / Codex 原生配置在会话新建 / 重新打开时读取。审计只记录 runtime、scope、资源名称（`plugins.setEnabled` 为插件 ID 与开关，`plugins.uninstall` 为插件 ID 与 `keepData`）与工作区，不记录技能正文、MCP 配置、环境变量、请求头或凭据。
+变更广播 `resources.changed = { runtime, workspaceId? }`（`plugins.install`、`plugins.setEnabled` 与 `plugins.uninstall` 同样广播），并通知相关扩展 / Agent 配置页面。pi 空闲会话重新加载，忙碌会话保持原运行并在结束后 `/reload`；Claude / Codex 原生配置在会话新建 / 重新打开时读取。审计只记录 runtime、scope、资源名称（`plugins.install` 为插件 ID，`plugins.setEnabled` 为插件 ID 与开关，`plugins.uninstall` 为插件 ID 与 `keepData`）与工作区，不记录技能正文、MCP 配置、环境变量、请求头或凭据。
 
 ## 主机进程管理（1.42）
 

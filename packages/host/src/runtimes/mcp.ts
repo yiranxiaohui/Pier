@@ -10,7 +10,7 @@ import {
 } from "@pier/protocol";
 import type { ExtensionTarget } from "../pi/extensions.ts";
 import type { AgentConfigFiles } from "./agent-config.ts";
-import type { ClaudePlugins } from "./claude-plugins.ts";
+import type { PluginManagers } from "./plugin-files.ts";
 import { type JsonObject, object, readJson, revision, strings, writeJson } from "./resource-files.ts";
 
 interface Options {
@@ -18,7 +18,7 @@ interface Options {
 	agentDir: string;
 	pierDir: string;
 	configs: AgentConfigFiles;
-	plugins: ClaudePlugins;
+	plugins: PluginManagers;
 }
 interface Store {
 	path: string;
@@ -258,7 +258,14 @@ export class McpManager {
 		}
 		return true;
 	}
-	list(runtime: ResourceRuntime, target?: ExtensionTarget): ResourceList<McpServerInfo> {
+	/** Only the resource browser includes read-only servers bundled with a plugin. */
+	async list(runtime: ResourceRuntime, target?: ExtensionTarget): Promise<ResourceList<McpServerInfo>> {
+		const result = this.configured(runtime, target);
+		if (runtime === "claude-code" || runtime === "codex")
+			await this.pluginServers(runtime, target, result.items, result.errors);
+		return result;
+	}
+	private configured(runtime: ResourceRuntime, target?: ExtensionTarget): ResourceList<McpServerInfo> {
 		const items: McpServerInfo[] = [];
 		const errors: string[] = [];
 		for (const scope of this.scopes(runtime, target)) {
@@ -283,16 +290,20 @@ export class McpManager {
 				errors.push(error instanceof PierProtocolError ? error.message : `无法读取 ${runtime} ${scope} MCP 配置`);
 			}
 		}
-		if (runtime === "claude-code") this.pluginServers(target, items, errors);
 		return { items, errors };
 	}
 
-	/** Servers of enabled Claude Code plugins, named `plugin:<plugin>:<server>` like Claude Code does. */
-	private pluginServers(target: ExtensionTarget | undefined, items: McpServerInfo[], errors: string[]): void {
-		const listed = this.options.plugins.list(target);
+	/** Use the plugin namespace so these servers cannot be passed to standalone server operations. */
+	private async pluginServers(
+		runtime: "claude-code" | "codex",
+		target: ExtensionTarget | undefined,
+		items: McpServerInfo[],
+		errors: string[],
+	): Promise<void> {
+		const listed = await this.options.plugins[runtime].list(target, { settingsErrors: runtime === "claude-code" });
 		errors.push(...listed.errors);
 		let disabled: string[] = [];
-		if (target) {
+		if (runtime === "claude-code" && target) {
 			try {
 				const state = this.store("claude-code", "local", target);
 				disabled = strings(object(object(state.doc.projects)[target.path]).disabledMcpServers);
@@ -304,9 +315,9 @@ export class McpManager {
 			if (!plugin.enabled) continue;
 			for (const server of plugin.mcpServers) {
 				const name = `plugin:${plugin.name}:${server.name}`;
-				const enabled = !disabled.includes(name);
+				const enabled = server.enabled ?? !disabled.includes(name);
 				items.push({
-					runtime: "claude-code",
+					runtime,
 					scope: plugin.scope,
 					name,
 					path: server.path,
@@ -321,7 +332,7 @@ export class McpManager {
 
 	/** Match pi's global/project merge, including project enablement-only overrides. */
 	piConfig(cwd: string): LoadedMcpConfig {
-		const { items, errors } = this.list("pi", { id: "", path: cwd });
+		const { items, errors } = this.configured("pi", { id: "", path: cwd });
 		let autoEnableCodemode: boolean | undefined;
 		for (const scope of ["user", "project"] as const) {
 			try {
@@ -395,9 +406,8 @@ export class McpManager {
 		return server;
 	}
 	require(runtime: ResourceRuntime, scope: ResourceScope, name: string, target?: ExtensionTarget): McpServerInfo {
-		const found = this.list(runtime, target).items.find((s) => s.scope === scope && s.name === name);
+		const found = this.configured(runtime, target).items.find((s) => s.scope === scope && s.name === name);
 		if (!found) throw new PierProtocolError("NOT_FOUND", "MCP 服务器不存在，请刷新列表");
-		if (found.plugin) throw new PierProtocolError("BAD_REQUEST", "插件提供的 MCP 服务器随插件启用或停用，不能单独修改");
 		return found;
 	}
 	private write(
@@ -481,7 +491,7 @@ export class McpManager {
 		if (runtime === "pi") validatePiOptions(config);
 		if (runtime === "pi" && scope === "project" && piOverride(config)) {
 			if (
-				!this.list("pi").items.some((s) => s.name === name) ||
+				!this.configured("pi").items.some((s) => s.name === name) ||
 				Object.keys(config).some((k) => !["enabled", "exposure", "toolExposure"].includes(k))
 			)
 				throw new PierProtocolError("BAD_REQUEST", "项目 MCP 覆盖需要同名全局服务器，仅能覆盖启用状态和工具展示方式");
@@ -491,7 +501,7 @@ export class McpManager {
 		if (runtime === "pi" && scope === "project" && config.auth !== undefined)
 			throw new PierProtocolError("BAD_REQUEST", "项目 MCP 不能引用 pi 全局服务商凭据");
 		const store = this.store(runtime, scope, target);
-		const current = this.list(runtime, target).items.find((s) => s.scope === scope && s.name === name);
+		const current = this.configured(runtime, target).items.find((s) => s.scope === scope && s.name === name);
 		if (current && (create || !expectedRevision || current.revision !== expectedRevision))
 			throw new PierProtocolError("CONFLICT", "该 MCP 已存在或已被修改，请刷新后重试");
 		if (!current && expectedRevision) throw new PierProtocolError("CONFLICT", "该 MCP 已被删除，请刷新后重试");

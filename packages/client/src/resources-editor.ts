@@ -1,4 +1,11 @@
-import type { McpServerInfo, PluginInfo, ResourceMethod, ResourceRuntime, ResourceScope } from "@pier/protocol";
+import {
+	type McpServerInfo,
+	type PluginInfo,
+	parseProtocolVersion,
+	type ResourceMethod,
+	type ResourceRuntime,
+	type ResourceScope,
+} from "@pier/protocol";
 
 export const RESOURCE_RUNTIME_LABEL: Record<ResourceRuntime, string> = {
 	pi: "pi",
@@ -15,17 +22,47 @@ export const RESOURCE_SCOPE_LABEL: Record<ResourceScope, string> = {
 	project: "项目",
 	local: "本地（当前项目）",
 };
-/**
- * How long a client waits for a resource request: `mcp.test` connects to the server and
- * `plugins.uninstall` runs the `claude` CLI, which the Host allows 60 seconds.
- */
+/** Desktop and mobile must agree on Host support and the scope of destructive actions. */
+export function pluginActions(runtime: ResourceRuntime, version: string | undefined, workspaceId: string) {
+	const protocol = parseProtocolVersion(version ?? "");
+	const supports = (minor: number) =>
+		Boolean(protocol && (protocol.major > 1 || (protocol.major === 1 && protocol.minor >= minor)));
+	const codex = runtime === "codex" && supports(104);
+	const claude = runtime === "claude-code" && supports(74);
+	return {
+		supported: codex || claude,
+		install: codex && !workspaceId,
+		uninstall: (codex && !workspaceId) || (claude && supports(75)),
+	};
+}
+
+export function pluginHint(runtime: ResourceRuntime, workspaceId: string): string {
+	if (runtime !== "codex") return "在 Claude Code 中使用 /plugin 安装或更新插件。修改后请新建或重新打开会话。";
+	return workspaceId
+		? "开关只修改当前项目的 .codex/config.toml，Codex 仅加载受信任项目的配置。安装或卸载请切换到「仅全局」。"
+		: "全局开关适用于没有单独配置的项目。修改后请新建或重新打开 Codex 会话。";
+}
+
+export const CODEX_INSTALL_HINT =
+	"输入已配置市场中的插件 ID，例如 demo@my-market。Codex 将在这台电脑上全局安装插件，请确认来源可信。";
+export const CODEX_REMOVE_HINT =
+	"将在这台电脑上运行 codex plugin remove，移除插件的全局配置和本地缓存。项目中的单独配置会保留。请重新打开 Codex 会话。";
+
+/** Native plugin commands may take 60 seconds in addition to discovering the installation. */
 export function resourceRequestTimeoutMs(method: ResourceMethod): number {
-	return method === "plugins.uninstall" ? 90_000 : method === "mcp.test" ? 60_000 : 45_000;
+	return method === "plugins.install" || method === "plugins.uninstall"
+		? 90_000
+		: method === "mcp.test"
+			? 60_000
+			: 45_000;
 }
 export const NEW_SKILL_TEXT = "---\nname: my-skill\ndescription: 描述这个技能的用途\n---\n\n在这里编写技能指令。\n";
 
-/** What a Claude Code plugin brings, e.g. "3 个技能 · 1 个 MCP 服务器 · Hooks". */
-export function pluginContentsLabel(plugin: Pick<PluginInfo, "contents">): string {
+/** What a plugin brings, e.g. "3 个技能 · 1 个 MCP 服务器 · Hooks". */
+export function pluginContentsLabel(
+	plugin: Pick<PluginInfo, "contents"> & Partial<Pick<PluginInfo, "path" | "runtime">>,
+): string {
+	if (plugin.runtime === "codex" && !plugin.path) return "暂无本地副本";
 	const { skills, commands, agents, mcpServers, hooks } = plugin.contents;
 	const parts = [
 		skills ? `${skills} 个技能` : "",
@@ -34,7 +71,11 @@ export function pluginContentsLabel(plugin: Pick<PluginInfo, "contents">): strin
 		mcpServers ? `${mcpServers} 个 MCP 服务器` : "",
 		hooks ? "Hooks" : "",
 	].filter(Boolean);
-	return parts.length ? parts.join(" · ") : "没有技能、命令、Agent、MCP 或 Hooks";
+	return parts.length
+		? parts.join(" · ")
+		: plugin.runtime === "codex"
+			? "未检测到技能、MCP 或 Hooks"
+			: "没有技能、命令、Agent、MCP 或 Hooks";
 }
 
 export interface McpDraft {

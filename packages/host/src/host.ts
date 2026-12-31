@@ -110,10 +110,12 @@ import { realPathSync } from "./real-path.ts";
 import { type PairingCaller, RemoteAccess, type RemoteAccessOptions } from "./remote/remote-access.ts";
 import { AgentConfigFiles } from "./runtimes/agent-config.ts";
 import { ClaudePlugins } from "./runtimes/claude-plugins.ts";
+import { CodexPlugins } from "./runtimes/codex-plugins.ts";
 import { AgentInstaller, type AgentInstallerOptions, type InstallableRuntime } from "./runtimes/installation.ts";
 import { configureInstallationPath } from "./runtimes/installation-path.ts";
 import { McpManager } from "./runtimes/mcp.ts";
 import { testMcp } from "./runtimes/mcp-client.ts";
+import type { PluginManagers } from "./runtimes/plugin-files.ts";
 import { SkillManager } from "./runtimes/skills.ts";
 import type { AgentRuntime } from "./runtimes/types.ts";
 import { ScheduledTasks } from "./scheduled-tasks.ts";
@@ -313,6 +315,7 @@ const AUDITED_METHODS = new Set<MethodName>([
 	"mcp.setEnabled",
 	"mcp.delete",
 	"mcp.test",
+	"plugins.install",
 	"plugins.setEnabled",
 	"plugins.uninstall",
 	"tunnel.open",
@@ -450,6 +453,8 @@ function auditDetail(method: MethodName, params: Record<string, unknown>): Recor
 		case "mcp.delete":
 		case "mcp.test":
 			return { runtime: params.runtime, scope: params.scope, name: params.name, workspaceId: params.workspaceId };
+		case "plugins.install":
+			return { runtime: params.runtime, id: params.id };
 		case "plugins.setEnabled":
 			return { runtime: params.runtime, id: params.id, enabled: params.enabled, workspaceId: params.workspaceId };
 		case "plugins.uninstall":
@@ -752,7 +757,7 @@ export class PierHost implements RequestHandler {
 	private readonly accounts: NativeAccounts;
 	private readonly proxies: XraySources;
 	readonly agentConfig: AgentConfigFiles;
-	readonly claudePlugins: ClaudePlugins;
+	readonly plugins: PluginManagers;
 	readonly skills: SkillManager;
 	readonly mcp: McpManager;
 	readonly agentInstaller: AgentInstaller;
@@ -811,6 +816,8 @@ export class PierHost implements RequestHandler {
 			if (windows) this.quotas.update("codex", id, windows);
 			else this.quotas.invalidate("codex", id);
 		};
+		const codexProxy = () => this.proxies.resolve(this.config.accountProxy("codex"));
+		const codexEnv = agents.codex ? agents.codex.env : undefined;
 		const nativeRuntimes = {
 			"claude-code":
 				agents.claudeCode === false
@@ -830,8 +837,11 @@ export class PierHost implements RequestHandler {
 							managedDirectory,
 							installationHome,
 							accountLines,
-							accountProxy: () => this.proxies.resolve(this.config.accountProxy("codex")),
+							accountProxy: codexProxy,
 							...agents.codex,
+							...(options.agentConfigDirs?.codex
+								? { env: { ...(codexEnv ?? process.env), CODEX_HOME: options.agentConfigDirs.codex } }
+								: {}),
 							onQuota,
 						}),
 		};
@@ -995,21 +1005,24 @@ export class PierHost implements RequestHandler {
 				options.agentConfigDirs?.opencode ??
 				opencodeConfigDir({ ...process.env, ...(agents.opencode ? agents.opencode.env : undefined) }),
 		});
-		this.claudePlugins = new ClaudePlugins(this.agentConfig, () => nativeRuntimes["claude-code"]?.executable());
+		this.plugins = {
+			"claude-code": new ClaudePlugins(this.agentConfig, () => nativeRuntimes["claude-code"]?.executable()),
+			codex: new CodexPlugins(this.agentConfig, nativeRuntimes.codex, codexProxy, codexEnv),
+		};
 		this.skills = new SkillManager({
 			home: options.resourceHome ?? homedir(),
 			agentDir: env.agentDir,
 			trashDir: join(this.pierDir, "trash", "skills"),
 			extensions: this.extensions,
 			configs: this.agentConfig,
-			plugins: this.claudePlugins,
+			plugins: this.plugins,
 		});
 		this.mcp = new McpManager({
 			home: options.resourceHome,
 			agentDir: env.agentDir,
 			pierDir: this.pierDir,
 			configs: this.agentConfig,
-			plugins: this.claudePlugins,
+			plugins: this.plugins,
 		});
 		env.setMcpConfig((cwd) => this.mcp.piConfig(cwd));
 		this.providers = new ProviderManager(env, {
@@ -1608,9 +1621,13 @@ export class PierHost implements RequestHandler {
 		return pending.result;
 	}
 
-	private async applyResourceChange(runtime: ResourceRuntime, workspaceId?: string): Promise<void> {
+	private async applyResourceChange(
+		runtime: ResourceRuntime,
+		workspaceId?: string,
+		scope: AgentConfigScope = "user",
+	): Promise<void> {
 		if (runtime === "pi") await this.applyExtensionChange(workspaceId);
-		else this.applyAgentConfigChange(runtime, "user", workspaceId);
+		else this.applyAgentConfigChange(runtime, scope, workspaceId);
 		this.broadcast({ type: "resources.changed", runtime, ...(workspaceId ? { workspaceId } : {}) });
 	}
 
@@ -1700,23 +1717,34 @@ export class PierHost implements RequestHandler {
 					this.mcp.connectionServer(p.runtime, p.scope, p.name, this.extensionTarget(p.workspaceId)),
 					p.workspaceId ? this.requireWorkspace(p.workspaceId).path : undefined,
 				),
-			"plugins.list": (_ctx, p) => {
-				if (p.runtime !== "claude-code") return { items: [], errors: [] };
-				const { plugins, errors } = this.claudePlugins.list(this.extensionTarget(p.workspaceId));
+			"plugins.list": async (_ctx, p) => {
+				if (p.runtime !== "claude-code" && p.runtime !== "codex") return { items: [], errors: [] };
+				const { plugins, errors } = await this.plugins[p.runtime].list(this.extensionTarget(p.workspaceId));
 				return {
 					items: plugins.map(({ skills: _skills, mcpServers: _servers, managed: _managed, ...info }) => info),
 					errors,
 				};
 			},
+			"plugins.install": async (_ctx, p) => {
+				await this.plugins.codex.install(p.id);
+				await this.applyResourceChange(p.runtime);
+				return { installed: true };
+			},
 			"plugins.setEnabled": async (_ctx, p) => {
-				if (p.runtime !== "claude-code") throw new PierProtocolError("BAD_REQUEST", "只有 Claude Code 支持插件");
-				const result = this.claudePlugins.setEnabled(p.id, p.enabled, this.extensionTarget(p.workspaceId));
-				await this.applyResourceChange(p.runtime, p.workspaceId);
+				if (p.runtime !== "claude-code" && p.runtime !== "codex")
+					throw new PierProtocolError("BAD_REQUEST", "此 Agent 不支持插件管理");
+				const result = await this.plugins[p.runtime].setEnabled(p.id, p.enabled, this.extensionTarget(p.workspaceId));
+				await this.applyResourceChange(
+					p.runtime,
+					p.workspaceId,
+					p.runtime === "codex" && p.workspaceId ? "project" : "user",
+				);
 				return result;
 			},
 			"plugins.uninstall": async (_ctx, p) => {
-				if (p.runtime !== "claude-code") throw new PierProtocolError("BAD_REQUEST", "只有 Claude Code 支持插件");
-				await this.claudePlugins.uninstall(p.id, p.keepData, this.extensionTarget(p.workspaceId));
+				if (p.runtime !== "claude-code" && p.runtime !== "codex")
+					throw new PierProtocolError("BAD_REQUEST", "此 Agent 不支持插件管理");
+				await this.plugins[p.runtime].uninstall(p.id, p.keepData, this.extensionTarget(p.workspaceId));
 				await this.applyResourceChange(p.runtime, p.workspaceId);
 				return { uninstalled: true };
 			},

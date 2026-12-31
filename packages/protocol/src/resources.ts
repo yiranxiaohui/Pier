@@ -23,8 +23,8 @@ export interface SkillInfo {
 	deletable: boolean;
 	shared: boolean;
 	/**
-	 * The Claude Code plugin (`name@marketplace`) that provides the skill (1.74). Plugin skills are
-	 * read-only; `name` is the `plugin:skill` name Claude Code uses.
+	 * The Claude Code or Codex plugin (`name@marketplace`) that provides the skill (1.74, Codex 1.104). Plugin skills are
+	 * read-only; `name` is the `plugin:skill` name.
 	 */
 	plugin?: string;
 }
@@ -45,16 +45,16 @@ export interface McpServerInfo {
 	config: Record<string, unknown>;
 	revision: string;
 	/**
-	 * The Claude Code plugin (`name@marketplace`) that provides the server (1.74). Plugin servers
-	 * are read-only and named `plugin:<plugin>:<server>` like Claude Code does.
+	 * The Claude Code or Codex plugin (`name@marketplace`) that provides the server (1.74, Codex 1.104). Plugin servers
+	 * are read-only and named `plugin:<plugin>:<server>`.
 	 */
 	plugin?: string;
 }
 
-/** A Claude Code plugin installed with `/plugin` or `claude plugin install` (1.74). */
+/** An installed Claude Code (1.74) or Codex (1.104) plugin. */
 export interface PluginInfo {
 	runtime: ResourceRuntime;
-	/** `name@marketplace`, the key of `enabledPlugins`. */
+	/** `name@marketplace`, the key of Claude `enabledPlugins` or Codex `plugins`. */
 	id: string;
 	name: string;
 	marketplace: string;
@@ -63,10 +63,12 @@ export interface PluginInfo {
 	author?: string;
 	/** Where it was installed: `user`, or `project` / `local` for the selected workspace. */
 	scope: ResourceScope;
-	/** The installed plugin directory. */
+	/** Installed directory, empty if Codex has no local copy. */
 	path: string;
 	/** Only enabled plugins load their skills, commands, agents, hooks and MCP servers. */
 	enabled: boolean;
+	/** Codex controls some plugin installations and activation states (1.104). */
+	readOnlyReason?: string;
 	contents: { skills: number; commands: number; agents: number; mcpServers: number; hooks: boolean };
 }
 
@@ -82,6 +84,12 @@ export interface McpTestResult {
 	/** Fixed status text: subprocess output and credentials are never returned. */
 	message: string;
 }
+
+/** No shell metacharacters, option-like IDs, or path components in either part. */
+export const CodexPluginIdSchema = z
+	.string()
+	.max(300)
+	.regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]*@[a-zA-Z0-9][a-zA-Z0-9._+-]*$/);
 
 const Target = { runtime: ResourceRuntimeSchema, workspaceId: z.string().min(1).max(256).optional() };
 const SkillRef = { ...Target, path: z.string().min(1).max(4096) };
@@ -118,12 +126,14 @@ export const ResourceMethodSchemas = {
 	"mcp.delete": z.object({ ...McpRef, expectedRevision: z.string() }),
 	/** Explicitly connects (and starts stdio processes) only when the user requests a test. */
 	"mcp.test": z.object(McpRef),
-	/** Claude Code plugins (1.74); other runtimes have none. */
+	/** Claude Code plugins (1.74) and Codex plugins (1.104). */
 	"plugins.list": z.object(Target),
+	/** Global install from a marketplace already known to Codex (1.104). */
+	"plugins.install": z.strictObject({ runtime: z.literal("codex"), id: CodexPluginIdSchema }),
 	"plugins.setEnabled": z.object({ ...Target, id: z.string().min(1).max(300), enabled: z.boolean() }),
 	/**
 	 * Runs `claude plugin uninstall` for the installation `plugins.list` shows (1.75). `keepData`
-	 * keeps the plugin's persistent data directory.
+	 * keeps the plugin's persistent data directory. Codex (1.104) uses `codex plugin remove` without keepData.
 	 */
 	"plugins.uninstall": z.object({ ...Target, id: z.string().min(1).max(300), keepData: z.boolean().default(false) }),
 } as const;

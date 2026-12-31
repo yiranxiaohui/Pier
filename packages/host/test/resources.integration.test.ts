@@ -72,6 +72,10 @@ describe("unified Skills and MCP", () => {
 			"mcp.list",
 			"mcp.save",
 			"mcp.test",
+			"plugins.list",
+			"plugins.install",
+			"plugins.setEnabled",
+			"plugins.uninstall",
 		] as const)
 			expect(LOCAL_ONLY_METHODS.has(method)).toBe(false);
 	});
@@ -852,7 +856,7 @@ describe("unified Skills and MCP", () => {
 				client.request("plugins.setEnabled", { runtime: "claude-code", id: `other-kit@${mkt}`, enabled: true }),
 			).rejects.toMatchObject({ code: "NOT_FOUND" });
 			await expect(
-				client.request("plugins.setEnabled", { runtime: "codex", id: `demo-kit@${mkt}`, enabled: true }),
+				client.request("plugins.setEnabled", { runtime: "pi", id: `demo-kit@${mkt}`, enabled: true }),
 			).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		});
 
@@ -866,7 +870,7 @@ describe("unified Skills and MCP", () => {
 				client.request("plugins.uninstall", { runtime: "claude-code", id: `other-kit@${mkt}` }),
 			).rejects.toMatchObject({ code: "NOT_FOUND" });
 			await expect(
-				client.request("plugins.uninstall", { runtime: "codex", id: `demo-kit@${mkt}` }),
+				client.request("plugins.uninstall", { runtime: "opencode", id: `demo-kit@${mkt}` }),
 			).rejects.toMatchObject({ code: "BAD_REQUEST" });
 			expect(readFileSync(join(claude, "plugins", "installed_plugins.json"), "utf8")).toBe(registry);
 		});

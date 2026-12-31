@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { mcpConfig, mcpDraft, resourceRuntimes } from "../src/resources-editor.ts";
+import {
+	mcpConfig,
+	mcpDraft,
+	pluginActions,
+	resourceRequestTimeoutMs,
+	resourceRuntimes,
+} from "../src/resources-editor.ts";
 
 describe("unified MCP forms", () => {
 	it("round trips OpenCode local and remote definitions in the desktop and mobile form", () => {
@@ -82,5 +88,25 @@ describe("unified MCP forms", () => {
 		});
 		expect(draft.transport).toBe("inherit");
 		expect(mcpConfig(draft, "pi")).toEqual({ exposure: "direct" });
+	});
+});
+
+describe("native plugin support", () => {
+	it("gates actions on the selected Host and scope in both clients", () => {
+		const unavailable = { supported: false, install: false, uninstall: false };
+		expect(pluginActions("codex", "1.103", "")).toEqual(unavailable);
+		expect(pluginActions("codex", undefined, "")).toEqual(unavailable);
+		expect(pluginActions("codex", "1.104", "")).toEqual({ supported: true, install: true, uninstall: true });
+		expect(pluginActions("codex", "1.104", "workspace")).toEqual({ supported: true, install: false, uninstall: false });
+		expect(pluginActions("claude-code", "1.74", "")).toEqual({ supported: true, install: false, uninstall: false });
+		expect(pluginActions("claude-code", "1.75", "workspace")).toEqual({
+			supported: true,
+			install: false,
+			uninstall: true,
+		});
+		expect(pluginActions("opencode", "1.104", "")).toEqual(unavailable);
+		expect(pluginActions("pi", "1.104", "")).toEqual(unavailable);
+		expect(resourceRequestTimeoutMs("plugins.install")).toBe(90_000);
+		expect(resourceRequestTimeoutMs("plugins.uninstall")).toBe(90_000);
 	});
 });

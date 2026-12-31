@@ -1,14 +1,19 @@
 import {
+	CODEX_INSTALL_HINT,
+	CODEX_REMOVE_HINT,
 	type McpDraft,
 	mcpConfig,
 	mcpDraft,
 	NEW_SKILL_TEXT,
+	pluginActions,
 	pluginContentsLabel,
+	pluginHint,
 	RESOURCE_RUNTIME_LABEL,
 	RESOURCE_SCOPE_LABEL,
 	resourceRuntimes,
 } from "@pier/client";
 import {
+	CodexPluginIdSchema,
 	type McpServerInfo,
 	type McpTestResult,
 	type MethodParams,
@@ -30,7 +35,7 @@ type Editor = { kind: "skill"; doc?: SkillDocument } | { kind: "import" } | { ki
 type ResourceTab = "skills" | "mcp" | "plugins";
 const TAB_LABEL: Record<ResourceTab, string> = { skills: "Skills", mcp: "MCP", plugins: "插件" };
 const LIST_METHOD = { skills: "skills.list", mcp: "mcp.list", plugins: "plugins.list" } as const;
-const keyOf = (s: McpServerInfo) => `${s.runtime}:${s.scope}:${s.name}`;
+const keyOf = (s: McpServerInfo) => `${s.runtime}:${s.scope}:${s.plugin ?? ""}:${s.name}`;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function ResourcesScreen() {
@@ -56,14 +61,15 @@ export default function ResourcesScreen() {
 	const [tests, setTests] = useState<Record<string, McpTestResult>>({});
 	const [editor, setEditor] = useState<Editor>();
 	const [deleting, setDeleting] = useState<SkillInfo | McpServerInfo>();
+	const [installId, setInstallId] = useState<string>();
 	const [uninstalling, setUninstalling] = useState<PluginInfo>();
 	const [keepPluginData, setKeepPluginData] = useState(false);
 	const target = { runtime, ...(workspaceId ? { workspaceId } : {}) };
-	// Claude Code plugins (protocol 1.74); other agents have no plugin tab.
-	const pluginsSupported =
-		runtime === "claude-code" && protocol && (protocol.major > 1 || (protocol.major === 1 && protocol.minor >= 74));
-	// Uninstalling a plugin with the Host's `claude` CLI (protocol 1.75).
-	const uninstallSupported = pluginsSupported && protocol && (protocol.major > 1 || protocol.minor >= 75);
+	const {
+		supported: pluginsSupported,
+		install: installSupported,
+		uninstall: uninstallSupported,
+	} = pluginActions(runtime, host.info?.protocolVersion, workspaceId);
 	const tab: ResourceTab = selectedTab === "plugins" && !pluginsSupported ? "skills" : selectedTab;
 	const tabs: ResourceTab[] = pluginsSupported ? ["skills", "mcp", "plugins"] : ["skills", "mcp"];
 	const loadId = useRef(0);
@@ -117,6 +123,15 @@ export default function ResourcesScreen() {
 		} finally {
 			setBusy(false);
 		}
+	};
+	const installPlugin = () => {
+		const id = installId?.trim();
+		if (!id || !installSupported || !CodexPluginIdSchema.safeParse(id).success) return;
+		void run(async () => {
+			await store.resourceRequest("plugins.install", { runtime: "codex", id });
+			store.toast("info", `已安装 ${id}`);
+			setInstallId(undefined);
+		});
 	};
 	const matches = (s: SkillInfo | McpServerInfo | PluginInfo) =>
 		`${s.name} ${s.path} ${"description" in s ? s.description : ""} ${"id" in s ? s.id : ""}`
@@ -190,22 +205,29 @@ export default function ResourcesScreen() {
 						</View>
 						<Muted>
 							{tab === "plugins"
-								? `插件在 Claude Code 中用 /plugin 或 claude plugin install 安装。${uninstallSupported ? "卸载会在这台电脑上运行 claude plugin uninstall。" : ""}停用或卸载的插件不加载它的技能、命令、Agent、Hooks 与 MCP；修改后新建或重新打开会话。`
+								? pluginHint(runtime, workspaceId)
 								: runtime === "pi"
 									? "空闲会话自动重新加载，运行中的会话完成后执行 /reload。"
 									: "修改后新建或重新打开 Agent 会话。"}
+							{runtime === "codex" && !pluginsSupported
+								? " 管理 Codex 插件需要更新目标电脑的 Pier Host 至协议 1.104 或更高。"
+								: null}
 							{tab === "skills" && runtime === "claude-code" ? " 停用通过技能权限规则生效。" : ""}
-							{tab === "skills" && pluginsSupported ? " 插件中的技能只能查看。" : ""}
+							{tab === "skills" && pluginsSupported ? " 插件技能可以查看和单独启停。" : ""}
 							{tab === "mcp" && pluginsSupported ? " 插件提供的服务器随插件启用或停用。" : ""}
 						</Muted>
 						<TextInput
 							style={inputStyle}
-							placeholder="搜索名称或路径"
+							placeholder={tab === "plugins" ? "搜索插件名称、市场或路径" : "搜索名称或路径"}
 							placeholderTextColor={p.muted}
 							value={query}
 							onChangeText={setQuery}
 						/>
-						{tab === "plugins" ? null : (
+						{tab === "plugins" ? (
+							installSupported ? (
+								<Button title="安装插件" variant="primary" small disabled={disabled} onPress={() => setInstallId("")} />
+							) : null
+						) : (
 							<View style={styles.row}>
 								<Button
 									title={tab === "skills" ? "新建技能" : "添加服务器"}
@@ -328,13 +350,14 @@ export default function ResourcesScreen() {
 										{plugin.version ? <Pill text={plugin.version} /> : null}
 										<Pill text={RESOURCE_SCOPE_LABEL[plugin.scope]} />
 										{plugin.marketplace ? <Pill text={plugin.marketplace} /> : null}
+										{plugin.readOnlyReason ? <Pill text={plugin.readOnlyReason} /> : null}
 										<Pill text={plugin.enabled ? "已启用" : "已停用"} />
 									</View>
 									{plugin.description ? <Muted>{plugin.description}</Muted> : null}
 									<Muted>{pluginContentsLabel(plugin)}</Muted>
 									<Text style={[styles.path, { color: p.muted }]}>{plugin.path}</Text>
 									<View style={styles.row}>
-										{uninstallSupported ? (
+										{uninstallSupported && !plugin.readOnlyReason ? (
 											<Button
 												title="卸载"
 												small
@@ -346,9 +369,9 @@ export default function ResourcesScreen() {
 											/>
 										) : null}
 										<Switch
-											accessibilityLabel={`启用 ${plugin.name}`}
+											accessibilityLabel={plugin.enabled ? `停用 ${plugin.name}` : `启用 ${plugin.name}`}
 											value={plugin.enabled}
-											disabled={disabled}
+											disabled={disabled || Boolean(plugin.readOnlyReason)}
 											onValueChange={(enabled) =>
 												void run(() =>
 													store.resourceRequest("plugins.setEnabled", { ...target, id: plugin.id, enabled }),
@@ -364,7 +387,7 @@ export default function ResourcesScreen() {
 								{query
 									? "没有匹配的资源"
 									: tab === "plugins"
-										? "还没有安装 Claude Code 插件。"
+										? `还没有安装 ${RESOURCE_RUNTIME_LABEL[runtime]} 插件。`
 										: "还没有资源，点击上方按钮添加。"}
 							</Muted>
 						) : null}
@@ -448,22 +471,55 @@ export default function ResourcesScreen() {
 					</View>
 				</Sheet>
 			) : null}
+			{installId !== undefined ? (
+				<Sheet onClose={() => !busy && setInstallId(undefined)}>
+					<Text style={[styles.name, { color: p.text }]}>安装 Codex 插件</Text>
+					<Muted>{CODEX_INSTALL_HINT}</Muted>
+					<TextInput
+						style={inputStyle}
+						value={installId}
+						onChangeText={setInstallId}
+						accessibilityLabel="插件 ID"
+						placeholder="插件名@市场名"
+						placeholderTextColor={p.muted}
+						autoCapitalize="none"
+						autoCorrect={false}
+						editable={!disabled}
+					/>
+					<View style={styles.row}>
+						<Button title="取消" disabled={disabled} onPress={() => setInstallId(undefined)} />
+						<Button
+							title={busy ? "正在安装…" : "确认安装"}
+							variant="primary"
+							disabled={disabled || !CodexPluginIdSchema.safeParse(installId.trim()).success}
+							onPress={installPlugin}
+						/>
+					</View>
+				</Sheet>
+			) : null}
 			{uninstalling ? (
 				<Sheet onClose={() => !busy && setUninstalling(undefined)}>
 					<Text style={[styles.name, { color: p.text }]}>卸载 {uninstalling.name}</Text>
-					<Muted>
-						将在这台电脑上运行 claude plugin uninstall，从{RESOURCE_SCOPE_LABEL[uninstalling.scope]}
-						范围卸载这个插件，它的技能、命令、Agent、Hooks 与 MCP 不再加载。已打开的 Claude Code 会话需要重新打开。
-					</Muted>
-					<View style={styles.row}>
-						<Switch
-							accessibilityLabel="保留插件数据"
-							value={keepPluginData}
-							disabled={disabled}
-							onValueChange={setKeepPluginData}
-						/>
-						<Muted>保留插件数据（重新安装后可以继续使用）</Muted>
-					</View>
+					{uninstalling.runtime === "codex" ? (
+						<Muted>{CODEX_REMOVE_HINT}</Muted>
+					) : (
+						<>
+							<Muted>
+								将在这台电脑上运行 claude plugin uninstall，从{RESOURCE_SCOPE_LABEL[uninstalling.scope]}
+								范围卸载这个插件，它的技能、命令、Agent、Hooks 与 MCP 不再加载。已打开的 Claude Code 会话需要重新打开。
+							</Muted>
+							<View style={styles.row}>
+								<Switch
+									accessibilityLabel="保留插件数据"
+									value={keepPluginData}
+									disabled={disabled}
+									onValueChange={setKeepPluginData}
+								/>
+								<Muted>保留插件数据（重新安装后可以继续使用）</Muted>
+							</View>
+						</>
+					)}
+					<Muted>{uninstalling.id}</Muted>
 					<View style={styles.row}>
 						<Button title="取消" disabled={disabled} onPress={() => setUninstalling(undefined)} />
 						<Button
@@ -475,7 +531,7 @@ export default function ResourcesScreen() {
 									await store.resourceRequest("plugins.uninstall", {
 										...target,
 										id: uninstalling.id,
-										keepData: keepPluginData,
+										...(uninstalling.runtime === "claude-code" ? { keepData: keepPluginData } : {}),
 									});
 									store.toast("info", `已卸载 ${uninstalling.name}`);
 									setUninstalling(undefined);

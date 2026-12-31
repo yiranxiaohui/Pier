@@ -1248,6 +1248,7 @@ export interface MethodResults {
 	"mcp.delete": { deleted: boolean };
 	"mcp.test": McpTestResult;
 	"plugins.list": ResourceList<PluginInfo>;
+	"plugins.install": { installed: boolean };
 	"plugins.setEnabled": { changed: boolean };
 	"plugins.uninstall": { uninstalled: boolean };
 	"tunnel.open": { tunnelId: string };

@@ -179,7 +179,8 @@ const GROUPS: Array<{ title: string; items: SectionDef[] }> = [
 				id: "resources",
 				label: "Skills 与 MCP",
 				icon: IconPuzzle,
-				keywords: "skills 技能 mcp 服务器 管理 opencode claude codex pi 添加 导入 编辑 启用 停用 测试连接",
+				keywords:
+					"skills 技能 mcp 服务器 插件 plugin 安装 卸载 管理 opencode claude codex pi 添加 导入 编辑 启用 停用 测试连接",
 				online: true,
 			},
 			{
@@ -239,7 +240,7 @@ const PAGE_DESCRIPTIONS: Record<PreferenceSection, string> = {
 	models: "为 pi 连接模型服务商，选择 pi 新会话的默认模型。",
 	workspaces: "管理项目目录，为每个工作区选择合适的工具审批策略。",
 	extensions: "发现与管理 pi 的扩展包，为 pi 的工作流程添加更多能力。",
-	resources: "统一管理 Agent 的技能与 MCP 服务器。",
+	resources: "管理 Agent 的技能、MCP 服务器与插件。",
 	pi: "安装或更新 pi，调整它的模型、工具与运行偏好。",
 	claude: "安装或更新 Claude Code，配置模型、权限和运行环境。",
 	codex: "安装或更新 Codex，配置模型、审批策略和沙箱。",
