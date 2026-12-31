@@ -58,6 +58,7 @@ import type {
 	MethodParams,
 	MethodResult,
 	ModelInfo,
+	NativeQuotaSnapshot,
 	PackageManagerInfo,
 	PairingRequest,
 	PairingResolution,
@@ -67,6 +68,7 @@ import type {
 	ProgressSettings,
 	ProviderInfo,
 	ProviderListResult,
+	QuotaDisplayMode,
 	RemoteAccessStatus,
 	ResourceMethod,
 	ScheduledTask,
@@ -105,6 +107,7 @@ import { workspaceNameError } from "./file-names.ts";
 import { imageFileName, parseDataUrl } from "./image-clipboard.ts";
 import { type LoginPrompt, runNativeLogin } from "./native-login.ts";
 import { newSessionDefaultsFromSettings } from "./new-session-defaults.ts";
+import { clearQuotaDisplays, quotaDisplay } from "./quota-display.ts";
 import { withSessionActivity } from "./session-list.ts";
 import { type AccountSection, remotePageBlocker } from "./settings-target.ts";
 import { beginWorkspacePaste, finishWorkspacePaste, renameWorkspaceClipboardPath } from "./workspace-clipboard.ts";
@@ -1090,6 +1093,13 @@ export class PierStore {
 
 	/** Update one computer's state. */
 	private patchNode(node: string, patch: Partial<NodeState>): void {
+		if (patch.connection && patch.connection !== "open" && this.state.nodes[node]?.connection === "open") {
+			const client = this.clients.get(node);
+			if (client) {
+				invalidateQuotaReads(client);
+				clearQuotaDisplays(client);
+			}
+		}
 		this.set((s) => ({ nodes: { ...s.nodes, [node]: { ...(s.nodes[node] ?? EMPTY_NODE), ...patch } } }));
 	}
 
@@ -1536,6 +1546,11 @@ export class PierStore {
 			}
 			// A run that ends (or pauses for an answer) has likely written files.
 			if (state === "idle" || pendingUi > 0) this.bumpFiles(workspaceId);
+		} else if (event.type === "runtime.accountQuotaUpdated") {
+			const client = this.clients.get(node);
+			if (client && isAccountRuntime(event.runtime) && typeof event.id === "string") {
+				quotaDisplay(client, event.runtime, event.id).publish(event.quota as NativeQuotaSnapshot | undefined);
+			}
 		} else if (event.type === "update.status") {
 			if (node !== LOCAL_NODE) this.onPeerUpdateStatus(node, event.status as AppUpdateStatus);
 		} else if (event.type === "host.notice") {
@@ -1562,7 +1577,11 @@ export class PierStore {
 			if (managed) this.set((s) => ({ piSettingsVersion: s.piSettingsVersion + 1 }));
 		} else if (event.type === "runtime.changed") {
 			const client = this.clients.get(node);
-			if (client && isAccountRuntime(event.runtime)) invalidateQuotaReads(client);
+			if (client && isAccountRuntime(event.runtime)) {
+				invalidateQuotaReads(client);
+				// Older hosts have no per-account invalidation event.
+				if (!hostSpeaks(client.host, 103)) clearQuotaDisplays(client, event.runtime);
+			}
 			// New-chat pickers may target a different computer than the settings page.
 			this.set((s) => ({ agentConfigVersion: s.agentConfigVersion + 1 }));
 			if (event.runtime === "pi") {
@@ -2512,6 +2531,7 @@ export class PierStore {
 		id: string,
 		signal: AbortSignal,
 		workspaceNode?: string,
+		mode: QuotaDisplayMode = "display",
 	) {
 		// A conversation may be running on a different computer from the one selected in settings.
 		const target = () => this.openClient(workspaceNode ?? this.state.settingsNode);
@@ -2521,13 +2541,15 @@ export class PierStore {
 		while (this.quotaReads.size >= 3 && !signal.aborted) await Promise.race(this.quotaReads).catch(() => {});
 		signal.throwIfAborted();
 		if (client !== target()) throw this.settingsOffline(workspaceNode);
-		const request = readAccountQuota(client, runtime, id);
-		this.quotaReads.add(request);
-		try {
-			return (await request).windows;
-		} finally {
-			this.quotaReads.delete(request);
-		}
+		return quotaDisplay(client, runtime, id).read(mode, async () => {
+			const request = readAccountQuota(client, runtime, id, { mode });
+			this.quotaReads.add(request);
+			try {
+				return await request;
+			} finally {
+				this.quotaReads.delete(request);
+			}
+		});
 	}
 
 	async proxySources() {
@@ -3492,7 +3514,7 @@ export class PierStore {
 				? { accountId: "host" }
 				: {};
 		if (newChat && !account.accountId && isAccountRuntime(runtime) && recoveryPolicy(client, runtime)) {
-			const selection = await automaticNewChat(client, runtime);
+			const selection = await automaticNewChat(client, runtime, "preview");
 			if (selection) account = { accountId: selection.id };
 		}
 		const result = await client.request("model.list", {

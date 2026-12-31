@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MethodParamsSchemas } from "@pier/protocol";
 import { describe, expect, it, vi } from "vitest";
+import type { CodexRuntime } from "../src/codex/codex-runtime.ts";
 import { claudeQuota, codexQuota, quotaTimeout } from "../src/native-quota.ts";
 import { FakeClaude } from "./fake-claude.ts";
-import { startTestHost } from "./helpers.ts";
+import { Recorder, startTestHost } from "./helpers.ts";
 
 const server = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
 const reset = Math.floor(Date.now() / 1000) + 3600;
@@ -17,7 +18,9 @@ describe("official subscription quota", () => {
 	it("only takes a runtime and a registered profile ID", () => {
 		const schema = MethodParamsSchemas["runtime.accountQuota"];
 		expect(schema.safeParse({ runtime: "codex", id: "host" }).success).toBe(true);
+		expect(schema.safeParse({ runtime: "codex", id: "host", mode: "display" }).success).toBe(true);
 		for (const params of [
+			{ runtime: "codex", id: "host", mode: "invalid" },
 			{ runtime: "codex", id: "../profile" },
 			{ runtime: "pi", id: "host" },
 			{ runtime: "claude-code", id: randomUUID(), proxy },
@@ -123,6 +126,61 @@ describe("official subscription quota", () => {
 			expect(await client.request("runtime.accountQuota", params)).toEqual({ windows: [] });
 			await client.request("runtime.updateAccount", { runtime, change: { action: "remove", id: account.id } });
 			await expect(client.request("runtime.accountQuota", params)).rejects.toMatchObject({ code: "NOT_FOUND" });
+		} finally {
+			await t.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("broadcasts sanitized Codex updates to other windows and forgets them when the login changes", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pier-quota-events-"));
+		const t = await startTestHost({
+			agents: {
+				codex: {
+					executable: process.execPath,
+					args: [server],
+					env: { ...process.env, CODEX_HOME: root, FAKE_CODEX_DIR: root },
+				},
+			},
+		});
+		try {
+			const client = await t.connect();
+			const second = await t.connect();
+			const { accounts } = await client.request("runtime.updateAccount", {
+				runtime: "codex",
+				change: { action: "create", name: "work", proxy },
+			});
+			const account = accounts.find((a) => a.name === "work");
+			if (!account) throw new Error("missing profile");
+			const agent = t.host.pool.accountRuntime("codex", account.id) as CodexRuntime;
+			const app = agent.server(proxy);
+			const probe = vi.spyOn(agent, "accountQuota").mockResolvedValue([{ remainingPercent: 33 }]);
+			const events = new Recorder();
+			second.onEvent(events.handler);
+			const params = { runtime: "codex", id: account.id, mode: "display" } as const;
+			const windows = [{ remainingPercent: 84, windowMinutes: 300 }];
+			await app.request("fake/limits", {
+				limits: { limitId: "codex", primary: { usedPercent: 16, windowDurationMins: 300 } },
+			});
+			const event = await events.waitForType("runtime.accountQuotaUpdated");
+			expect(event.event).toEqual({
+				type: "runtime.accountQuotaUpdated",
+				runtime: "codex",
+				id: account.id,
+				quota: { windows, updatedAt: expect.any(Number) },
+			});
+			await app.request("fake/limits", { limits: { limitId: "other", primary: { usedPercent: 100 } } });
+			expect(await second.request("runtime.accountQuota", params)).toMatchObject({ windows, cached: true });
+			expect(probe).not.toHaveBeenCalled();
+			const mark = events.mark();
+			await app.request("fake/limits", {});
+			expect((await events.waitForType("runtime.accountQuotaUpdated", mark)).event.quota).toBeUndefined();
+			const results = await Promise.all([
+				client.request("runtime.accountQuota", params),
+				second.request("runtime.accountQuota", params),
+			]);
+			expect(results.map((q) => q.windows)).toEqual([[{ remainingPercent: 33 }], [{ remainingPercent: 33 }]]);
+			expect(probe).toHaveBeenCalledTimes(1);
 		} finally {
 			await t.close();
 			rmSync(root, { recursive: true, force: true });

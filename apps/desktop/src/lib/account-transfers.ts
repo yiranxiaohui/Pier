@@ -158,7 +158,7 @@ export class AccountTransfers {
 		if (ctx && id && recoveryPolicy(ctx.client, ctx.runtime) && JSON.stringify(readPolicy(ctx.key)) === approved) {
 			// Block immediately even when this chat is no longer in front or no backup is available.
 			updateAvailability(ctx.key, id, [], true);
-			void readAccountQuota(ctx.client, ctx.runtime, id, true).catch(() => {});
+			void readAccountQuota(ctx.client, ctx.runtime, id, { exhausted: true }).catch(() => {});
 		}
 		if (this.store.getState().selectedSessionId !== c.sessionId) return;
 		this.exhausted.set(c, approved);

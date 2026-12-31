@@ -73,6 +73,7 @@ import {
 	fitConversation,
 } from "./native-handoff/conversation.ts";
 import { NativeLogins } from "./native-login.ts";
+import { NativeQuotaCache } from "./native-quota-cache.ts";
 import { LoopbackRelays } from "./oauth-loopback.ts";
 import { OpenCodeRuntime, type OpenCodeRuntimeOptions, opencodeConfigDir } from "./opencode/opencode-runtime.ts";
 import { detectPackageManagers } from "./package-managers.ts";
@@ -735,6 +736,9 @@ export class PierHost implements RequestHandler {
 	readonly account: AccountManager;
 	readonly loopback = new LoopbackRelays();
 	private readonly logins = new NativeLogins();
+	private readonly quotas = new NativeQuotaCache((runtime, id, quota) =>
+		this.broadcast({ type: "runtime.accountQuotaUpdated", runtime, id, quota }),
+	);
 	readonly browserControllers = new BrowserControllers();
 	readonly tunnels = new HostTunnels();
 	readonly browsers: LocalBrowsers;
@@ -803,6 +807,10 @@ export class PierHost implements RequestHandler {
 			(options.accountSite ? [{ id: "custom", name: "自定义站点", url: options.accountSite }] : YUNLIAN_LINES);
 		const managedDirectory = join(this.pierDir, "agents");
 		const installationHome = options.agentInstaller?.homeDirectory;
+		const onQuota: CodexRuntimeOptions["onQuota"] = (id, windows) => {
+			if (windows) this.quotas.update("codex", id, windows);
+			else this.quotas.invalidate("codex", id);
+		};
 		const nativeRuntimes = {
 			"claude-code":
 				agents.claudeCode === false
@@ -824,6 +832,7 @@ export class PierHost implements RequestHandler {
 							accountLines,
 							accountProxy: () => this.proxies.resolve(this.config.accountProxy("codex")),
 							...agents.codex,
+							onQuota,
 						}),
 		};
 		const opencode =
@@ -837,6 +846,7 @@ export class PierHost implements RequestHandler {
 					installationHome,
 					accountLines,
 					...options,
+					onQuota,
 					accountProxy,
 					officialAccount: true,
 					env: profileEnv(id, directory, options.env),
@@ -936,6 +946,7 @@ export class PierHost implements RequestHandler {
 			onInstalled: (runtime) => {
 				this.pool.runtime(runtime).installationChanged?.();
 				this.accounts.changed(runtime, true);
+				if (nativeRuntime(runtime)) this.quotas.invalidate(runtime);
 				this.broadcast({ type: "runtime.changed", runtime });
 			},
 		});
@@ -1574,6 +1585,7 @@ export class PierHost implements RequestHandler {
 	): void {
 		this.pool.runtimes.find((r) => r.id === runtime)?.configChanged?.();
 		if (scope !== "user") this.accounts.changed(runtime);
+		if (scope === "user" && nativeRuntime(runtime)) this.quotas.invalidate(runtime, "host");
 		this.broadcast({
 			type: "agentConfig.changed",
 			runtime,
@@ -2085,6 +2097,7 @@ export class PierHost implements RequestHandler {
 					const accounts = this.accounts.update({ runtime, change }, (id) =>
 						this.pool.all().some((s) => s.accountId === id),
 					);
+					if (change.action === "edit" || change.action === "remove") this.quotas.invalidate(runtime, change.id);
 					this.pool.clearStoredLists();
 					this.broadcast({ type: "runtime.changed", runtime });
 					if (change.action === "edit" || change.action === "remove")
@@ -2108,6 +2121,7 @@ export class PierHost implements RequestHandler {
 			"runtime.loginWait": async ({ connection }, { flowId }) => {
 				const { status, runtime, accountId } = await this.logins.wait(connection.connectionId, flowId);
 				this.pool.accountRuntime(runtime, accountId).configChanged?.();
+				this.quotas.invalidate(runtime, accountId);
 				this.broadcast({ type: "runtime.changed", runtime });
 				return { status };
 			},
@@ -2119,12 +2133,14 @@ export class PierHost implements RequestHandler {
 			"runtime.accountStatus": async (_ctx, { runtime, id }) => {
 				const { executable } = await this.pool.runtime(runtime).info();
 				const account = this.accounts.forLogin(runtime, id);
-				return { status: executable ? await loginStatus(runtime, executable, account) : ("unknown" as const) };
+				const status = executable ? await loginStatus(runtime, executable, account) : "unknown";
+				if (status === "signed-out" || status === "other") this.quotas.invalidate(runtime, id);
+				return { status };
 			},
-			"runtime.accountQuota": async (_ctx, { runtime, id }) => {
-				const agent = this.pool.accountRuntime(runtime, id);
+			"runtime.accountQuota": async (_ctx, params) => {
+				const agent = this.pool.accountRuntime(params.runtime, params.id);
 				try {
-					return { windows: (await agent.accountQuota?.()) ?? [] };
+					return await this.quotas.read(params, async () => (await agent.accountQuota?.()) ?? []);
 				} catch {
 					// CLI errors and stderr can contain private account or proxy details.
 					throw new PierProtocolError("INTERNAL", "暂时无法获取订阅额度，请检查网络或更新 Agent 后重试。");
@@ -2138,6 +2154,7 @@ export class PierHost implements RequestHandler {
 						this.logins.ensureIdle(runtime, "host");
 						this.config.setAccountProxy(runtime, proxy);
 						agent.configChanged?.();
+						this.quotas.invalidate(runtime, "host");
 						this.broadcast({ type: "runtime.changed", runtime });
 					}
 					const result = this.proxies.describe(proxy ?? undefined);

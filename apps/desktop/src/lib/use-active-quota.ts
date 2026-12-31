@@ -1,60 +1,70 @@
-import type { NativeAgentRuntime, NativeQuotaWindow } from "@pier/protocol";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { NativeAgentRuntime, QuotaDisplayMode } from "@pier/protocol";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { quotaDisplay, scheduleQuotaRead } from "./quota-display.ts";
 import { useStore } from "./store.tsx";
 
-const POLL_MS = 5 * 60_000;
-const STALE_MS = 60_000;
+const empty = () => undefined;
+const noSubscription = () => empty;
 
-/** Used by a header keyed by computer, agent and account. No polling in a hidden window. */
+/** Used by visible account rows and conversation headers. A warm display needs no RPC on mount. */
 export function useActiveQuota(node: string, runtime: NativeAgentRuntime, id: string, running: boolean) {
 	const store = useStore();
-	const [windows, setWindows] = useState<NativeQuotaWindow[]>([]);
-	const [busy, setBusy] = useState(true);
-	const [failed, setFailed] = useState(false);
-	const [revision, setRevision] = useState(0);
-	const refresh = useCallback(() => setRevision((n) => n + 1), []);
-	const wasRunning = useRef(running);
+	const client = store.nodeClient(node);
+	const display = client && quotaDisplay(client, runtime, id);
+	const quota = useSyncExternalStore(display?.subscribe ?? noSubscription, display?.get ?? empty, empty);
+	const [manual, setManual] = useState(false);
+	const [loading, setLoading] = useState(false);
+	const refresh = useCallback(() => setManual(true), []);
+	const read = useCallback(
+		(mode: QuotaDisplayMode, signal: AbortSignal) =>
+			store.nativeAccountQuota(runtime, id, signal, node, mode).catch(() => undefined),
+		[store, node, runtime, id],
+	);
 
 	useEffect(() => {
-		if (wasRunning.current && !running) refresh();
-		wasRunning.current = running;
-	}, [running, refresh]);
-
-	// Each request starts a CLI. Wait out quick session switches and share in-flight reads with routing.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a manual refresh or completed turn restarts the timer.
-	useEffect(() => {
+		if (!manual) return;
 		const controller = new AbortController();
-		let due = 0;
-		let timer: number;
-		const read = async () => {
-			if (document.hidden) return;
-			due = Infinity;
-			window.clearTimeout(timer);
-			setBusy(true);
-			const result = await store.nativeAccountQuota(runtime, id, controller.signal, node).catch(() => undefined);
-			if (controller.signal.aborted) return;
-			const now = Date.now();
-			const active = result?.filter((w) => w.resetsAt === undefined || w.resetsAt > now) ?? [];
-			setFailed(!result);
-			setWindows(active);
-			setBusy(false);
-			const reset = Math.min(...active.map((w) => w.resetsAt ?? Infinity));
-			due = Math.min(now + STALE_MS, reset);
-			timer = window.setTimeout(read, Math.min(POLL_MS, reset - now));
-		};
-		const back = () => {
-			if (Date.now() >= due) void read();
-		};
-		timer = window.setTimeout(read, 350);
-		document.addEventListener("visibilitychange", back);
-		window.addEventListener("focus", back);
-		return () => {
-			controller.abort();
-			window.clearTimeout(timer);
-			document.removeEventListener("visibilitychange", back);
-			window.removeEventListener("focus", back);
-		};
-	}, [store, node, runtime, id, revision]);
+		void read("refresh", controller.signal).finally(() => {
+			if (!controller.signal.aborted) setManual(false);
+		});
+		return () => controller.abort();
+	}, [manual, read]);
 
-	return { windows, busy, failed, refresh };
+	// A notification during the turn (or just after its completion) replaces the fallback probe.
+	const turn = useRef<{ start: typeof quota } | undefined>(undefined);
+	useEffect(() => {
+		if (!display) return;
+		if (running) {
+			turn.current = { start: display.get() };
+			return;
+		}
+		if (!turn.current) return;
+		const { start } = turn.current;
+		turn.current = undefined;
+		return scheduleQuotaRead(display, start, "afterTurn", read);
+	}, [display, running, read]);
+
+	useEffect(() => {
+		if (!display) return;
+		setLoading(false);
+		return scheduleQuotaRead(display, quota, "display", async (mode, signal) => {
+			// A different window may already have populated the Host cache.
+			const timer = window.setTimeout(() => {
+				if (!signal.aborted) setLoading(true);
+			}, 300);
+			await read(mode, signal);
+			window.clearTimeout(timer);
+			if (!signal.aborted) setLoading(false);
+		});
+	}, [display, quota, read]);
+
+	const windows = quota?.windows.filter((w) => w.resetsAt === undefined || w.resetsAt > Date.now()) ?? [];
+	return {
+		windows,
+		updatedAt: quota?.updatedAt,
+		busy: manual || (loading && !windows.length),
+		pending: !quota,
+		failed: !!quota?.retryAt,
+		refresh,
+	};
 }

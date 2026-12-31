@@ -97,6 +97,23 @@ describe("account-wide automatic suspension and recovery", () => {
 		return { ...context, connection: context.client as unknown as PierClient };
 	}
 
+	it("never revives a paused account from a display cache hit or failed refresh", async () => {
+		const { key, client, connection, request, limits } = monitored();
+		client.host.protocolVersion = "1.103";
+		const pause = { checkAt: Date.now() + 60_000 };
+		setPause(key, "first", pause);
+		const windows = [{ remainingPercent: 80 }];
+		request.mockResolvedValueOnce({ windows, cached: true });
+		await readAccountQuota(connection, "codex", "first", { mode: "display" });
+		expect(accountPause(key, "first")).toEqual(pause);
+		request.mockResolvedValueOnce({ windows, retryAt: Date.now() + 30_000 });
+		await readAccountQuota(connection, "codex", "first", { mode: "refresh" });
+		expect(accountPause(key, "first")).toEqual(pause);
+		limits.set("first", windows);
+		await readAccountQuota(connection, "codex", "first");
+		expect(accountPause(key, "first")).toBeUndefined();
+	});
+
 	it("waits for the last exhausted window and ignores unrelated partial readings", async () => {
 		vi.useFakeTimers();
 		const { key, connection, limits, request } = monitored();

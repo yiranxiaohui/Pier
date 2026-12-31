@@ -9,6 +9,8 @@ import type {
 	CodexSpeed,
 	DefaultModelRef,
 	ModelInfo,
+	NativeAgentRuntime,
+	NativeQuotaSnapshot,
 	PairingRequest,
 	PairingResolution,
 	ProgressEntry,
@@ -189,6 +191,8 @@ export type PierHostEvent =
 	| { type: "agentConfig.changed"; runtime: AgentConfigRuntime; scope: AgentConfigScope; workspaceId?: string }
 	/** A CLI was installed or updated (1.32); refresh runtime availability and models. */
 	| { type: "runtime.changed"; runtime: AgentRuntimeId }
+	/** Account-wide limits from a probe or a running CLI. An absent quota invalidates the display (1.103). */
+	| { type: "runtime.accountQuotaUpdated"; runtime: NativeAgentRuntime; id: string; quota?: NativeQuotaSnapshot }
 	// Terminals (1.18), sent only to the connection that opened the terminal.
 	/** Output of a terminal: raw bytes, base64-encoded (UTF-8 sequences may be split across events). */
 	| { type: "terminal.output"; terminalId: string; data: string }

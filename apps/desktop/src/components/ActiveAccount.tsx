@@ -6,7 +6,7 @@ import {
 	type SessionSummary,
 	YUNLIAN_LINES,
 } from "@pier/protocol";
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import { accountPause, useRoutingVersion } from "../lib/account-availability.ts";
 import { CloudQuotaContext, levelOf, quotaPercent, quotaPeriod, quotaReset } from "../lib/account-quota.ts";
 import { isAccountRuntime, policyKey, readPolicy } from "../lib/account-routing.ts";
@@ -33,13 +33,18 @@ function AccountSummary({
 	windows = [],
 	refresh,
 	busy,
+	updatedAt,
+	failed,
 }: AccountLabel & {
 	note: string;
 	windows?: NativeQuotaWindow[];
 	refresh?: () => void;
 	busy?: boolean;
+	updatedAt?: number;
+	failed?: boolean;
 }) {
 	const store = useStore();
+	const [, setHoverTime] = useState(0);
 	const now = Date.now();
 	const limits = windows
 		.filter((w) => w.resetsAt === undefined || w.resetsAt > now)
@@ -50,6 +55,11 @@ function AccountSummary({
 			reset: resetsAt ? quotaReset(resetsAt, now) : "",
 		}));
 	const details = limits.map((w) => `${w.period}剩余 ${w.percent}${w.reset ? ` · ${w.reset}` : ""}`);
+	if (details.length && updatedAt) {
+		const minutes = Math.floor((now - updatedAt) / 60_000);
+		details.push(minutes > 0 ? `更新于 ${minutes} 分钟前` : "刚刚更新");
+		if (failed) details.push("刷新失败，显示上次查询结果");
+	}
 	const title = [`${caption} · ${name}`, ...(details.length ? details : [note]), "点击打开账号管理"].join("\n");
 	return (
 		<div className="active-account">
@@ -58,6 +68,8 @@ function AccountSummary({
 				className="ghost active-account-info"
 				title={title}
 				aria-label={title.replaceAll("\n", "，")}
+				onMouseEnter={() => setHoverTime(Date.now())}
+				onFocus={() => setHoverTime(Date.now())}
 				onClick={() => store.openSettings(section, node)}
 			>
 				{section === "account" ? (
@@ -107,14 +119,16 @@ function Subscription({
 	running,
 	...label
 }: AccountLabel & { runtime: NativeAgentRuntime; id: string; running: boolean }) {
-	const { windows, busy, failed, refresh } = useActiveQuota(label.node, runtime, id, running);
+	const { windows, busy, pending, failed, updatedAt, refresh } = useActiveQuota(label.node, runtime, id, running);
 	return (
 		<AccountSummary
 			{...label}
 			windows={windows}
 			busy={busy}
+			failed={failed}
+			updatedAt={updatedAt}
 			refresh={refresh}
-			note={busy ? "查询额度…" : failed ? "额度查询失败" : "暂无额度数据"}
+			note={busy ? "查询额度…" : pending ? "" : failed ? "额度查询失败" : "暂无额度数据"}
 		/>
 	);
 }

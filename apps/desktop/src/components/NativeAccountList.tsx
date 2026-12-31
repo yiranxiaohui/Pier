@@ -71,6 +71,7 @@ export function NativeAccountList({
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [refresh, setRefresh] = useState(0);
+	const refreshAll = useRef(false);
 	const guided = hostSpeaksMinor(target.hostInfo, 96);
 	const supportsQuota = hostSpeaksMinor(target.hostInfo, 102);
 	useRoutingVersion();
@@ -81,7 +82,8 @@ export function NativeAccountList({
 	const pending = useRef<AbortController | undefined>(undefined);
 	const waiting = !!login && !login.error;
 	const disabled = busy || !target.online || waiting;
-	function refreshAccounts() {
+	function refreshAccounts(forceQuota = false) {
+		refreshAll.current = forceQuota;
 		// Unmount the old quota rows before even an immediate login check can resolve.
 		setStatuses({});
 		setRefresh((n) => n + 1);
@@ -89,20 +91,26 @@ export function NativeAccountList({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh after login or manual refresh.
 	useEffect(() => {
 		if (!target.online || !executable) return;
-		let live = true;
+		const controller = new AbortController();
+		const force = refreshAll.current;
+		refreshAll.current = false;
 		setStatuses({});
 		for (const account of accounts) {
 			void store
 				.nativeAccountStatus(runtime, account.id)
 				.catch(() => "unknown" as const)
 				.then((status) => {
-					if (live) setStatuses((old) => ({ ...old, [account.id]: status }));
+					if (controller.signal.aborted) return;
+					setStatuses((old) => ({ ...old, [account.id]: status }));
+					if (force && supportsQuota && status === "official") {
+						void store
+							.nativeAccountQuota(runtime, account.id, controller.signal, target.node, "refresh")
+							.catch(() => {});
+					}
 				});
 		}
-		return () => {
-			live = false;
-		};
-	}, [accounts, store, target.online, runtime, executable, refresh]);
+		return () => controller.abort();
+	}, [accounts, store, target.node, target.online, runtime, executable, refresh, supportsQuota]);
 
 	const mounted = useRef(true);
 	useEffect(() => {
@@ -426,7 +434,7 @@ export function NativeAccountList({
 						className="ghost icon"
 						title={supportsQuota ? "刷新登录状态和订阅额度" : "刷新登录状态"}
 						disabled={disabled}
-						onClick={refreshAccounts}
+						onClick={() => refreshAccounts(true)}
 					>
 						<IconRefresh size={14} />
 					</button>
@@ -550,11 +558,11 @@ export function NativeAccountList({
 						</div>
 						{supportsQuota && target.online && executable && status === "official" && !current ? (
 							<NativeAccountQuota
-								key={`${a.proxy}.${monitored}`}
+								key={`${target.node}.${runtime}.${a.proxy}`}
+								node={target.node}
 								runtime={runtime}
 								account={a}
 								disabled={disabled}
-								checkAt={pause?.checkAt}
 							/>
 						) : null}
 						{current ? (

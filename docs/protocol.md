@@ -1,4 +1,4 @@
-# Pier 协议 v1.102
+# Pier 协议 v1.103
 
 > 实现：`packages/protocol`（zod schema + TS 类型，Host 与所有客户端共享）。
 > 本文档描述线上格式与语义；字段的权威定义以 `packages/protocol/src` 为准。
@@ -216,7 +216,7 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 | `runtime.loginCallback`（1.96） | `{ flowId, query }` | 仅限发起远程 Claude 登录的连接。校验 state 后将回调交给原 CLI，返回 `LoopbackCallbackPage`。 |
 | `runtime.loginCancel`（1.96） | `{ flowId }` | 终止当前连接的待授权进程，返回 `{ cancelled }`。 |
 | `runtime.accountStatus`（1.95） | `{ runtime, id }` | 返回 `{ status }`，状态为 `official`、`other`、`signed-out` 或 `unknown`。不传输 CLI 原始输出或登录凭据。 |
-| `runtime.accountQuota`（1.102） | `{ runtime, id }` | 查询 `codex` 或 `claude-code` 的指定订阅账号（`host` 或独立账号 UUID）。返回 `{ windows: [{ remainingPercent, windowMinutes?, resetsAt? }] }`。剩余百分比为 0–100，周期单位为分钟，重置时间为 Unix 毫秒。只返回账号通用额度，空数组表示未提供有效数据。Host 使用该账号的官方 CLI 和代理，不发送提示词，不传回原始响应。 |
+| `runtime.accountQuota`（1.102） | `{ runtime, id, mode? }` | 查询 `codex` 或 `claude-code` 的指定订阅账号（`host` 或独立账号 UUID）。返回 `{ windows: [{ remainingPercent, windowMinutes?, resetsAt? }] }`。剩余百分比为 0–100，周期单位为分钟，重置时间为 Unix 毫秒。只返回账号通用额度，空数组表示未提供有效数据。Host 使用该账号的官方 CLI 和代理，不发送提示词，不传回原始响应。1.103 起支持可选的显示模式和更新事件，见下文。 |
 | `runtime.setAccountProxy`（1.94） | `{ runtime: "claude-code" \| "codex", proxy: string \| null }` | 返回 `{ proxy: string \| null, proxyNode?: ProxyNode }`。按主机和 Agent 保存官方账号代理地址（HTTP 或 HTTPS，不含凭据、路径、查询或片段）或节点引用（1.98），`null` 清除。变更时广播 `runtime.changed`。已配置的地址通过 `runtime.installStatus` 和 `runtime.install` 的 `accountProxy` 返回。远程操作的审计记录仅包含 Agent 和启用状态。 |
 | `runtime.setAutoUpdate`（1.56） | `{ runtime: "claude-code" \| "codex" \| "pi" \| "opencode", enabled: boolean }` | `{ enabled }`；保存开关并广播 `runtime.changed`；`pi` 与 `opencode` 需要 1.73。关闭时取消正在进行的后台检查或下载，已开始运行的 `pi update` 不中断。已配对设备可设置，远程操作记入审计日志 |
 | `suggestions.get`（1.76） | `{}` | `{ enabled }`；这台电脑上的会话是否在每轮回复后预测用户的下一条消息（`session.suggestion`），默认关闭 |
@@ -227,6 +227,12 @@ Host 用它所在电脑上的 `git` 命令行（`PATH` 中的，或环境变量 
 | `runtime.install`（1.32） | `{ runtime: "claude-code" \| "codex" \| "pi" \| "opencode", source?: AgentInstallSource }` | 同上；异步启动官方最新版本的安装或更新，立即返回。pi（1.61）与 OpenCode（1.65）见下文。`source`（1.50）选择下载线路，默认 `official`：Claude Code 可选 `official`（downloads.claude.ai）或 `npmmirror`（registry.npmmirror.com 上同一原生程序的 npm 平台包），Codex 可选 `official`（GitHub 直连）、`ghfast`、`gh-proxy` 或 `ghproxy`（GitHub 加速前缀），OpenCode 可选 `official`（GitHub 直连）、`ghfast`、`gh-proxy`、`ghproxy` 或 `npmmirror`；运行时不支持的线路返回 `BAD_REQUEST`。版本与 SHA-256 校验值始终取自官方服务（OpenCode 的 npmmirror 线路为 registry.npmjs.org 公布的 SHA-512），不能指定下载地址、路径或命令。同一运行时已有安装任务时返回 `CONFLICT`；若该任务仍在获取版本或下载且所选线路不同，则中止原任务并按新线路重新开始。显式路径覆盖存在时也返回 `CONFLICT`。`AgentInstallationStatus.source`（1.50）为当前或上一次任务的线路 |
 
 `AgentInstallationStatus = { runtime, state: "idle" | "checking" | "downloading" | "verifying" | "installing" | "ready" | "error", source?, version?, downloadedBytes?, totalBytes?, detail?, error? }`。客户端通过 `runtime.installStatus` 轮询进度，连接断开不影响任务；Host 退出会取消安装并清理暂存文件。仅支持 x64 / arm64 的 Windows、macOS、Linux。Claude Code 使用官方原生二进制和平台清单，Codex 使用官方完整原生发行包（含辅助程序），两者都校验 SHA-256 并运行 `--version` 验证后才更新用户级公共命令，并配置用户 `PATH`；外部终端重新打开后与 Pier 共用安装。Claude Code 的命令为 `~/.local/bin/claude`，程序按版本保存在 `~/.local/share/claude/versions`。Codex 使用 Codex 官方安装脚本的独立安装布局：发行包解压到 `<CODEX_HOME 或 ~/.codex>/packages/standalone/releases/<版本>-<平台>`（Unix 上另建 `codex → bin/codex` 链接并设置可执行位，与 `install.sh` 相同），`current` 指向所选版本（Windows 为联接），写入 `auto-update-version`；公共命令在 Unix 为指向 `current/bin/codex` 的 `~/.local/bin/codex`（macOS 另有 `codex-code-mode-host`），在 Windows 为指向 `current\bin` 的联接 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`，Host 把它加入用户 `PATH`。这些改动在官方安装程序的 `install.lock` 下进行（Windows 独占打开，macOS `lockf`，其他 Unix `flock`，都没有时用 `install.lock.d` 目录），最多等待 10 分钟；暂存目录名为 `releases/.pier-staging-*`，不会被官方安装程序清理。Codex 据此把它识别为 standalone 安装，`codex update` 调用官方安装程序更新同一份；已有同名的完整发行包时沿用，不重新下载。Host 启动时迁移 Pier v0.3.29 及更早版本装在 `~/.local/share/codex/versions` 的 Codex（Unix 由 `~/.local/bin/codex` 选中，Windows 由 `~/.local/share/codex/current` 联接选中，或更早复制到 `%USERPROFILE%\.local\bin` 的副本对应的同版本发行包）：复制到 `releases` 并选中，官方位置已有同版本或更新的 Codex 时只改公共命令，Windows 从用户 `PATH` 去掉 `~/.local/share/codex/current/bin`，删除复制的副本；不下载，旧目录保留，成功后广播 `runtime.changed`。后台自动更新只处理 standalone 安装与 Pier 旧位置的安装，其他方式（npm、Homebrew 等）安装的 Codex 保持 `idle` 并在日志记录一次。失败时恢复旧命令，配置、凭据与会话目录保留；Windows 程序被占用时提示关闭相关会话后重试。旧版 Pier 独立安装在下次更新时迁移，已经是最新版也会迁移；公共安装已经是最新版时检查 `PATH` 后返回 `ready`。成功安装广播 `{ type: "runtime.changed", runtime }`，客户端应刷新 Agent 列表；该事件不含凭据。已打开的 Codex 会话保留原来的 app-server 进程，全部关闭后才切换到新版。这两个方法向已配对设备开放，远程 `runtime.install` 记录运行时名称到审计日志。
+
+**订阅额度显示（1.103）**。未指定 `mode` 时，`runtime.accountQuota` 始终发起或加入实时查询。自动选择、切换和恢复账号都使用这种方式，失败时返回错误。连接协议 1.102 的 Host 时也省略 `mode`。
+
+- `mode: "display"` 用于界面展示。Host 在内存中按 Agent 和账号共享结果，最长复用 15 分钟，任一周期重置时提前失效。`"afterTurn"` 用于会话结束时没有收到更新的情况，`"refresh"` 用于用户手动刷新。5 秒内的重复刷新会合并。
+- 显示模式返回 `{ windows, updatedAt?, retryAt?, cached? }`。时间为 Unix 毫秒。`updatedAt` 是上次成功时间，`cached: true` 表示复用已有结果。失败时保留未过期的周期，附加下次自动重试时间 `retryAt`，连续失败按 1、2、4、8、15 分钟退避。缓存或失败结果不能改变账号的自动禁用状态。
+- Host 收到 Codex 的 `account/rateLimits/updated` 通知或完成查询时，向已认证连接广播 `{ type: "runtime.accountQuotaUpdated", runtime, id, quota }`。`quota` 只含通用周期和时间，不含登录信息。重新登录、移除账号等操作会使缓存失效，此时省略 `quota`。
 
 **账号代理节点（1.98）**。在 `runtime.updateAccount` 和 `runtime.setAccountProxy` 的 `proxy` 中传 `xray:<节点 UUID>`。Host 只在账号配置中持久化引用，返回的账号条目附带 `proxyNode: { id, name, protocol }`，`proxy` 为供 CLI 使用的临时 HTTP 回环地址。编辑时优先根据 `proxyNode.id` 还原引用。节点失效时禁止回退直连。订阅按主机共享，导入上限为每份 2,000 个节点、每台主机 5,000 个。刷新失败或移除在用节点时保留原配置。订阅 URL 和节点凭据不在列表、登录命令和审计明细中返回。
 

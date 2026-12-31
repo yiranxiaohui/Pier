@@ -1,7 +1,15 @@
 import { type ChatState, localTimeZone, usageSince } from "@pier/chat-state";
 import type { PierClient } from "@pier/client";
-import type { AgentRuntimeInfo, MethodResult, NativeAgentRuntime, NativeQuotaWindow, UsageStats } from "@pier/protocol";
+import type {
+	AgentRuntimeInfo,
+	MethodResult,
+	NativeAgentRuntime,
+	NativeQuotaWindow,
+	QuotaDisplayMode,
+	UsageStats,
+} from "@pier/protocol";
 import { accountPause, routingChanged, setPause, updateAvailability } from "./account-availability.ts";
+import { quotaDisplay } from "./quota-display.ts";
 import { hostSpeaksMinor } from "./settings-target.ts";
 
 export function isAccountRuntime(runtime: unknown): runtime is NativeAgentRuntime {
@@ -104,7 +112,7 @@ export function recoveryPolicy(client: PierClient, runtime: NativeAgentRuntime) 
 	if (policy?.autoRecover) return { key, policy };
 }
 
-/** Share a live read between the account page and a scheduled check, but never cache a balance. */
+/** Routing must never join a request that could return a cached display value. */
 type QuotaRead = Promise<MethodResult<"runtime.accountQuota">>;
 const pending = new WeakMap<PierClient, Map<string, QuotaRead>>();
 
@@ -116,11 +124,12 @@ export function readAccountQuota(
 	client: PierClient,
 	runtime: NativeAgentRuntime,
 	id: string,
-	exhausted = false,
+	{ exhausted = false, mode: display }: { exhausted?: boolean; mode?: QuotaDisplayMode } = {},
 ): QuotaRead {
 	const reads = pending.get(client) ?? new Map<string, QuotaRead>();
 	pending.set(client, reads);
-	const slot = `${runtime}.${id}`;
+	const mode = hostSpeaksMinor(client.host, 103) ? display : undefined;
+	const slot = `${runtime}.${id}.${mode ?? "live"}`;
 	const current = reads.get(slot);
 	if (current) return current;
 	const recovery = recoveryPolicy(client, runtime);
@@ -133,10 +142,12 @@ export function readAccountQuota(
 		if (latest?.key === key && latest.policy.order.includes(id)) updateAvailability(key, id, windows, exhausted);
 	};
 	const result = client
-		.request("runtime.accountQuota", { runtime, id }, { timeoutMs: 15_000 })
+		.request("runtime.accountQuota", { runtime, id, ...(mode ? { mode } : {}) }, { timeoutMs: 15_000 })
 		.then(
 			(result) => {
-				apply(result.windows);
+				if (!result.cached && !result.retryAt) apply(result.windows);
+				if (!display && !hostSpeaksMinor(client.host, 103))
+					quotaDisplay(client, runtime, id).publish({ windows: result.windows, updatedAt: Date.now() });
 				return result;
 			},
 			(error) => {
@@ -171,7 +182,12 @@ export async function recoverDueAccounts(client: PierClient) {
 }
 
 /** Prefer a confirmed balance in policy order. A failed probe must never cause a paid handoff. */
-export async function selectAccount(client: PierClient, runtime: NativeAgentRuntime, ids: string[]) {
+export async function selectAccount(
+	client: PierClient,
+	runtime: NativeAgentRuntime,
+	ids: string[],
+	purpose: "live" | "preview" = "live",
+) {
 	const recovery = recoveryPolicy(client, runtime);
 	let unconfirmed: string | undefined;
 	let pendingRecovery = false;
@@ -196,12 +212,19 @@ export async function selectAccount(client: PierClient, runtime: NativeAgentRunt
 		}
 		if (status !== "official") continue;
 		if (!hostSpeaksMinor(client.host, 102)) return id;
-		const quota = await readAccountQuota(client, runtime, id).catch(() => undefined);
+		// Opening a model picker only previews a subscription. Sending and switching always probe live.
+		const read =
+			purpose === "preview"
+				? quotaDisplay(client, runtime, id).read("display", () =>
+						readAccountQuota(client, runtime, id, { mode: "display" }),
+					)
+				: readAccountQuota(client, runtime, id).then((result) => result.windows);
+		const windows = await read.catch(() => undefined);
 		if (recovery && accountPause(recovery.key, id)) {
-			if (!quota?.windows.length) pendingRecovery = true;
+			if (!windows?.length) pendingRecovery = true;
 			continue;
 		}
-		const active = quota?.windows.filter((w) => w.resetsAt === undefined || w.resetsAt > Date.now());
+		const active = windows?.filter((w) => w.resetsAt === undefined || w.resetsAt > Date.now());
 		if (!active?.length) unconfirmed ??= id;
 		else if (active.every((w) => w.remainingPercent > 0)) return id;
 	}
@@ -209,13 +232,17 @@ export async function selectAccount(client: PierClient, runtime: NativeAgentRunt
 }
 
 /** The new-chat automatic choice is subscription-only. Never fall through to a paid host profile. */
-export async function automaticNewChat(client: PierClient, runtime: NativeAgentRuntime) {
+export async function automaticNewChat(
+	client: PierClient,
+	runtime: NativeAgentRuntime,
+	purpose: "live" | "preview" = "live",
+) {
 	const recovery = recoveryPolicy(client, runtime);
 	if (!recovery) return;
 	const { key, policy } = recovery;
 	const info = (await client.request("runtime.list", {})).runtimes.find((item) => item.id === runtime);
 	const order = policy.order.filter((id) => info?.accounts?.some((a) => a.id === id));
-	const id = await selectAccount(client, runtime, order);
+	const id = await selectAccount(client, runtime, order, purpose);
 	if (!id) throw new Error("暂时没有可用的订阅账号，请等待额度恢复或手动选择账号。");
 	if (JSON.stringify(recoveryPolicy(client, runtime)) !== JSON.stringify(recovery))
 		throw new Error("账号策略已更改，请重新选择账号。");

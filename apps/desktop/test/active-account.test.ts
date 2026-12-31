@@ -130,6 +130,20 @@ describe("account summary above conversations", () => {
 		expect(render(session)).not.toContain("0%");
 	});
 
+	it("keeps the previous percentages and marks a failed background refresh in the tooltip", () => {
+		read.mockReturnValue({
+			windows: [{ remainingPercent: 71, windowMinutes: 300 }],
+			failed: true,
+			updatedAt: Date.now() - 180_000,
+			refresh: vi.fn(),
+		});
+		const html = render({ runtime: "codex" });
+		expect(html).toContain("5 小时剩余 71%");
+		expect(html).toContain("更新于 3 分钟前");
+		expect(html).toContain("刷新失败，显示上次查询结果");
+		expect(html).not.toContain("查询额度…");
+	});
+
 	it("does not request quota from old or disconnected computers", () => {
 		const session = { runtime: "codex", accountId: "work" };
 		Object.assign(state.nodes.peer?.hostInfo ?? {}, { protocolVersion: "1.101" });

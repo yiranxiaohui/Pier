@@ -11,6 +11,7 @@ export * from "./handoff.ts";
 export * from "./image-studio.ts";
 export * from "./methods.ts";
 export * from "./native-login.ts";
+export * from "./native-quota.ts";
 export * from "./ports.ts";
 export * from "./processes.ts";
 export * from "./resources.ts";

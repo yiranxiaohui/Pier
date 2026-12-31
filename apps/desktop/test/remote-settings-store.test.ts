@@ -2,7 +2,9 @@
 import type { PierClient } from "@pier/client";
 import type { AppUpdateStatus } from "@pier/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAccountQuota } from "../src/lib/account-routing.ts";
 import type { Bridge } from "../src/lib/bridge.ts";
+import { quotaDisplay } from "../src/lib/quota-display.ts";
 import { LOCAL_NODE, PierStore } from "../src/lib/store.tsx";
 
 beforeEach(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} }));
@@ -40,6 +42,47 @@ describe("remote settings routing", () => {
 		);
 		expect(store.getState().settingsNode).toBe(LOCAL_NODE);
 		expect(local).not.toHaveBeenCalled();
+	});
+
+	it("shares a display across pages, isolates remote updates and keeps routing live", async () => {
+		const { store, local } = setup();
+		const windows = [{ remainingPercent: 80 }];
+		const request = vi.fn(async () => ({ windows, updatedAt: Date.now() }));
+		const peer = { request, host: { hostId: "peer", protocolVersion: "1.103" } } as unknown as PierClient;
+		store["clients"].set("peer", peer);
+		const signal = new AbortController().signal;
+		const read = () => store.nativeAccountQuota("codex", "host", signal, "peer");
+		await read();
+		await read();
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(request).toHaveBeenCalledWith(
+			"runtime.accountQuota",
+			{ runtime: "codex", id: "host", mode: "display" },
+			{ timeoutMs: 15_000 },
+		);
+		const newer = [{ remainingPercent: 54 }];
+		const event = { type: "runtime.accountQuotaUpdated", runtime: "codex", id: "host" };
+		store["onNodeEvent"]("peer", {
+			type: "evt",
+			event: { ...event, quota: { windows: newer, updatedAt: Date.now() } },
+		});
+		expect(await read()).toEqual(newer);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(quotaDisplay(peer, "claude-code", "host").get()).toBeUndefined();
+		local.mockResolvedValue({ windows });
+		expect(await store.nativeAccountQuota("codex", "host", signal)).toEqual(windows);
+		await readAccountQuota(peer, "codex", "host");
+		expect(request).toHaveBeenLastCalledWith(
+			"runtime.accountQuota",
+			{ runtime: "codex", id: "host" },
+			{ timeoutMs: 15_000 },
+		);
+		store["onNodeEvent"]("peer", { type: "evt", event });
+		expect(quotaDisplay(peer, "codex", "host").get()).toBeUndefined();
+		await read();
+		expect(request).toHaveBeenCalledTimes(3);
+		store["patchNode"]("peer", { connection: "reconnecting" });
+		expect(quotaDisplay(peer, "codex", "host").get()).toBeUndefined();
 	});
 
 	it("limits concurrent account probes and drops queued reads when leaving the page", async () => {

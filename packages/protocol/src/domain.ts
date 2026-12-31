@@ -1665,6 +1665,13 @@ export interface NativeQuotaWindow {
 	resetsAt?: number;
 }
 
+/** Display only (1.103). Failed reads retain the last successful timestamp and unexpired windows. */
+export interface NativeQuotaSnapshot {
+	windows: NativeQuotaWindow[];
+	updatedAt?: number;
+	retryAt?: number;
+}
+
 export interface AgentInstallationResult {
 	accounts?: NativeAccount[];
 	/** Official account proxy on the selected Host, if configured (Claude Code and Codex, 1.94). */

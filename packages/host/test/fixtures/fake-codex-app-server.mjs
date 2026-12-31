@@ -587,6 +587,11 @@ const handlers = {
 		if (!entry || entry.proxy !== process.env.HTTPS_PROXY) throw new Error("private quota error");
 		return { rateLimits: entry.limits, privateField: "must not cross RPC" };
 	},
+	"fake/limits": ({ limits }) => {
+		if (limits) notify("account/rateLimits/updated", { rateLimits: limits, privateField: "must not cross RPC" });
+		else notify("account/updated", { authMode: null });
+		return {};
+	},
 	"fake/accountHome": () => process.env.CODEX_HOME,
 	"fake/network": () => ({ proxy: process.env.HTTPS_PROXY, bypass: process.env.NO_PROXY }),
 	"config/read": () => ({ config: { model: null, model_provider: null, model_providers: {}, ...config() } }),

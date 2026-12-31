@@ -7,6 +7,7 @@ import {
 	accountProxyEnv,
 	handoffDisplayText,
 	type ModelInfo,
+	type NativeQuotaWindow,
 	PierProtocolError,
 	type ThinkingLevel,
 	type WorkspaceInfo,
@@ -39,6 +40,7 @@ import {
 import { CodexUsageReader } from "./usage.ts";
 
 export interface CodexRuntimeOptions {
+	onQuota?: (id: string, windows?: NativeQuotaWindow[]) => void;
 	officialAccount?: boolean;
 	accountLines?: readonly AccountLine[];
 	accountProxy?: () => string | undefined;
@@ -95,6 +97,8 @@ function hasActiveWriter(error: unknown): boolean {
 /** Codex, driven through `codex app-server` with the user's own Codex install and login. */
 export class CodexRuntime implements AgentRuntime {
 	readonly id = "codex";
+	/** Set by NativeAccounts for isolated profiles. */
+	readonly accountId?: string;
 	readonly name = "Codex";
 	readonly capabilities = CODEX_CAPABILITIES;
 	/** Only threads using the same network settings can share a child process. */
@@ -160,6 +164,16 @@ export class CodexRuntime implements AgentRuntime {
 			clientName: "pier",
 			clientVersion: this.options.clientVersion ?? "0.0.0",
 			log: this.log,
+		});
+		// Account notifications have no thread ID. Listen once per shared server, never on
+		// short-lived probes or on a previous login's still-running threads.
+		const generation = this.modelsGeneration;
+		server.onNotification((method, params) => {
+			if (method !== "account/updated" && method !== "account/rateLimits/updated") return;
+			if (generation !== this.modelsGeneration || this.servers.get(proxy)?.server !== server) return;
+			if (method === "account/updated") return this.options.onQuota?.(this.accountId ?? "host");
+			const windows = codexQuota(params as CodexRateLimits);
+			if (windows.length) this.options.onQuota?.(this.accountId ?? "host", windows);
 		});
 		server.setRequestHandler(async (method, params) => {
 			const threadId = String(params.threadId ?? params.conversationId ?? "");

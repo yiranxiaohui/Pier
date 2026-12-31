@@ -68,7 +68,11 @@ describe("new-chat subscription selection", () => {
 		});
 		await store.listModels("workspace", "codex", true);
 		expect(request).toHaveBeenCalledWith("model.list", expect.objectContaining({ accountId: "b" }));
+		// Reopening the new-chat screen should only need the two initial probes, even on 1.102.
+		await store.listModels("workspace", "codex", true);
+		expect(request.mock.calls.filter(([method]) => method === "runtime.accountQuota")).toHaveLength(2);
 		expect(await store.sendNewChat(draft)).toBe(true);
+		expect(request.mock.calls.filter(([method]) => method === "runtime.accountQuota")).toHaveLength(3);
 		expect(request).toHaveBeenCalledWith("session.create", {
 			workspaceId: "workspace",
 			runtime: "codex",
