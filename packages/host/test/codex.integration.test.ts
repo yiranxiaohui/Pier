@@ -829,6 +829,37 @@ describe("Codex runtime", () => {
 		});
 	});
 
+	it("pairs non-reasoning output with the text stream while retaining full turn and thread usage", async () => {
+		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
+		const { rec, state } = await open(session);
+		const server = runtime().server();
+		const turnId = "timed";
+		const send = (method: string, params: Record<string, unknown>) =>
+			server.request("fake/notify", { method, params: { threadId: session.id, turnId, ...params } });
+		const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+		try {
+			await send("turn/started", { turn: { id: turnId } });
+			await send("item/reasoning/summaryTextDelta", { itemId: "r", delta: "Summary" });
+			clock.mockReturnValue(18_000);
+			await send("item/agentMessage/delta", { itemId: "m", delta: "First" });
+			clock.mockReturnValue(20_000);
+			await send("item/agentMessage/delta", { itemId: "m", delta: " batch" });
+			await send("item/completed", { item: { type: "agentMessage", id: "m", text: "First batch" } });
+			const last = { inputTokens: 1000, outputTokens: 400, reasoningOutputTokens: 360 };
+			await send("thread/tokenUsage/updated", { tokenUsage: { last, total: last } });
+			await send("turn/completed", { turn: { id: turnId, status: "completed" } });
+		} finally {
+			clock.mockRestore();
+		}
+		await rec.waitForType("agent_settled");
+		expect(state().messages.at(-1)).toMatchObject({
+			usage: { output: 400 },
+			textOutput: { tokens: 40, durationMs: 2000 },
+		});
+		expect(state().contextInfo?.turnOutput).toEqual({ tokens: 400, durationMs: 20_000 });
+		expect(sessionUsage(state()).output).toBe(400);
+	});
+
 	it("reports the context size of every model request while the turn runs", async () => {
 		const { session } = await client.request("session.create", { workspaceId: workspace.id, runtime: "codex" });
 		const { rec, state } = await open(session);

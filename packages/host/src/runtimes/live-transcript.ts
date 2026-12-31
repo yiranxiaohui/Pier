@@ -63,6 +63,8 @@ export interface AssistantMessage {
 	durationMs?: number;
 	/** When request timing is unavailable, time between streamed deltas on the host. */
 	streamDurationMs?: number;
+	/** Codex non-reasoning tokens paired with the span of the text deltas alone. */
+	textOutput?: { tokens: number; durationMs: number };
 	stopReason?: string;
 	errorMessage?: string;
 	timestamp: number;
@@ -101,7 +103,7 @@ export function subscriptionExhausted(error: string | undefined, code?: unknown)
 export class LiveTranscript {
 	readonly messages: TranscriptMessage[] = [];
 	private draft: AssistantMessage | undefined;
-	private streamTiming?: { first: number; last: number };
+	private streamTiming?: { first: number; last: number; chars: number; textTokens?: number };
 	/** Tool calls that were generated but have no result yet. */
 	private readonly pending = new Map<string, ToolCallPart>();
 	private running = false;
@@ -112,6 +114,8 @@ export class LiveTranscript {
 		private readonly emit: (event: WireEvent) => void,
 		/** Provider and model stamped on assistant messages. */
 		private readonly meta: () => { provider: string; model?: string; api?: string },
+		/** A reasoning summary can arrive long before the text whose tokens Codex reports separately. */
+		private readonly timeDeltas: "all" | "text" = "all",
 	) {}
 
 	get streaming(): AssistantMessage | undefined {
@@ -176,10 +180,17 @@ export class LiveTranscript {
 	private update(event: Record<string, unknown>): void {
 		// Time only live deltas. Replaying a stored conversation or receiving a complete block
 		// in one event gives no indication of how fast the model generated it.
-		if (this.running && event.delta) {
+		const delta = event.delta;
+		if (
+			this.running &&
+			typeof delta === "string" &&
+			delta &&
+			(this.timeDeltas === "all" || event.type === "text_delta")
+		) {
 			const now = performance.now();
-			if (this.streamTiming) this.streamTiming.last = now;
-			else this.streamTiming = { first: now, last: now };
+			this.streamTiming ??= { first: now, last: now, chars: 0 };
+			this.streamTiming.last = now;
+			this.streamTiming.chars += delta.length;
 		}
 		this.emit({ type: "message_update", usage: this.draft?.usage, assistantMessageEvent: event });
 	}
@@ -207,6 +218,8 @@ export class LiveTranscript {
 	textEnd(index: number, content?: string): void {
 		const part = this.beginAssistant().content[index];
 		if (part?.type !== "text") return;
+		// A replacement at completion was not timed, even if it has the same length.
+		if (this.timeDeltas === "text" && content !== undefined && content !== part.text) this.streamTiming = undefined;
 		if (content !== undefined) part.text = content;
 		part.completed = true;
 		this.update({ type: "text_end", contentIndex: index, content: part.text });
@@ -293,9 +306,10 @@ export class LiveTranscript {
 		this.emit({ type: "message_start", message: structuredClone(draft) });
 	}
 
-	setUsage(usage: Usage): void {
+	setUsage(usage: Usage, textTokens?: number): void {
 		const draft = this.beginAssistant();
 		draft.usage = usage;
+		if (this.streamTiming) this.streamTiming.textTokens = textTokens;
 	}
 
 	/**
@@ -310,13 +324,20 @@ export class LiveTranscript {
 		this.draft = undefined;
 		// Parts can be sparse when a runtime skipped content indices.
 		draft.content = draft.content.filter(Boolean);
+		const calls = draft.content.filter((p): p is ToolCallPart => p.type === "toolCall");
 		if (extra.usage) draft.usage = extra.usage;
 		if (extra.model) draft.model = extra.model;
 		if (extra.durationMs !== undefined) draft.durationMs = extra.durationMs;
 		else if (draft.usage?.output && this.streamTiming && this.streamTiming.last > this.streamTiming.first) {
-			draft.streamDurationMs = Math.round(this.streamTiming.last - this.streamTiming.first);
+			const { first, last, chars, textTokens } = this.streamTiming;
+			const durationMs = Math.round(last - first);
+			if (this.timeDeltas === "all") draft.streamDurationMs = durationMs;
+			else if (textTokens !== undefined && textTokens > 0 && !calls.length) {
+				// A previous block may predate this timing sample after a retry or snapshot.
+				const length = draft.content.reduce((n, part) => n + (part.type === "text" ? part.text.length : 0), 0);
+				if (chars === length) draft.textOutput = { tokens: textTokens, durationMs };
+			}
 		}
-		const calls = draft.content.filter((p): p is ToolCallPart => p.type === "toolCall");
 		draft.stopReason = extra.stopReason ?? (calls.length ? "toolUse" : "stop");
 		if (extra.errorMessage) draft.errorMessage = extra.errorMessage;
 		this.messages.push(draft);

@@ -12,7 +12,13 @@ import { handoffDisplayText, type SessionContextInfo, type SessionSummary } from
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { autoSession, isAccountRuntime, policyKey, readPolicy } from "../lib/account-routing.ts";
 import { formatCost, formatPercent, formatTokens, RUN_STATE_LABEL, sessionTitle } from "../lib/format.ts";
-import { estimatedOutput, formatOutputRate, outputRateFallback } from "../lib/output-rate.ts";
+import {
+	estimatedOutput,
+	hasStreamingOutput,
+	OUTPUT_SAMPLE_MS,
+	OutputRateWindow,
+	outputRateFallback,
+} from "../lib/output-rate.ts";
 import { nativeAccountSection } from "../lib/settings-target.ts";
 import { LOCAL_NODE, useAppState, useChatView, useStore } from "../lib/store.tsx";
 import { ActiveAccount } from "./ActiveAccount.tsx";
@@ -328,16 +334,16 @@ function StreamingRate({ message, fallback }: { message: AssistantMessage; fallb
 	const sample = useEffectEvent(() => estimatedOutput(message));
 	const [label, setLabel] = useState<string>();
 	useEffect(() => {
-		const initial = sample();
-		const startedAt = performance.now();
+		const rate = new OutputRateWindow();
+		rate.sample(sample(), performance.now());
 		const timer = setInterval(() => {
-			setLabel(formatOutputRate(sample() - initial, performance.now() - startedAt, true));
-		}, 500);
+			setLabel(rate.sample(sample(), performance.now()));
+		}, OUTPUT_SAMPLE_MS);
 		return () => clearInterval(timer);
 	}, []);
 	if (!label) return fallback;
 	return (
-		<span title="根据当前收到的正文、思考和工具参数估算输出速度，回复结束后按实际用量计算">
+		<span title="根据最近 3 秒收到的正文、思考和工具参数估算生成速度">
 			<IconActivity size={11} />
 			{label}
 		</span>
@@ -352,7 +358,7 @@ function OutputRate({ chat }: { chat: ChatState }) {
 			{rate.label}
 		</span>
 	) : null;
-	if (!chat.streaming || chat.runState !== "streaming") return fallback;
+	if (!chat.streaming || chat.runState !== "streaming" || !hasStreamingOutput(chat.streaming)) return fallback;
 	return (
 		<StreamingRate key={`${chat.sessionId}:${chat.streaming.timestamp}`} message={chat.streaming} fallback={fallback} />
 	);

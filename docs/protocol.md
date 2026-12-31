@@ -681,6 +681,8 @@ Claude Code 与 Codex 会话（1.22）发出同样形态的事件与 `AgentMessa
 
 这两种运行时的回复因连接中断而断开、运行时重新请求时，Host 会删去流式消息中断开前未完成的内容（Claude Code 为整条断开的消息），并对同一条流式消息再发一次 `message_start`，携带删减后的完整内容；客户端收到流式过程中的 `message_start` 时应整体替换当前流式消息，而不是追加。
 
+Codex 已完成的 assistant 消息可带 `textOutput = { tokens, durationMs }`。其中 `tokens` 是该请求扣除推理后的输出 token 数，`durationMs` 是 Host 收到首末正文增量之间的毫秒数。没有推理明细、正文增量不完整或消息包含工具调用时省略。该字段仅用于测速，`usage.output` 仍包含推理。旧版 Host 发送的 `streamDurationMs` 无法单独衡量 Codex 正文速度，客户端可以改用 `contextInfo.turnOutput` 显示本轮均速。
+
 ### 4.2 Pier 会话事件
 
 | 事件 | 字段 | 说明 |

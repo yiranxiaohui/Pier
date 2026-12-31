@@ -67,6 +67,8 @@ export interface AssistantMessage {
 	durationMs?: number;
 	/** When request timing is unavailable, time between streamed deltas on the host. */
 	streamDurationMs?: number;
+	/** Codex non-reasoning tokens paired with the span of the text deltas alone. */
+	textOutput?: { tokens: number; durationMs: number };
 	stopReason?: string;
 	errorMessage?: string;
 	timestamp: number;

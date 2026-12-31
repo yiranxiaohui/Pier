@@ -332,6 +332,7 @@ export class CodexSession extends ManagedSession {
 		this.transcript = new LiveTranscript(
 			(event) => this.emit(event),
 			() => ({ provider: CODEX_PROVIDER, api: "openai-responses", ...(this.modelId ? { model: this.modelId } : {}) }),
+			"text",
 		);
 		this.subagents.provider = CODEX_PROVIDER;
 		this.loadSettings(start);
@@ -590,7 +591,19 @@ export class CodexSession extends ManagedSession {
 		// Tool calls may have closed their assistant message before this notification. Keep the
 		// counters independent of those messages and never attach a tool's usage to a later reply.
 		if (live && last && (totalsChanged || !total)) {
-			if (this.transcript.streaming) this.transcript.setUsage(codexUsage(last));
+			if (this.transcript.streaming) {
+				const usage = codexUsage(last);
+				const reasoning = last.reasoningOutputTokens;
+				// Missing reasoning data is not a report of zero. Keep the full usage for accounting.
+				const textTokens =
+					typeof reasoning === "number" &&
+					Number.isSafeInteger(reasoning) &&
+					reasoning >= 0 &&
+					reasoning <= usage.output
+						? usage.output - reasoning
+						: undefined;
+				this.transcript.setUsage(usage, textTokens);
+			}
 			// Sample at the report, not on a timer during a tool. Replayed totals add no output.
 			const added = total && previous ? total.output - previous.output : tokenCount(last.outputTokens);
 			if (added > 0) {

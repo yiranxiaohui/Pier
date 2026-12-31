@@ -593,6 +593,10 @@ const handlers = {
 		return {};
 	},
 	"fake/accountHome": () => process.env.CODEX_HOME,
+	"fake/notify": ({ method, params }) => {
+		notify(method, params);
+		return {};
+	},
 	"fake/network": () => ({ proxy: process.env.HTTPS_PROXY, bypass: process.env.NO_PROXY }),
 	"config/read": () => ({ config: { model: null, model_provider: null, model_providers: {}, ...config() } }),
 	"thread/start": (params) => {
