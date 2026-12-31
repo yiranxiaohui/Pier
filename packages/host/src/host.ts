@@ -142,7 +142,7 @@ import { transferWorkspacePath } from "./workspace-path-transfers.ts";
 import { WorkspaceUploads } from "./workspace-uploads.ts";
 import { XraySources } from "./xray/sources.ts";
 
-export const PIER_HOST_VERSION = "0.3.48";
+export const PIER_HOST_VERSION = "0.3.49";
 
 /**
  * With `deferPiLoad`, how long the Host waits for a request that needs pi before loading it
